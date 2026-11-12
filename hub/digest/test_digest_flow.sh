@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Integration proof: enroll -> push real data (os/vuls/state) -> digest (2 runs).
+set -euo pipefail
+PY=python3
+VENV="$HOME/igbmc-vm/hub/enrollment/.venv"
+HUBPY="$VENV/bin/python"
+HUBDIR="$HOME/igbmc-vm/hub/enrollment"
+DIG="$HOME/igbmc-vm/hub/digest/digest.py"
+WORK="$(mktemp -d /tmp/wt-digest.XXXX)"
+DB="$WORK/db.sqlite"; DATA="$WORK/data"; mkdir -p "$DATA"
+PORT=8791; HUB="http://127.0.0.1:$PORT"
+cd "$HUBDIR"
+WATCHTOWER_DB="$DB" WATCHTOWER_DATA_DIR="$DATA" PYTHONPATH="$HUBDIR" \
+  "$VENV/bin/uvicorn" enroll:app --host 127.0.0.1 --port "$PORT" >/dev/null 2>&1 &
+HUB_PID=$!
+cleanup(){ kill "$HUB_PID" 2>/dev/null || true; rm -rf "$WORK"; }
+trap cleanup EXIT
+for _ in $(seq 1 40); do curl -fsS "$HUB/inventory" >/dev/null 2>&1 && break; sleep 0.25; done
+
+EID=$(curl -fsS -X POST "$HUB/enroll" -H 'Content-Type: application/json' -d '{"hostname":"lab-01","ip":"10.0.0.5","os_info":{"name":"Debian 12","kernel":"6.1","arch":"amd64","cpus":4},"services":["nginx","docker"],"containers":["nextcloud","seatable"],"logs":["journal","/var/log/nginx"],"propose":{"os":true,"vuls":true,"state":true}}' | $PY -c 'import sys,json;print(json.load(sys.stdin)["id"])')
+TOK=$(curl -fsS -X POST "$HUB/enroll/$EID/approve" | $PY -c 'import sys,json;print(json.load(sys.stdin)["token"])')
+H="Authorization: Bearer $TOK"
+push(){ curl -fsS -X POST "$HUB/report" -H "$H" -H 'Content-Type: application/json' -d "$1" >/dev/null; }
+
+push '{"type":"os","data":{"os":{"name":"Debian 12","kernel":"6.1","arch":"amd64","cpus":4},"services":["nginx","docker"],"containers":["nextcloud","seatable"],"logs":["journal","/var/log/nginx"]}}'
+push '{"type":"vuls","data":{"host":"lab-01","vulns":[{"id":"CVE-2025-1234","cvss":7.2,"package":"openssl","installed":"3.0.2","fixed":"3.0.9","fixedState":"fixed"}]}}'
+push '{"type":"state","data":{"host":"lab-01","services":[{"name":"nginx","status":"up","latency_ms":8},{"name":"docker","status":"up"}]}}'
+
+echo "===== DIGEST RUN 1 (baseline) ====="
+"$HUBPY" "$DIG" run --data-dir "$DATA" | $PY -c 'import sys,json; d=json.load(sys.stdin); print("first_run:",d["first_run"]); print(d["summary"])'
+
+# change: add a critical CVE + nginx goes down
+push '{"type":"vuls","data":{"host":"lab-01","vulns":[{"id":"CVE-2025-1234","cvss":7.2,"package":"openssl","installed":"3.0.2","fixed":"3.0.9","fixedState":"fixed"},{"id":"CVE-2026-9999","cvss":9.8,"package":"apache2","installed":"2.4.69","fixed":"2.4.71","fixedState":"fixed"}]}}'
+push '{"type":"state","data":{"host":"lab-01","services":[{"name":"nginx","status":"down"},{"name":"docker","status":"up"}]}}'
+
+echo "===== DIGEST RUN 2 (after change) ====="
+"$HUBPY" "$DIG" run --data-dir "$DATA" | $PY -c 'import sys,json; d=json.load(sys.stdin); print("first_run:",d["first_run"]); print(d["summary"])'
