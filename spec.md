@@ -25,6 +25,7 @@ Principe directeur : **le hub est un capteur + un acteur read-only** — il lit,
 - **Dashboard reporting custom (pas Grafana)** — FastAPI + frontend léger, sur le hub, **bind 127.0.0.1**, accès par tunnel SSH, jamais de `public_url`.
 - Vues : **inventaire** (OS/services/containers/logs), **état** (Kuma), **risques** (Vuls/Trivy), **logs** (Loki search), **rapports**.
 - Complémenté par Hermes (rapports actifs + alertes + contrôle) — le dashboard est la vue permanente, Hermes est l'acteur.
+- **Option retenue si on passe en dashboard un jour : OpenObserve** (single binary, logs+métriques+traces, UI intégrée, SQL/PromQL, ingest HTTP compatible push) — remplacerait Loki + dashboard custom d'un coup. À valider sur la VM 4 Go (RAM) avant bascule.
 
 ## Déploiement — enrollment + approval (le script client)
 - **`watchtower-enroll.sh`** lancé sur une VM cliente :
