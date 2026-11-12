@@ -1,0 +1,33 @@
+# Watchtower hub sensors — Loki (logs) + Kuma (service state).
+# Push model: clients push logs to Loki; Kuma probes targets outbound (read-only).
+# Bind 127.0.0.1 for local testing; on the pro hub bind the target-facing
+# interface (or 0.0.0.0 + nftables allowlist restricted to the target segment).
+name: watchtower-hub
+services:
+  loki:
+    image: grafana/loki:3.4
+    container_name: wt-loki
+    command: -config.file=/etc/loki/loki-local-config.yaml
+    volumes:
+      - ./loki/loki-config.yaml:/etc/loki/loki-local-config.yaml:ro
+      - loki-data:/loki
+    ports:
+      - "127.0.0.1:8794:3100"
+    restart: unless-stopped
+
+  kuma:
+    image: louislam/uptime-kuma:latest
+    container_name: wt-kuma
+    environment:
+      - DB_FILENAME=/app/data/kuma.db
+    volumes:
+      - kuma-data:/app/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:8793:3001"
+    restart: unless-stopped
+
+volumes:
+  loki-data:
+  kuma-data:
