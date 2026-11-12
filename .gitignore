@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+
+# Données générées (pushs d'enregistrement, état Kuma/Loki, SQLite)
+hub/enrollment/data/
+*.db
+
+# Secrets (env du hub — jamais dans le repo)
+.env
+*.env
+
+# Divers
+.DS_Store
+*.log
