@@ -1,0 +1,233 @@
+#!/usr/bin/env bash
+# watchtower-enroll.sh — enroll this VM to the watchtower hub (push model, read-only).
+#
+# What it does:
+#   1. Detects what is on this host: OS info, systemd services, docker containers, log sources.
+#   2. Interactively lets the operator choose what this VM will report (or non-interactive = all).
+#   3. Enrolls with the hub (POST /enroll) -> becomes 'pending'.
+#   4. Polls the hub until the operator approves it, then fetches the bearer token.
+#   5. Persists the agent config and pushes the OS inventory as the first report.
+#
+# The hub holds NO credentials toward this host. This host pushes; it is never reached.
+# A VM that is not approved can push nothing (its token is never issued).
+set -euo pipefail
+
+HUB="${WATCHTOWER_HUB:?set WATCHTOWER_HUB to the hub base URL (e.g. http://hub:8080)}"
+NONINTERACTIVE="${WATCHTOWER_NONINTERACTIVE:-0}"
+POLL_INTERVAL="${WATCHTOWER_POLL_INTERVAL:-5}"
+POLL_TIMEOUT="${WATCHTOWER_POLL_TIMEOUT:-3600}"
+CONF_DIR="${WATCHTOWER_CONF_DIR:-/etc/watchtower}"
+HOSTNAME_VAL="${WATCHTOWER_HOSTNAME:-$(hostname 2>/dev/null || uname -n)}"
+
+log()  { printf '\033[1;34m[watchtower]\033[0m %s\n' "$*" >&2; }
+warn() { printf '\033[1;33m[watchtower:warn]\033[0m %s\n' "$*" >&2; }
+die()  { printf '\033[1;31m[watchtower:error]\033[0m %s\n' "$*" >&2; exit 1; }
+
+command -v curl >/dev/null 2>&1 || die "curl is required"
+
+# ---------- JSON helpers (dependency-free; the hub JSON shape is ours) ----------
+json_get() {  # json_get '<json>' '<key>' -> string value ("" if absent)
+  sed -n 's/.*"'"$2"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' <<<"$1" | head -n1
+}
+json_escape() {
+  local s="$1"
+  s="${s//\\/\\\\}"; s="${s//\"/\\\"}"
+  s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"
+  printf '%s' "$s"
+}
+to_json_array() {  # stdin: newline list -> JSON array of strings on stdout
+  local out="" line
+  while IFS= read -r line; do
+    [[ -z "$line" ]] && continue
+    [[ -n "$out" ]] && out+=", "
+    out+="\"$(json_escape "$line")\""
+  done
+  printf '[%s]' "$out"
+}
+
+http() {  # http <method> <path> [json-body] -> body on stdout
+  local method="$1" path="$2" body="${3:-}"
+  if [[ -n "$body" ]]; then
+    curl -fsS -X "$method" -H 'Content-Type: application/json' -d "$body" "$HUB$path"
+  else
+    curl -fsS -X "$method" "$HUB$path"
+  fi
+}
+
+# ---------- detection (pure: emit text/JSON, no side effects) ----------
+detect_os_info() {
+  local pretty="" id="" ver="" kernel arch cpus
+  if [[ -r /etc/os-release ]]; then
+    pretty="$(. /etc/os-release && printf '%s' "${PRETTY_NAME:-unknown}")"
+    id="$(. /etc/os-release && printf '%s' "${ID:-unknown}")"
+    ver="$(. /etc/os-release && printf '%s' "${VERSION_ID:-}")"
+  fi
+  kernel="$(uname -r 2>/dev/null || echo unknown)"
+  arch="$(uname -m 2>/dev/null || echo unknown)"
+  cpus="$(nproc 2>/dev/null || echo 0)"
+  printf '{"name":"%s","id":"%s","version":"%s","kernel":"%s","arch":"%s","cpus":%s}' \
+    "$(json_escape "$pretty")" "$(json_escape "$id")" "$(json_escape "$ver")" \
+    "$(json_escape "$kernel")" "$(json_escape "$arch")" "$cpus"
+}
+detect_services() {
+  systemctl list-units --type=service --state=running --no-legend --no-pager 2>/dev/null \
+    | awk '{print $1}' | sed 's/\.service$//' || true
+}
+detect_containers() {
+  command -v docker >/dev/null 2>&1 || return 0
+  docker ps --format '{{.Names}}' 2>/dev/null || true
+}
+detect_log_sources() {
+  {
+    printf 'journal\n'
+    ls -1 /var/log/*.log 2>/dev/null || true
+    if command -v docker >/dev/null 2>&1; then
+      docker ps --format '{{.Names}}' 2>/dev/null | sed 's|^|docker:|; s|$|\.log|' || true
+    fi
+  } | sort -u
+}
+
+# ---------- interactive selection ----------
+choose() {  # choose '<label>' ; reads newline list on stdin -> prints selected
+  local label="$1"
+  local items=()
+  mapfile -t items
+  local n=${#items[@]}
+  [[ $n -eq 0 ]] && return 0
+  if [[ "$NONINTERACTIVE" == "1" || ! -t 0 ]]; then
+    printf '%s\n' "${items[@]}"
+    return 0
+  fi
+  log "Found $n $label:"
+  local i
+  for i in "${!items[@]}"; do printf '  %2d) %s\n' "$((i + 1))" "${items[$i]}"; done
+  local read
+  read -r -p "  report all [a], none [n], or numbers (e.g. 1,3,5)? [a] " read
+  read="${read:-a}"
+  local out=()
+  if [[ "$read" == "a" || -z "$read" ]]; then
+    printf '%s\n' "${items[@]}"
+  elif [[ "$read" == "n" ]]; then
+    :
+  else
+    local IFS=','
+    local pick
+    for pick in $read; do
+      local idx=$((pick - 1))
+      if (( idx >= 0 && idx < n )); then out+=("${items[$idx]}"); fi
+    done
+    printf '%s\n' "${out[@]}"
+  fi
+}
+
+# ---------- enrollment flow ----------
+enroll() {
+  local payload="$1"
+  local resp
+  resp="$(http POST /enroll "$payload")"
+  local id
+  id="$(json_get "$resp" id)"
+  [[ -n "$id" ]] || die "enrollment failed: no id in response: $resp"
+  printf '%s' "$id"
+}
+
+wait_for_approval() {  # wait_for_approval <id> -> prints token on approval; 1 on reject/timeout
+  local id="$1"
+  local deadline=$(( $(date +%s) + POLL_TIMEOUT ))
+  log "Enrolled as $id — waiting for operator approval (timeout ${POLL_TIMEOUT}s)..."
+  while :; do
+    local resp
+    if ! resp="$(http GET "/enroll/${id}/status" 2>/dev/null)"; then
+      sleep "$POLL_INTERVAL"; continue
+    fi
+    local st
+    st="$(json_get "$resp" status)"
+    case "$st" in
+      approved)
+        local tok
+        tok="$(json_get "$resp" token)"
+        [[ -n "$tok" ]] || die "approved but no token in: $resp"
+        printf '%s' "$tok"
+        return 0
+        ;;
+      rejected)
+        warn "Enrollment rejected by the operator."
+        return 1
+        ;;
+    esac
+    if (( $(date +%s) >= deadline )); then
+      warn "Timed out waiting for approval (still: ${st:-pending})."
+      return 1
+    fi
+    sleep "$POLL_INTERVAL"
+  done
+}
+
+push_report() {  # push_report <token> <type> <json-data>
+  local token="$1" type="$2" data="$3"
+  local body
+  body="$(printf '{"type":"%s","data":%s}' "$(json_escape "$type")" "$data")"
+  curl -fsS -X POST -H 'Content-Type: application/json' -H "Authorization: Bearer $token" \
+    -d "$body" "$HUB/report" >/dev/null
+}
+
+# ---------- main ----------
+main() {
+  log "Enrolling host '$HOSTNAME_VAL' to $HUB"
+
+  # 1. detect
+  local os_info services containers logs
+  os_info="$(detect_os_info)"
+  log "OS: $os_info"
+  mapfile -t services < <(detect_services)
+  mapfile -t containers < <(detect_containers)
+  mapfile -t logs < <(detect_log_sources)
+
+  # 2. interactive selection
+  local sel_services sel_containers sel_logs
+  sel_services="$(choose "services" <<<"${services[*]-}")"
+  sel_containers="$(choose "containers" <<<"${containers[*]-}")"
+  sel_logs="$(choose "log sources" <<<"${logs[*]-}")"
+
+  local arr_services arr_containers arr_logs
+  arr_services="$(to_json_array <<<"$sel_services")"
+  arr_containers="$(to_json_array <<<"$sel_containers")"
+  arr_logs="$(to_json_array <<<"$sel_logs")"
+
+  local ip
+  ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+
+  # 3. build + send enrollment
+  local payload
+  payload="$(printf '{"hostname":"%s","ip":"%s","os_info":%s,"services":%s,"containers":%s,"logs":%s,"propose":{"services":%s,"containers":%s,"logs":%s}}' \
+    "$(json_escape "$HOSTNAME_VAL")" "$(json_escape "$ip")" "$os_info" \
+    "$arr_services" "$arr_containers" "$arr_logs" \
+    "$arr_services" "$arr_containers" "$arr_logs")"
+
+  local eid
+  eid="$(enroll "$payload")"
+
+  # 4. wait for approval -> token
+  local token
+  token="$(wait_for_approval "$eid")" || die "not approved; nothing to do"
+  log "Approved. Token received."
+
+  # 5. persist config + push OS inventory
+  mkdir -p "$CONF_DIR"
+  cat > "$CONF_DIR/agent.conf" <<EOF
+HUB="$HUB"
+HOSTNAME="$HOSTNAME_VAL"
+TOKEN="$token"
+SERVICES_JSON='$arr_services'
+CONTAINERS_JSON='$arr_containers'
+LOGS_JSON='$arr_logs'
+EOF
+  chmod 600 "$CONF_DIR/agent.conf"
+  log "Agent config written to $CONF_DIR/agent.conf (mode 600)"
+
+  push_report "$token" "os" "$(printf '{"os":%s,"services":%s,"containers":%s,"logs":%s}' "$os_info" "$arr_services" "$arr_containers" "$arr_logs")"
+  log "Pushed inventory (type=os: os + services + containers + logs)."
+  log "Done. This host now reports to $HUB."
+}
+
+main "$@"
