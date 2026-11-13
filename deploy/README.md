@@ -34,6 +34,50 @@ protégée par HTTP basic (1 seul jeu de credentials, généré au déploiement)
 | 8794  | Loki                   | 127.0.0.1 uniquement           |
 | 8791  | Vuls server            | 127.0.0.1 uniquement           |
 
+## Préparation de la VM (disque)
+
+Le hub exige **≥ 60 Go de disque** : la DB CVE Vuls pèse **15 Go réels**
+(mesuré en E2E), plus Loki, Kuma, images docker, Hermes et le code.
+Une VM de 26 Go ne rentre pas, même après réorganisation LVM.
+
+Le **data-root Docker ne doit jamais rester sur `/var/lib/docker`** :
+sur les VM Debian typiques `/var` est un LV de ~2 Go (le stack y meurt
+en quelques heures). Toujours le déplacer sur le LV/data dédié :
+
+```bash
+echo '{"data-root": "/data/docker"}' | sudo tee /etc/docker/daemon.json
+sudo systemctl restart docker
+docker info | grep "Docker Root"   # → /data/docker
+```
+
+### Cas A — nouveau disque (ex. /dev/vdb, 60 Go)
+
+```bash
+sudo parted /dev/vdb mklabel gpt
+sudo parted /dev/vdb mkpart data 1MiB 100%
+sudo mkfs.ext4 -L data /dev/vdb1
+UUID=$(sudo blkid -s UUID -o value /dev/vdb1)
+echo "UUID=$UUID  /data  ext4  defaults,noatime  0 2" | sudo tee -a /etc/fstab
+sudo mkdir -p /data && sudo mount -a
+```
+
+### Cas B — agrandissement du disque existant (LVM)
+
+À faire du côté hyperviseur d'abord (agrandir le disque virtuel), puis :
+
+```bash
+sudo parted /dev/sda resizepart 5      # partition contenant le VG (vérifier avec lsblk)
+sudo pvresize /dev/sda5                # le VG voit l'espace gagné
+sudo lvcreate -L 40G -n data debian-vg # LV dédié au stack
+sudo mkfs.ext4 -L data /dev/debian-vg/data
+UUID=$(sudo blkid -s UUID -o value /dev/debian-vg/data)
+echo "UUID=$UUID  /data  ext4  defaults,noatime  0 2" | sudo tee -a /etc/fstab
+sudo mkdir -p /data && sudo mount -a
+```
+
+Puis le data-root Docker (voir plus haut). Vérif finale :
+`df -h /data` (≥ 56 Go) + `docker info | grep "Docker Root"`.
+
 ## Déploiement (1ᵉʳ run)
 
 ```bash
