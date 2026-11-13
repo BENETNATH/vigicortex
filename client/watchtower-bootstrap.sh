@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Watchtower — bootstrap one-shot d'une CIBLE (modèle push).
-# Revision client embarquée : 1799663 (repo BENETNATH/watchtower)
+# Revision client embarquée : 1df17aa (repo BENETNATH/watchtower)
 #
 # AUCUN GitHub / AUCUN OAuth sur la cible : le script embarque les fichiers
 # client (enroll, collect, alloy) et ne télécharge que des binaires PUBLICS
@@ -249,9 +249,12 @@ install_vuls() {
        return 1 ;;
   esac
   local bin_url
+  # Le nom exact de l'asset est vuls_<ver>_linux_<arch>.tar.gz — mais la
+  # release contient aussi future-vuls_* et vuls-scanner_* : ancrer sur
+  # /vuls (début de nom) sinon on télécharge le mauvais paquet.
   bin_url="$(curl -fsS https://api.github.com/repos/future-architect/vuls/releases/latest \
-    | sed -n 's/.*"browser_download_url": *"\([^"]*vuls_[^"]*\.tar\.gz\)".*/\1/p' \
-    | grep -E "_${arch}(_[0-9.]+)?\.tar\.gz$" | head -n1)"
+    | sed -n 's/.*"browser_download_url": *"\([^"]*linux_[^"]*\.tar\.gz\)".*/\1/p' \
+    | grep -E "/(vuls_[0-9][^/]*|vuls)[._-]linux_${arch}(_[0-9.]+)?\.tar\.gz$" | head -n1)"
   if [[ -z "$bin_url" ]]; then
     warn "binaire vuls (${arch}) introuvable dans les releases GitHub — vulns désactivées"
     return 1
@@ -350,6 +353,9 @@ install_alloy() {
     esac
   done <<<"$sel_logs"
 
+  # Le dossier de config n'existe pas avant l'approbation (l'agent.conf est
+  # écrit plus tard) : le créer ici, sinon la génération de config échoue.
+  mkdir -p "$CONF_DIR"
   WT_HOST="$HOSTNAME_VAL" WT_LOKI_URL="$LOKI_URL" WT_LOKI_USER="$LOKI_USER" WT_LOKI_PASS="$LOKI_PASS" \
   WT_LOG_FILES="$log_files" WT_LOG_DOCKERS="$log_dockers" \
   python3 - "$(dirname "$(readlink -f "$0")")/alloy/watchtower-alloy.hcl" "$CONF_DIR/alloy.hcl" <<'PY'
@@ -650,13 +656,13 @@ chmod +x "${CLIENT_DIR}/watchtower-enroll.sh" "${CLIENT_DIR}/watchtower-collect.
 # inutilisables — vérifier les empreintes AVANT d'en faire quoi que ce soit.
 log "vérification d'intégrité des fichiers embarqués..."
 ( cd "${CLIENT_DIR}" && sha256sum --check --quiet - <<WTBOOT_CHECKSUMS
-8054395e5c3fc522fa5a5bbea88be19ba855185519d6e7214d275d0496179575  watchtower-enroll.sh
+c7fd0e23c3cfa36bc976d0534647b823cd4c7594f2c7276f006dcd7e0e5bc9d2  watchtower-enroll.sh
 b962351d8702bd0a7467a503d41c383fba0be3dccaf90429273b59519a03f91e  watchtower-collect.sh
 aad0681cbab5fe4a92d68cc7a108fb88950d10342663d62a4d5e6e4650af7123  alloy/watchtower-alloy.hcl
 6c52bc713f7bb2319b072d279a518a17f64a20c98030755c9b53570e63770a6a  alloy/watchtower-alloy.service
 WTBOOT_CHECKSUMS
 ) || die "fichier(s) embarqué(s) altéré(s) — le script a mal été copié/collé : recopier tout le contenu (bash -n ne suffit pas à le détecter)"
-log "client déployé dans ${CLIENT_DIR} (rev 1799663, intégrité OK)"
+log "client déployé dans ${CLIENT_DIR} (rev 1df17aa, intégrité OK)"
 
 # ------------------ 2+3. enrollment (non-interactif) ------------------------
 if [[ "${INSTALL_ALLOY}" == "1" ]] && ! command -v python3 >/dev/null 2>&1; then

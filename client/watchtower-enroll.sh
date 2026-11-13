@@ -188,9 +188,12 @@ install_vuls() {
        return 1 ;;
   esac
   local bin_url
+  # Le nom exact de l'asset est vuls_<ver>_linux_<arch>.tar.gz — mais la
+  # release contient aussi future-vuls_* et vuls-scanner_* : ancrer sur
+  # /vuls (début de nom) sinon on télécharge le mauvais paquet.
   bin_url="$(curl -fsS https://api.github.com/repos/future-architect/vuls/releases/latest \
-    | sed -n 's/.*"browser_download_url": *"\([^"]*vuls_[^"]*\.tar\.gz\)".*/\1/p' \
-    | grep -E "_${arch}(_[0-9.]+)?\.tar\.gz$" | head -n1)"
+    | sed -n 's/.*"browser_download_url": *"\([^"]*linux_[^"]*\.tar\.gz\)".*/\1/p' \
+    | grep -E "/(vuls_[0-9][^/]*|vuls)[._-]linux_${arch}(_[0-9.]+)?\.tar\.gz$" | head -n1)"
   if [[ -z "$bin_url" ]]; then
     warn "binaire vuls (${arch}) introuvable dans les releases GitHub — vulns désactivées"
     return 1
@@ -289,6 +292,9 @@ install_alloy() {
     esac
   done <<<"$sel_logs"
 
+  # Le dossier de config n'existe pas avant l'approbation (l'agent.conf est
+  # écrit plus tard) : le créer ici, sinon la génération de config échoue.
+  mkdir -p "$CONF_DIR"
   WT_HOST="$HOSTNAME_VAL" WT_LOKI_URL="$LOKI_URL" WT_LOKI_USER="$LOKI_USER" WT_LOKI_PASS="$LOKI_PASS" \
   WT_LOG_FILES="$log_files" WT_LOG_DOCKERS="$log_dockers" \
   python3 - "$(dirname "$(readlink -f "$0")")/alloy/watchtower-alloy.hcl" "$CONF_DIR/alloy.hcl" <<'PY'
