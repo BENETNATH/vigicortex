@@ -1,4 +1,7 @@
 # Review Goldfish — persona Skeptical Product Manager / Design (egm-design)
+
+> **Document historique** : revue de conception de `spec.md`, conservée pour
+> la traçabilité des décisions. L'état actuel est dans [README.md](../README.md).
 Cible : `spec.md` (VM monitoring/sécurité IGBMC, Hermes) — lu en contexte zéro.
 Format : flat-list EGM. Sévérité + catégorie + prémisses non déclarées / risques / questions de décision.
 

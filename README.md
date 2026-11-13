@@ -1,0 +1,315 @@
+# Watchtower — hub de supervision & sécurité, VMs labo IGBMC
+
+Supervision (état des services, espace disque, logs) et sécurité
+(détection CVE) des VMs labo IGBMC, centralisée sur une VM « hub ».
+Trois propriétés fondamentales :
+
+- **Push only** — les cibles pousent leurs données vers le hub ; le hub ne
+  détient **aucun** credential vers les cibles et ne les atteint jamais.
+- **Rien de sensible sur une cible** — aucun scanner, aucune clé SSH, aucun
+  accès (même local) : la cible pousse de l'inventaire et de l'état en
+  lecture seule. Les VMs restent sous gestion de l'admin réseau (sshd durci,
+  comptes AD) — rien n'est modifié de leur côté.
+- **Une seule interface : le bot Hermes** — tout arrive comme message dans le
+  groupe Rocket.Chat « Alertes-hermes ». Pas de dashboard web.
+
+Le [runbook d'exploitation](deploy/README.md) (déploiement, cibles, ops,
+rétention, sécurité) est le document de référence pour l'administration
+quotidienne. Ce README explique l'architecture et **pourquoi chaque choix
+a été fait**.
+
+---
+
+## Architecture
+
+```
+  CIBLES IGBMC (labo, VMs isolées, admin réseau)
+  ┌─────────────────────────────────────────────┐
+  │ utilisateur normal + UN SEUL sudo          │
+  │                                             │
+  │ watchtower-collect.sh  ◄── timer systemd    │  toutes les 15 min
+  │   état services · inventaire dpkg · disques │  (Persistent=true)
+  │ Grafana Alloy (logs: journal, fichiers,    │  logs en continu
+  │   containers)                              │
+  │                                             │
+  │ /etc/watchtower/agent.conf (mode 600)      │
+  │   HUB · HOSTNAME · TOKEN · LOKI_*          │
+  └──────────────┬──────────────────────────────┘
+                 │ POUSSÉ uniquement (HTTP, token par cible)
+                 ▼
+  HUB (VM Hermes — 192.168.122.224)
+  ┌──────────────────────────────────────────────────────────────────┐
+  │ 8790  enrollment / ingestion    │ réseau labo, token par cible  │
+  │ 8792  gateway nginx (route      │ réseau labo, auth basic        │
+  │         /loki UNIQUE)           │                               │
+  │ 8793  Kuma (moniteurs hub)      │ 127.0.0.1 uniquement           │
+  │ 8794  Loki (logs, rétention 7 j)│ 127.0.0.1 uniquement           │
+  │ 8791  serveur Vuls (DB CVE ~15 Go)│ 127.0.0.1 uniquement         │
+  │                                                                          │
+  │ timers systemd :                                                        │
+  │   watchtower-digest       horaire   → digest de l'état + baseline       │
+  │   watchtower-vulns-detect 15 min    → inventaire → ScanResult → Vuls    │
+  │   watchtower-retention    horaire   → purge 7 j (data + results Vuls)   │
+  │                                                                          │
+  │ /opt/watchtower/hub/data/<host>/  : *.latest.json + historique horodaté │
+  │ /data/watchtower/vuls-data        : DB CVE 15 Go + results/             │
+  └──────────────────────────────┬───────────────────────────────────────────┘
+                                 │ lecture (digest + Kuma /metrics)
+                                 ▼
+  BOT HERMES (agent de supervision)
+  rapport FR : nouveaux risques · disques au-dessus des seuils ·
+  moniteurs DOWN · levées — posté dans le groupe RC « Alertes-hermes »
+```
+
+### Ce qui tourne où
+
+| Côté | Composant | Rôle |
+|---|---|---|
+| Cible | `watchtower-collect.sh` (timer 15 min) | Pousse état des services sélectionnés, inventaire de paquets (`dpkg -l`, lecture seule, sans root) et occupation des partitions (`df -P`) |
+| Cible | Grafana Alloy (service systemd) | Pousse les logs (journal, fichiers, containers docker) vers le Loki du hub |
+| Hub | `enrollment` (FastAPI, 8790) | Enregistrement des cibles, approbation opérateur, tokens, ingestion `/report` |
+| Hub | gateway nginx (8792) | Seule route réseau : `/loki` → Loki local, auth basic |
+| Hub | Loki | Logs des cibles, rétention 7 jours |
+| Hub | Kuma | Moniteurs d'up des services du hub (capteurs de 2ᵉ niveau) |
+| Hub | Vuls (0.42.0, conteneur) | Serveur de détection CVE, DB CVE ~15 Go sur `/data`, jamais exposé |
+| Hub | `vulns/detect.py` (timer 15 min) | Construit le ScanResult Vuls à partir de l'inventaire dpkg poussé par la cible, l'envoie au serveur local, stocke le résultat enrichi |
+| Hub | `digest/digest.py` (timer horaire) | Croise les derniers rapports par cible (état, vulns, disques) + les partitions du hub lui-même, produit un diff (nouveaux / escalades / levées) et un résumé |
+| Hub | `report/actor.py` | Interprète le diff + Kuma et rédige le rapport français |
+| Hub | `retention` (timer horaire) | Purge l'historique de push (> 7 j) et les results Vuls ; les `.latest.json` et la baseline ne sont jamais purgés |
+| Hermes | bot de supervision | Fait tourner l'acteur et poste le rapport dans le groupe RC « Alertes-hermes » |
+
+### Flux de données
+
+| Type | Source | Cadence | Stockage (hub) | Consommé par |
+|---|---|---|---|---|
+| `os` | enrollment (inventaire initial) | 1× à l'approbation | `os.latest.json` | digest (baseline) |
+| `state` | collecteur cible | 15 min | `state.latest.json` | digest |
+| `packages` | collecteur cible (dpkg) | 15 min | `packages.latest.json` | detect.py → Vuls |
+| `disk` | collecteur cible (df) | 15 min | `disk.latest.json` | digest (seuils) |
+| `vuls` | detect.py (résultat Vuls) | 15 min | `vuls.latest.json` (+ horodaté si changé) | digest |
+| logs | Alloy | continu | Loki (rétention 7 j) | requêtes manuelles / futur |
+| moniteurs | Kuma (hub) | continu | Kuma | acteur (/metrics) |
+
+---
+
+## Modèle d'alerte
+
+Le digest compare chaque run au run précédent (baseline) et ne produit des
+**diffs** que pour : nouveau risque, **escalade** (ex. high → critical),
+nouvelle alerte disque (franchissement de seuil), et **levée** (retour sous
+le seuil / risque disparu). Le premier run sur une cible = baseline, sans
+rebram.
+
+- **Disques** — cibles ET hub : seuils `WATCHTOWER_DISK_WARN_PCT` (85 %) et
+  `WATCHTOWER_DISK_CRIT_PCT` (95 %). L'alerte part **au franchissement**,
+  pas à chaque run tant que le niveau ne change pas.
+- **CVE** — nouveaux risques critical/high par cible, niveau par package.
+- **Kuma** — moniteurs DOWN (les services du hub lui-même).
+- **État services** — transitions up → down (et retour).
+
+L'acteur rédige le rapport FR (sections par cible + « Hub de supervision »)
+et Hermes le poste dans le groupe Rocket.Chat « Alertes-hermes ».
+
+---
+
+## Journal des décisions
+
+Chaque décision ci-dessous est contraignante pour la suite : ne pas la
+contourner sans un nouveau document de décision.
+
+### D1 — Push only, zéro accès hub → cible
+Le hub n'a aucun credential vers les cibles (ni SSH, ni autre). Compromission
+du hub ≠ accès à la prod : c'est le principe anti-propagation. Conséquence :
+le hub ne peut pas « réparer » une cible, il ne peut que la surveiller —
+et une cible non approuvée ne peut rien pousser (token jamais émis).
+
+### D2 — Aucune machine de la cible n'est modifiée (admin réseau)
+Les VMs IGBMC sont gérées par un admin réseau (sshd durci, comptes AD,
+profil AppArmor). Aucune manipulation de politique sshd, de groupe AD, de
+`/etc/ssh/`, de profil AppArmor ni de clé dans un `~/.ssh` de compte AD n'est
+permise — y compris en local (pas de « ssh localhost » ni de clé root locale
+: sshd refuse les `authorized_keys` mal owned, et le durcissement l'interdit
+de toute façon). Le mécanisme client/hub est donc 100 % push HTTP.
+
+### D3 — Aucun scanner sur la cible (révision du 13 nov. 2026)
+Version initiale : un binaire `vuls` sur chaque cible, déclenché en local
+(sans SSH) avec sa propre clé. Rejetée : un binaire de sécurité sur la cible
+élargit la surface d'attaque et obligeait à déposer une clé SSH. **Désormais
+: la cible pousse uniquement l'inventaire de paquets (dpkg, lecture seule,
+sans root) + OS courant ; la détection CVE se fait entièrement côté hub**
+(`vulns/detect.py` construit le ScanResult et l'envoie au serveur Vuls local,
+DB CVE ~15 Go rafraîchie ≤ 6 h). La cible ne porte plus que le collecteur
+(et Alloy pour les logs).
+
+### D4 — Installation côté cible : utilisateur normal + un seul `sudo`
+L'utilisateur ne veut pas travailler avec le compte root sur les cibles, et
+**root ne peut pas SSH**. Le bootstrap one-shot s'exécute en utilisateur
+normal : chaque opération racine est un `sudo` explicite (installation des
+unités, fichiers système), rien d'autre n'est root. Le mode d'installation
+principal est **copier/coller le contenu du `.sh`** (nano → coller →
+`bash -n` → lancer) : pas de repo, pas d'OAuth, pas de compte GitHub sur la
+cible.
+
+### D5 — Bootstrap interactif robuste
+`client/watchtower-bootstrap.sh` (auto-portant : 6 fichiers client embarqués
++ checksums SHA-256 vérifiés AVANT tout effet) :
+- demande le **token Loki** (mot de passe gateway) de manière interactive,
+  **saisie masquée** (fd dédié ouvert une fois sur `/dev/tty`, jamais en
+  argument de ligne de commande ni dans l'historique) ;
+- vérifie la gateway (POST `/loki` → un 401 = refus, 3 essais) et fait un
+  préflight hub (8790) avant de démarrer l'enrollment ;
+- guard anti-re-run : si `/etc/watchtower/agent.conf` existe, avertit et
+  demande confirmation ;
+- le fallback `WATCHTOWER_GW_PASS=<…>` reste disponible (mode script).
+
+### D6 — Le collecteur est TOUJOURS planifié
+Un collecteur sans planification n'est qu'un snapshot initial : l'état, les
+paquets et les disques resteraient figés, la supervision stagnerait
+silencieusement. Une unité systemd `watchtower-collect.timer` (15 min,
+`Persistent=true` → rattrapage au boot si la VM était éteinte) est installée
+par `enroll.sh` (et vérifiée par le bootstrap et le repair rc1). C'était le
+dernier trou de couverture, corrigé le 13 nov. 2026 (commit `2c0bbf0`).
+
+### D7 — Le hub a très peu de disque : tout le lourd va sur `/data`
+La VM hub a un LV root de 6,7 Go. La DB CVE Vuls pèse ~15 Go réels :
+- bind mount **absolu** `/data/watchtower/vuls-data:/vuls` dans
+  `docker-compose.yml` (jamais relatif, jamais sur le LV root — un download
+  sur `/` échoue en `no space left on device`) ;
+- le data-root Docker est sur `/data/docker` (sur les VM Debian typiques
+  `/var` est un LV de ~2 Go, le stack y meurt en heures) ;
+- la DB Vuls est téléchargée au 1er run (~15 Go, `ghcr.io/vulsio/vuls-nightly-db`).
+Le runbook décrit les deux cas de préparation du disque (nouveau disque ou
+LVM, `deploy/README.md`).
+
+### D8 — Un seul point d'entrée réseau, Vuls jamais exposé
+Seuls deux ports sont exposés au réseau labo : 8790 (enrollment, token par
+cible) et 8792 (gateway, **route `/loki` uniquement**, auth basic). Kuma,
+Loki et Vuls restent en 127.0.0.1 ; le serveur Vuls n'apparaît dans aucun
+secret côté cible car il n'est jamais touché par les cibles.
+
+### D9 — Rétention : les données ne s'accumulent pas
+Fenêtre 7 jours, alignée sur la rétention Loki (`retention_period: 168h`) :
+- push : chaque `/report` écrit `<type>-<ts>.json` **+** `<type>.latest.json` ;
+  la purge est **au moment de l'écriture** (best effort, ne bloque jamais un
+  push) **et** au timer horaire (filet pour les cibles silencieuses) ;
+- results Vuls : purgés par le même timer ; `vuls-<ts>.json` n'est écrit que
+  si le résultat a changé ;
+- **invariants** : `*.latest.json`, `_last_report.json`, `baseline.json`,
+  `watchtower.db` ne sont jamais supprimés.
+
+### D10 — Alerte à la franchisse, pas de rebram horaire
+Les seuils (disques 85/95 %, env `WATCHTOWER_DISK_*_PCT`) alertent au
+**franchissement** (nouveau ou escalade) et signalent la **levée** au retour
+sous le seuil. Tant que le niveau ne change pas, le groupe RC n'est pas
+respammé à chaque run horaire.
+
+### D11 — Toute l'interface opérateur = le bot Hermes dans le groupe RC
+Pas de dashboard web (écarté par choix : l'opérateur est dans Rocket.Chat).
+Le bot fait tourner l'acteur (digest + Kuma) et poste le rapport FR. Le
+plugin Rocket.Chat de Hermes a été patché pour permettre les messages du bot
+vers le groupe (même compte humain/bot) — patch à réappliquer après chaque
+update du plugin : `git apply ~/.hermes/plugins/rocketchat-self-replies.patch`.
+
+### D12 — Secrets : hors git, hors messages
+- Hub : `/root/watchtower-hub-secrets.env` (mode 600) — htpasswd gateway,
+  mot de passe Kuma admin, URLs/credentials cibles. Jamais dans le repo.
+- Hermes : `~/.hermes/.env` (mode 600) — `WT_KUMA_API_KEY` (clé Kuma «
+  digest »), `ROCKETCHAT_HOME_CHANNEL`, `ROCKETCHAT_TOKEN`, …
+- Les tokens par cible ne sont **jamais** postés dans le groupe RC ni
+  écrits dans les logs : le hub les stocke en SQLite (mode 600) et ils ne
+  s'affichent nulle part.
+
+### D13 — Deploy idempotent + garde anti-auto-update
+`deploy/hub-deploy.sh` est réexécutable (prérequis → apt si besoin, clone /
+`git pull`, venv, secrets, compose, timers, smoke tests). Le `git pull`
+peut réécrire le script en cours d'exécution : le script compare son empreinte
+SHA-256 avant/après le pull et **se relance** (`exec`) si elle a changé.
+
+### D14 — Tests déterministes, sans pty ni root
+Le bootstrap expose deux hooks de testabilité, inactifs en production :
+`WATCHTOWER_TTY` (défaut `/dev/tty`) et `WATCHTOWER_CONF` (défaut
+`/etc/watchtower/agent.conf`). Les tests de bootstrap (5 scénarios
+interactifs + anti-dérive des fichiers embarqués) tournent sans pty, sans
+sudo, sur un hub faux — reproductibles partout. La suite complète : unit
+(pytest, 66 tests) + flux (enrollment, collect, digest, bootstrap,
+Alloy, Kuma/Loki) — voir « Tests » plus bas.
+
+### D15 — Paliers différés (ne pas démarrer maintenant)
+**Trivy** (SCA + images de conteneurs) et **OpenObserve** (dashboard 2ᵉ temps)
+sont des paliers ultérieurs volontairement non inclus — le périmètre courant
+est suffisant et leur intégration doit attendre la stabilisation du cœur.
+
+---
+
+## Arborescence du repo
+
+```
+watchtower/
+├── README.md                  ← ce fichier (architecture + décisions)
+├── deploy/
+│   ├── README.md              ← runbook ops (déploiement, cibles, sécurité)
+│   ├── hub-deploy.sh          ← déploiement idempotent du hub
+│   ├── test_prereqs.sh
+│   └── systemd/               ← 4 unités hub (enrollment, digest, vulns-detect,
+│                                 retention)
+├── client/
+│   ├── watchtower-bootstrap.sh← one-shot auto-portant (régénéré, révisé)
+│   ├── watchtower-enroll.sh   ← enrollment + config + timer collecteur
+│   ├── watchtower-collect.sh  ← collecteur cible (état + dpkg + disques)
+│   ├── watchtower-collect.{service,timer}
+│   ├── alloy/                 ← watchtower-alloy.{hcl,service}
+│   ├── regen_bootstrap.py     ← régénérateur du bootstrap (embed + sha256)
+│   ├── repair-rc1-vuls-removal.sh ← migration cible 1 (nettoyage + timer)
+│   └── test_*.sh              ← tests bootstrap + flux client
+├── hub/
+│   ├── docker-compose.yml     ← loki, kuma, vuls, gateway (bind /data)
+│   ├── gateway/nginx.conf     ← route /loki uniquement, auth basic
+│   ├── loki/loki-config.yaml  ← rétention 168 h
+│   ├── enrollment/            ← service (FastAPI) + rétention.py + tests
+│   ├── digest/                ← digest.py + tests
+│   ├── report/                ← actor.py (rapport FR) + tests
+│   ├── vulns/                 ← detect.py (ScanResult → Vuls) + tests
+│   └── sensors/               ← kuma-init.py + tests
+└── docs/                      ← spécification et revues de conception
+                                (historique, traçabilité des décisions)
+```
+
+## Tests
+
+| Test | Où | Preuve |
+|---|---|---|
+| `pytest hub/digest hub/report hub/vulns` | poste dev | digest, acteur, détection (66 tests) |
+| `pytest hub/enrollment` | poste dev | enrollment, rétention, normalisation Vuls |
+| `client/test_bootstrap_embed.sh` | poste dev | les 6 fichiers embarqués = sources (anti-dérive) |
+| `client/test_bootstrap_interactive.sh` | poste dev | 5 scénarios : validation gateway, saisie masquée, terminal absent, guard re-run |
+| `client/test_enroll_flow.sh` | poste dev | enroll → approbation → push → 401 sur token falsifié |
+| `client/test_collect_flow.sh` | poste dev | collecteur réel → état + 572 paquets + 7 partitions → alerte disque au diff, pas de rebram |
+| `hub/digest/test_digest_flow.sh` | poste dev | digest baseline → changement → diff (état down, nouveau risque) |
+| `client/test_alloy_flow.sh` | **sur le hub** | binaire Alloy réel → gateway (auth) → Loki → query |
+| `hub/sensors/test_sensors_flow.sh` | **sur le hub** | Loki push/query + Kuma (clé API, moniteur, heartbeat, /metrics) |
+
+La génération du bootstrap se fait **après** toute modification de
+`client/*` : `python3 client/regen_bootstrap.py`, puis `test_bootstrap_embed.sh`.
+
+## Ops courantes (raccourcis)
+
+```bash
+# hub : état du stack
+docker ps --filter name=wt-
+systemctl is-active watchtower-enrollment watchtower-digest.timer \
+  watchtower-vulns-detect.timer watchtower-retention.timer
+
+# hub : ajouter/retirer une cible
+curl -s http://127.0.0.1:8790/pending
+curl -s -X POST http://127.0.0.1:8790/enroll/<id>/approve
+curl -s -X POST http://127.0.0.1:8790/enroll/<id>/revoke
+
+# cible : installer le bootstrap (voir deploy/README.md, « Ajouter une cible »)
+
+# cible : état du collecteur + logs
+systemctl is-active watchtower-collect.timer watchtower-alloy.service
+journalctl -u watchtower-collect --no-pager | tail
+```
+
+Le reste (déploiement du hub, préparation du disque, secrets, rétention,
+sécurité, mise à jour) est dans [deploy/README.md](deploy/README.md).

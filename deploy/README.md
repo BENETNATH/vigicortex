@@ -182,7 +182,7 @@ Alloy pousse les logs. La détection CVE de cet inventaire se fait côté hub
 
 ## Rapports & alertes (Hermes)
 
-L'acteur croise digest + Kuma et produit un rapport **FR** prêt pour Telegram :
+L'acteur croise digest + Kuma et produit un rapport **FR** :
 
 ```bash
 cd /opt/watchtower/hub
@@ -193,8 +193,8 @@ enrollment/.venv/bin/python report/actor.py report \
 
 - Un run = un rapport + persistance de la baseline (idempotent pour un cron).
 - Le digest horaire (timer systemd) rafraîchit `data/_last_report.json`.
-- Les seuils de fréquence/destinataires d'alerte sont **à trancher**
-  (cron quotidien ? qui prévenir ?) — voir spec.md.
+- En production, l'acteur tourne via le bot **Hermes** qui poste le rapport
+  dans le groupe Rocket.Chat « Alertes-hermes » — pas de dashboard web.
 
 ## Ops courantes (Hermes du hub)
 

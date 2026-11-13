@@ -1,5 +1,10 @@
 # Spec — Hub monitoring/sécurité IGBMC (Hermes) — « watchtower »
 
+> **Document historique (phase de conception, nov. 2026).** Certaines parts
+> ont été dépassées (Trivy, dashboard web, écritures egress, flux SSH
+> hub→cible…). L'état actuel du système — architecture, décisions, runbook —
+> est dans [README.md](../README.md) et [deploy/README.md](../deploy/README.md).
+
 Statut : évolué (2026-11-12), en attente de la VM pro.
 Principe directeur : **le hub est un capteur + un acteur read-only** — il lit, alerte, propose, enregistre ; il n'écrit jamais rien sur les cibles et ne détient aucun credential qui y donne un shell/une écriture.
 

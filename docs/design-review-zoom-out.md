@@ -1,4 +1,7 @@
 # Zoom Out Review — spec.md (VM monitoring/sécurité IGBMC)
+
+> **Document historique** : revue d'architecture de `spec.md`, conservée pour
+> la traçabilité des décisions. L'état actuel est dans [README.md](../README.md).
 Revieweur : egm-zoom-out (Skeptical Architect) — contexte zéro, read-only.
 Cible : /home/petitdadm/igbmc-vm/spec.md (66 lignes, lu intégralement).
 Date : 2026-11-02.
