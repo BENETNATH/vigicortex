@@ -50,6 +50,12 @@ docker compose version >/dev/null 2>&1 || { want docker.io; want docker-compose-
 if command -v python3 >/dev/null && ! python3 -m venv --help >/dev/null 2>&1; then
   want python3-venv
 fi
+# -m venv --help passe même quand l'aprovisionnement pip est cassé (un venv
+# serait alors créé SANS pip) : vérifier ensurepip explicitement.
+if command -v python3 >/dev/null && ! python3 -m ensurepip --version >/dev/null 2>&1; then
+  want python3-venv
+  want python3-pip
+fi
 if [[ "${#missing_pkgs[@]}" -gt 0 ]]; then
   if [[ "$IS_ROOT" == "1" ]] && command -v apt-get >/dev/null; then
     log "prérequis manquants : ${missing_pkgs[*]} → installation (apt)"
@@ -64,6 +70,7 @@ for c in docker git python3 openssl curl; do
 done
 docker compose version >/dev/null 2>&1 || die "plugin docker compose toujours manquant après installation"
 python3 -m venv --help >/dev/null 2>&1 || die "python3-venv toujours manquant après installation (apt install python3-venv)"
+python3 -m ensurepip --version >/dev/null 2>&1 || die "ensurepip indisponible après installation (apt install python3-venv python3-pip)"
 # --- END prereqs ---
 
 # ------------------------------------------------------ 2. utilisateur système
@@ -84,7 +91,10 @@ cd "$WT_HOME/hub"
 log "sources à jour : $(git -C "$WT_HOME" log --oneline -1)"
 
 # ---------------------------------------------------------- 4. venv python
-if [[ ! -x enrollment/.venv/bin/python ]]; then
+# Garde sur bin/pip (pas bin/python) : un venv créé sans pip (ensurepip en
+# défaut) laisse un bin/python exécutable et ferait sauter la recréation.
+if [[ ! -x enrollment/.venv/bin/pip ]]; then
+  rm -rf enrollment/.venv
   python3 -m venv enrollment/.venv
 fi
 enrollment/.venv/bin/pip install --quiet --upgrade pip

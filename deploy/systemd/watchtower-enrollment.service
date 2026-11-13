@@ -9,6 +9,9 @@ Type=simple
 # L'ingestion est authentifiée par token par cible (délivré à l'approbation).
 User=watchtower
 Group=watchtower
+# 027 : les fichiers data/ (inventaires cibles, DB, baseline) restent
+# lisibles/écratables par le groupe — l'acteur Hermes y opère en lecture.
+UMask=027
 WorkingDirectory=/opt/watchtower/hub/enrollment
 Environment=WATCHTOWER_DB=/opt/watchtower/hub/data/watchtower.db
 Environment=WATCHTOWER_DATA_DIR=/opt/watchtower/hub/data

@@ -5,6 +5,9 @@ Description=Watchtower hub — digest (rapport + diff + baseline, horaire)
 Type=oneshot
 User=watchtower
 Group=watchtower
+# 027 : les fichiers data/ restent écrits par le groupe (l'acteur Hermes
+# lit/réécrit _last_report.json ; avec le umask systemd 022 ils seraient 644).
+UMask=027
 WorkingDirectory=/opt/watchtower/hub
 # Le rapport JSON (state of the art) est stocké pour l'acteur Hermes ;
 # la baseline (diffs) est persistée dans data/_last_report.json.
