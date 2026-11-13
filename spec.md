@@ -109,6 +109,7 @@ Principe directeur : **le hub est un capteur + un acteur read-only** — il lit,
 **Reste à câbler :**
 - [ ] **Centrale sécurité** (Trivy + opencode) — section distincte, palier ultérieur (images/containers SCA).
 - [ ] **Dashboard** reporting (2ᵉ temps, option OpenObserve) + fréquence/destinataires des alertes (à trancher).
+- [ ] **Déploiement root complet** sur la VM pro (le mode non-root est testé ; les étapes useradd + systemd restent à exécuter en conditions réelles sur la VM).
 
 ## En attente
 - [ ] La VM pro (provisionnement + nouveau Hermes)
