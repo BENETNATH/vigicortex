@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Watchtower — bootstrap one-shot d'une CIBLE (modèle push, sans scanner).
-# Revision client embarquée : 6c00b20 (repo BENETNATH/watchtower)
+# Revision client embarquée : 2c0bbf0 (repo BENETNATH/watchtower)
 #
 # AUCUN GitHub / AUCUN OAuth sur la cible : le script embarque les fichiers
 # client (enroll, collect, alloy) et ne télécharge que le binaire PUBLIC
@@ -791,7 +791,7 @@ aad0681cbab5fe4a92d68cc7a108fb88950d10342663d62a4d5e6e4650af7123  alloy/watchtow
 6c52bc713f7bb2319b072d279a518a17f64a20c98030755c9b53570e63770a6a  alloy/watchtower-alloy.service
 WTBOOT_CHECKSUMS
 ) || die "fichier(s) embarqué(s) altéré(s) — le script a mal été copié/collé : recopier tout le contenu (bash -n ne suffit pas à le détecter)"
-log "client déployé dans ${CLIENT_DIR} (rev 6c00b20, intégrité OK)"
+log "client déployé dans ${CLIENT_DIR} (rev 2c0bbf0, intégrité OK)"
 
 # ------------------ 2. enrollment (non-interactif) --------------------------
 if [[ "${INSTALL_ALLOY}" == "1" ]] && ! command -v python3 >/dev/null 2>&1; then
