@@ -138,6 +138,14 @@ done
 curl -fsS http://127.0.0.1:8794/ready >/dev/null 2>&1 || die "Loki non prêt"
 log "Loki ready"
 
+# attente santé Kuma (le boot peut prendre ~30 s)
+for _ in $(seq 1 60); do
+  curl -s -o /dev/null http://127.0.0.1:8793 && break
+  sleep 1
+done
+curl -s -o /dev/null http://127.0.0.1:8793 || die "Kuma non prêt"
+log "Kuma ready"
+
 # ---------------------------------------------------------------- 7. Kuma
 WT_KUMA_PASSWORD="$KUMA_PASS" enrollment/.venv/bin/python sensors/kuma-init.py || die "init Kuma échouée"
 
