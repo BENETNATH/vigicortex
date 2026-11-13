@@ -3,7 +3,8 @@
 # Idempotent : re-lançable sans risque (pull, compose up, enable systemd).
 #
 # Ce que le script fait :
-#   1. prérequis (docker + compose plugin, git, python3, openssl)
+#   1. prérequis (docker + compose, git, python3, openssl, curl) —
+#      auto-installés via apt si manquants, en mode root sur Debian
 #   2. utilisateur système `watchtower`
 #   3. clone/pull du repo dans /opt/watchtower
 #   4. venv enrollment + digest (requirements.txt)
@@ -31,11 +32,39 @@ IS_ROOT=0
 # Sur la VM cible : toujours lancer en root pour le déploiement complet.
 
 # ---------------------------------------------------------------- 1. prérequis
+# Besoins du hub : docker (+ plugin compose), git, python3 (avec venv),
+# openssl, curl. Sur une VM Debian minimale (IGBMC), python3-venv, pip et
+# git peuvent manquer : en mode root, le script installe ce qui manque
+# via apt (liste fixe, aucun dépôt tiers). En mode non-root (tests/CI),
+# tout doit déjà être présent.
+# --- BEGIN prereqs (testé par deploy/test_prereqs.sh) ---
+missing_pkgs=()
+want() { case " ${missing_pkgs[*]-} " in *" $1 "*) : ;; *) missing_pkgs+=("$1");; esac; }
 for c in docker git python3 openssl curl; do
-  command -v "$c" >/dev/null || die "prérequis manquant : $c"
+  case "$c" in
+    docker) command -v docker >/dev/null || want docker.io ;;
+    *)      command -v "$c" >/dev/null || want "$c" ;;
+  esac
 done
-docker compose version >/dev/null 2>&1 || die "plugin docker compose manquant"
-python3 -m venv --help >/dev/null 2>&1 || die "python3-venv manquant (apt install python3-venv)"
+docker compose version >/dev/null 2>&1 || { want docker.io; want docker-compose-v2; }
+if command -v python3 >/dev/null && ! python3 -m venv --help >/dev/null 2>&1; then
+  want python3-venv
+fi
+if [[ "${#missing_pkgs[@]}" -gt 0 ]]; then
+  if [[ "$IS_ROOT" == "1" ]] && command -v apt-get >/dev/null; then
+    log "prérequis manquants : ${missing_pkgs[*]} → installation (apt)"
+    apt-get update -qq
+    apt-get install -y -qq "${missing_pkgs[@]}"
+  else
+    die "prérequis manquants : ${missing_pkgs[*]} (lancer en root sur Debian, ou installer manuellement)"
+  fi
+fi
+for c in docker git python3 openssl curl; do
+  command -v "$c" >/dev/null || die "prérequis toujours manquant après installation : $c"
+done
+docker compose version >/dev/null 2>&1 || die "plugin docker compose toujours manquant après installation"
+python3 -m venv --help >/dev/null 2>&1 || die "python3-venv toujours manquant après installation (apt install python3-venv)"
+# --- END prereqs ---
 
 # ------------------------------------------------------ 2. utilisateur système
 if [[ "$IS_ROOT" == "1" ]]; then

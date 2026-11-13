@@ -1,6 +1,6 @@
 # Watchtower — déploiement du hub
 
-Le hub tourne sur la VM Hermes IGBMC (2 CPU / 4 Go / 60 Go). Périmètre **pro/IGBMC uniquement**.
+Le hub tourne sur la VM Hermes IGBMC (2 CPU / 8 Go / 59 Go). Périmètre **pro/IGBMC uniquement**.
 
 ## Architecture (rappel)
 
@@ -86,7 +86,10 @@ sudo bash deploy/hub-deploy.sh
 
 Le script est **idempotent** (re-lançable : pull + up + enable). Il :
 
-1. vérifie les prérequis (docker + compose, git, python3-venv, openssl)
+1. vérifie les prérequis (docker + compose, git, python3, openssl, curl)
+   et les **installe via apt** s'ils manquent (mode root, Debian —
+   VM IGBMC minimale sans python3-venv ni pip) ; testé par
+   `deploy/test_prereqs.sh`
 2. crée l'utilisateur système `watchtower`
 3. clone/pull le repo dans `/opt/watchtower`
 4. crée le venv python (fastapi, uvicorn, httpx, python-socketio)
