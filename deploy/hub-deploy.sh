@@ -64,8 +64,12 @@ log "venv prêt (fastapi, uvicorn, httpx, python-socketio, pytest)"
 
 # --------------------------------------------------------- 5. secrets hub
 umask 077
-HUB_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
-[[ -n "$HUB_IP" ]] || die "IP du hub non détectée (hostname -I)"
+# IP du hub sur le réseau labo : l'adresse de la ROUTE PAR DÉFAUT (pas la
+# bridge docker — hostname -I peut renvoyer 172.x.x.x en premier sur une VM
+# docker, inatteignable depuis les cibles).
+HUB_IP="$(ip -4 -o route get 1 2>/dev/null | awk '{print $7; exit}')"
+[[ -n "$HUB_IP" ]] || HUB_IP="$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -vE '^127\.|^172\.(1[6-9]|2[0-9]|3[0-1])\.' | head -n1)"
+[[ -n "$HUB_IP" ]] || die "IP du hub non détectée (ip route / hostname -I)"
 
 # gateway (vuls + loki) : mot de passe aléatoire, conservé aux re-runs
 if [[ -f gateway/htpasswd ]]; then
