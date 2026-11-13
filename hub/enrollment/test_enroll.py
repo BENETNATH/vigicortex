@@ -176,3 +176,31 @@ def test_status_reveals_token_only_after_approval():
     s = client.get(f"/enroll/{eid}/status").json()
     assert s["status"] == "approved"
     assert s["token"]
+
+
+def test_revoke_approved_target_invalidates_token():
+    client, _, _ = make_client()
+    eid = client.post("/enroll", json={"hostname": "lab-vm-07"}).json()["id"]
+    r = client.post(f"/enroll/{eid}/approve")
+    assert r.status_code == 200
+    token = r.json()["token"]
+    assert client.post("/report", headers={"Authorization": f"Bearer {token}"}).status_code == 200
+    rv = client.post(f"/enroll/{eid}/revoke")
+    assert rv.status_code == 200
+    assert rv.json()["status"] == "revoked"
+    # le token révocué ne pousse plus rien
+    assert client.post("/report", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+    # plus dans l'inventaire
+    inv = client.get("/inventory").json()["inventory"]
+    assert all(h["hostname"] != "lab-vm-07" for h in inv)
+
+
+def test_revoke_pending_conflicts():
+    client, _, _ = make_client()
+    eid = client.post("/enroll", json={"hostname": "lab-vm-08"}).json()["id"]
+    assert client.post(f"/enroll/{eid}/revoke").status_code == 409
+
+
+def test_revoke_unknown_404():
+    client, _, _ = make_client()
+    assert client.post("/enroll/deadbeef00/revoke").status_code == 404

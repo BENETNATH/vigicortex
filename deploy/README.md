@@ -94,6 +94,15 @@ curl -s -X POST http://127.0.0.1:8790/enroll/<id>/approve   # approuver
 curl -s -X POST http://127.0.0.1:8790/enroll/<id>/reject    # rejeter
 ```
 
+Révocation d'une cible **déjà approuvée** (compromis, décommission) :
+
+```bash
+curl -s -X POST http://127.0.0.1:8790/enroll/<id>/revoke
+```
+
+Le token est détruit (le push renvoie 401, l'hôte sort de l'inventaire).
+Pour la retrouver, la cible doit se ré-enregistrer (nouveau token).
+
 Après approbation, la cible reçoit son token, écrit `/etc/watchtower/agent.conf`
 (mode 600) et pousse son inventaire OS. Le collecteur (cron systemd sur la
 cible) pousse ensuite état + vulns ; Alloy pousse les logs.
@@ -114,6 +123,35 @@ enrollment/.venv/bin/python report/actor.py report \
 - Les seuils de fréquence/destinataires d'alerte sont **à trancher**
   (cron quotidien ? qui prévenir ?) — voir spec.md.
 
+## Ops courantes (Hermes du hub)
+
+```bash
+# État du stack (4 conteneurs + 2 services systemd)
+docker ps --filter name=wt-
+systemctl is-active watchtower-enrollment watchtower-digest.timer
+
+# Dernier rapport digest (baseline) + rapport FR de l'acteur
+cat /opt/watchtower/hub/data/_last_report.json
+/opt/watchtower/hub/enrollment/.venv/bin/python /opt/watchtower/hub/report/actor.py \
+  report --data-dir /opt/watchtower/hub/data \
+  --kuma-url http://127.0.0.1:8793 --kuma-key "$WT_KUMA_API_KEY"
+
+# Moniteurs DOWN Kuma (l'acteur le fait déjà ; en direct)
+# → actor.py lit /metrics Kuma (Basic auth avec la clé API, user vide)
+
+# Logs d'une cible dans Loki (via l'API locale 8794, timestamps ns absolus)
+curl -s -G http://127.0.0.1:8794/loki/api/v1/query_range \
+  --data-urlencode 'query={host="nom-de-la-cible"}' \
+  --data-urlencode "start=$(( $(date +%s) - 3600 ))000000000" \
+  --data-urlencode "end=$(date +%s)000000000"
+
+# Cibles connues (tokens jamais exposés ici)
+curl -s http://127.0.0.1:8790/inventory
+
+# Revoyer un secret cible (jamais dans les logs/bot : fichier 600)
+cat /root/watchtower-hub-secrets.env
+```
+
 ## Mise à jour
 
 ```bash
@@ -132,8 +170,9 @@ docker persistants + `/opt/watchtower/hub/data` : survivent au re-déploiement.
 - **Secrets hors git** : htpasswd, mots de passe Kuma/gateway, tokens cibles.
 - **Pas de secret dans les backups** : les données `data/` sont de l'état,
   pas des credentials.
-- En cas de compromis d'une cible : révoquer son token (reject/approval),
-  le push est le seul canal ; le hub n'expose rien de plus.
+- En cas de compromis d'une cible : `POST /enroll/<id>/revoke` (token détruit,
+  push bloqué en 401, sortie de l'inventaire) ; le push est le seul canal,
+  le hub n'expose rien de plus.
 
 ## Paliers suivants (non inclus)
 

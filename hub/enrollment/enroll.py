@@ -149,6 +149,27 @@ def create_app(db_path: str, data_dir: str = "./data") -> FastAPI:
             )
         return {"id": enroll_id, "status": "rejected"}
 
+    @app.post("/enroll/{enroll_id}/revoke")
+    def revoke(enroll_id: str):
+        # Révocation d'une cible approuvée (compromis, décommission) :
+        # le token est détruit → /report renvoie 401, l'hôte sort de
+        # l'inventaire. Un host révoqué doit se ré-enregistrer pour revenir.
+        with get_db() as conn:
+            row = conn.execute(
+                "SELECT * FROM enrollments WHERE id=?", (enroll_id,)
+            ).fetchone()
+            if row is None:
+                raise HTTPException(status_code=404, detail="enrollment not found")
+            if row["status"] != "approved":
+                raise HTTPException(
+                    status_code=409, detail=f"enrollment is {row['status']}, not approved"
+                )
+            conn.execute(
+                "UPDATE enrollments SET status='revoked', token=NULL, decided_at=? WHERE id=?",
+                (_utcnow(), row["id"]),
+            )
+        return {"id": enroll_id, "status": "revoked"}
+
     @app.get("/enroll/{enroll_id}/status")
     def status(enroll_id: str):
         with get_db() as conn:
