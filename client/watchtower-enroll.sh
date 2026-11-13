@@ -227,6 +227,7 @@ install_vuls() {
   mkdir -p "${HOME}/.ssh" && chmod 700 "${HOME}/.ssh"
   pub="$(cat "$key.pub")"
   grep -qxF "$pub" "$ak" 2>/dev/null || echo "$pub" >> "$ak"
+  chmod 600 "$ak"   # sshd StrictModes : modes > 600 => clé refusée
   ssh-keyscan -p "$port" 127.0.0.1 2>/dev/null >> "${HOME}/.ssh/known_hosts" || true
   cat > "$vdir/config.toml" <<EOF
 [servers.local]
@@ -306,7 +307,7 @@ files = [l for l in os.environ.get("WT_LOG_FILES", "").splitlines() if l.strip()
 dockers = [l for l in os.environ.get("WT_LOG_DOCKERS", "").splitlines() if l.strip()]
 file_block = ""
 if files:
-    entries = ",\n".join(f'    {{__path__ = "{f}"}},' for f in files)
+    entries = "\n".join(f'    {{__path__ = "{f}"}},' for f in files)
     file_block = (
         'loki.source.file "files" {\n'
         "  targets = [\n" + entries + "\n  ]\n"
@@ -363,9 +364,9 @@ main() {
 
   # 2. interactive selection
   local sel_services sel_containers sel_logs
-  sel_services="$(choose "services" <<<"${services[*]-}")"
-  sel_containers="$(choose "containers" <<<"${containers[*]-}")"
-  sel_logs="$(choose "log sources" <<<"${logs[*]-}")"
+  sel_services="$(choose "services" < <(printf '%s\n' "${services[@]}"))"
+  sel_containers="$(choose "containers" < <(printf '%s\n' "${containers[@]}"))"
+  sel_logs="$(choose "log sources" < <(printf '%s\n' "${logs[@]}"))"
 
   local arr_services arr_containers arr_logs
   arr_services="$(to_json_array <<<"$sel_services")"

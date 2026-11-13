@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Watchtower — bootstrap one-shot d'une CIBLE (modèle push).
-# Revision client embarquée : 1df17aa (repo BENETNATH/watchtower)
+# Revision client embarquée : 615dcf6 (repo BENETNATH/watchtower)
 #
 # AUCUN GitHub / AUCUN OAuth sur la cible : le script embarque les fichiers
 # client (enroll, collect, alloy) et ne télécharge que des binaires PUBLICS
@@ -288,6 +288,7 @@ install_vuls() {
   mkdir -p "${HOME}/.ssh" && chmod 700 "${HOME}/.ssh"
   pub="$(cat "$key.pub")"
   grep -qxF "$pub" "$ak" 2>/dev/null || echo "$pub" >> "$ak"
+  chmod 600 "$ak"   # sshd StrictModes : modes > 600 => clé refusée
   ssh-keyscan -p "$port" 127.0.0.1 2>/dev/null >> "${HOME}/.ssh/known_hosts" || true
   cat > "$vdir/config.toml" <<EOF
 [servers.local]
@@ -367,7 +368,7 @@ files = [l for l in os.environ.get("WT_LOG_FILES", "").splitlines() if l.strip()
 dockers = [l for l in os.environ.get("WT_LOG_DOCKERS", "").splitlines() if l.strip()]
 file_block = ""
 if files:
-    entries = ",\n".join(f'    {{__path__ = "{f}"}},' for f in files)
+    entries = "\n".join(f'    {{__path__ = "{f}"}},' for f in files)
     file_block = (
         'loki.source.file "files" {\n'
         "  targets = [\n" + entries + "\n  ]\n"
@@ -424,9 +425,9 @@ main() {
 
   # 2. interactive selection
   local sel_services sel_containers sel_logs
-  sel_services="$(choose "services" <<<"${services[*]-}")"
-  sel_containers="$(choose "containers" <<<"${containers[*]-}")"
-  sel_logs="$(choose "log sources" <<<"${logs[*]-}")"
+  sel_services="$(choose "services" < <(printf '%s\n' "${services[@]}"))"
+  sel_containers="$(choose "containers" < <(printf '%s\n' "${containers[@]}"))"
+  sel_logs="$(choose "log sources" < <(printf '%s\n' "${logs[@]}"))"
 
   local arr_services arr_containers arr_logs
   arr_services="$(to_json_array <<<"$sel_services")"
@@ -656,13 +657,13 @@ chmod +x "${CLIENT_DIR}/watchtower-enroll.sh" "${CLIENT_DIR}/watchtower-collect.
 # inutilisables — vérifier les empreintes AVANT d'en faire quoi que ce soit.
 log "vérification d'intégrité des fichiers embarqués..."
 ( cd "${CLIENT_DIR}" && sha256sum --check --quiet - <<WTBOOT_CHECKSUMS
-c7fd0e23c3cfa36bc976d0534647b823cd4c7594f2c7276f006dcd7e0e5bc9d2  watchtower-enroll.sh
+488befc5f6db2c22d1cf8e0d31e9e5ca4aab3980b268ded05366e4aa6fdec242  watchtower-enroll.sh
 b962351d8702bd0a7467a503d41c383fba0be3dccaf90429273b59519a03f91e  watchtower-collect.sh
 aad0681cbab5fe4a92d68cc7a108fb88950d10342663d62a4d5e6e4650af7123  alloy/watchtower-alloy.hcl
 6c52bc713f7bb2319b072d279a518a17f64a20c98030755c9b53570e63770a6a  alloy/watchtower-alloy.service
 WTBOOT_CHECKSUMS
 ) || die "fichier(s) embarqué(s) altéré(s) — le script a mal été copié/collé : recopier tout le contenu (bash -n ne suffit pas à le détecter)"
-log "client déployé dans ${CLIENT_DIR} (rev 1df17aa, intégrité OK)"
+log "client déployé dans ${CLIENT_DIR} (rev 615dcf6, intégrité OK)"
 
 # ------------------ 2+3. enrollment (non-interactif) ------------------------
 if [[ "${INSTALL_ALLOY}" == "1" ]] && ! command -v python3 >/dev/null 2>&1; then
