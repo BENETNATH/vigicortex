@@ -4,6 +4,7 @@ L'acteur est l'interface de l'Hermes du hub : il lit le data-dir (mêmes
 fichiers que le digest), optionnellement les métriques Kuma, et produit un
 rapport lisible en français, prêt pour Telegram.
 """
+import json
 import os
 import sys
 import tempfile
@@ -110,6 +111,61 @@ def test_multi_hosts(tmp_path):
     text = actor.fr_report(dd)
     assert "2 host" in text or "2 hosts" in text or "vm-a" in text and "vm-b" in text
     assert "vm-a" in text and "vm-b" in text
+
+
+# ------------------------------- disque ---------------------------------------
+def test_fr_report_hub_section_ok(tmp_path, monkeypatch):
+    import digest
+    monkeypatch.setattr(digest, "local_disks", lambda: [
+        {"fs": "/dev/vda1", "mount": "/", "size_kb": 100000, "used_kb": 40000,
+         "avail_kb": 60000, "use_pct": 40}])
+    monkeypatch.setenv("WATCHTOWER_HUB_NAME", "hub-labo")
+    dd = _data_dir(str(tmp_path))
+    text = actor.fr_report(dd)
+    assert "Hub de supervision : hub-labo" in text
+    assert "disques  : OK" in text and "/ 40%" in text
+
+
+def test_fr_report_hub_disk_alert(tmp_path, monkeypatch):
+    import digest
+    monkeypatch.setattr(digest, "local_disks", lambda: [
+        {"fs": "/dev/vda1", "mount": "/", "size_kb": 100000, "used_kb": 96000,
+         "avail_kb": 4000, "use_pct": 96}])
+    dd = _data_dir(str(tmp_path))
+    text = actor.fr_report(dd)
+    assert "/ 96% [critical]" in text
+
+
+def test_fr_report_disk_alert_diff(tmp_path, monkeypatch):
+    import digest
+    monkeypatch.setattr(digest, "local_disks", lambda: [])  # hub neutre : le test porte sur la cible
+    dd = _data_dir(str(tmp_path))
+    _write(os.path.join(dd, "lab-vm-09"), "disk.latest.json",
+           {"host": "lab-vm-09", "disks": [
+               {"fs": "/dev/sdb1", "mount": "/data", "size_kb": 100000, "used_kb": 70000,
+                "avail_kb": 30000, "use_pct": 70}]})
+    with open(os.path.join(dd, "_last_report.json"), "w") as f:
+        json.dump(digest.build_report(dd), f)
+    _write(os.path.join(dd, "lab-vm-09"), "disk.latest.json",
+           {"host": "lab-vm-09", "disks": [
+               {"fs": "/dev/sdb1", "mount": "/data", "size_kb": 100000, "used_kb": 91000,
+                "avail_kb": 9000, "use_pct": 91}]})
+    text = actor.fr_report(dd)
+    assert "DISQUE [warn] lab-vm-09:/data à 91%" in text
+
+
+def test_run_report_persists_hub_baseline(tmp_path, monkeypatch):
+    import digest
+    fake = [{"fs": "/dev/vda1", "mount": "/", "size_kb": 100000, "used_kb": 88000,
+             "avail_kb": 12000, "use_pct": 88}]
+    monkeypatch.setattr(digest, "local_disks", lambda: fake)
+    dd = _data_dir(str(tmp_path))
+    actor.run_report(dd)
+    last = json.load(open(os.path.join(dd, "_last_report.json")))
+    assert "hub" in last and last["hub"]["disk_alerts"][0]["mount"] == "/"
+    # 2e run : la partition reste au même niveau → pas de nouvelle alerte
+    text2 = actor.run_report(dd)
+    assert "DISQUE [warn] hub:/data" not in text2
 
 
 def test_cli_report(tmp_path):

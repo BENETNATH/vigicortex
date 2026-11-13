@@ -8,13 +8,19 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HUB_DIR="$(cd "$HERE/../hub/enrollment" && pwd)"
-VENV="$HUB_DIR/.venv"
+# venv : WATCHTOWER_VENV, ou celui du repo, ou le hub de prod (/opt/watchtower)
+VENV="${WATCHTOWER_VENV:-}"
+if [[ -z "$VENV" ]]; then
+  for c in "$HUB_DIR/.venv" /opt/watchtower/hub/enrollment/.venv "$HOME/igbmc-vm/hub/enrollment/.venv"; do
+    [[ -x "$c/bin/uvicorn" ]] && { VENV="$c"; break; }
+  done
+fi
 PY="$VENV/bin/python"
 command -v curl >/dev/null || { echo "need curl" >&2; exit 1; }
-[[ -x "$PY" ]] || { echo "need hub venv: $PY (run: python3 -m venv .venv && .venv/bin/pip install -r requirements.txt)" >&2; exit 1; }
+[[ -x "$PY" ]] || { echo "need hub venv (python3 -m venv .venv && .venv/bin/pip install -r requirements.txt), ou WATCHTOWER_VENV=<chemin>" >&2; exit 1; }
 
 WORK="$(mktemp -d)"
-PORT="${PORT:-8790}"
+PORT="${PORT:-8797}"   # port dédié : ne pas marcher sur l'enrollment prod (8790)
 HUB="http://127.0.0.1:$PORT"
 DB="$WORK/hub.db"
 DATA="$WORK/data"

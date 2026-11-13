@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # E2E capteurs hub : Loki (push + query) + Kuma (compte, clé API, monitor http,
 # heartbeat UP, /metrics, cleanup).
-# Prérequis : conteneurs up (sensors-up.sh), venv enrollment (python-socketio).
+# ⚠ À exécuter SUR LE HUB (conteneurs loki 8794 + kuma 8793 up, venv enrollment).
 # Usage : WT_KUMA_PASSWORD=<pass> test_sensors_flow.sh
 #   (défaut : watchtower-flow-test — fonctionne sur une instance Kuma FRAICHE ;
 #    sur une instance déjà initialisée, donner le mot de passe existant)

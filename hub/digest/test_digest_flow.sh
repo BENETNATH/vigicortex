@@ -2,13 +2,22 @@
 # Integration proof: enroll -> push real data (os/vuls/state) -> digest (2 runs).
 set -euo pipefail
 PY=python3
-VENV="$HOME/igbmc-vm/hub/enrollment/.venv"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$HERE/../.." && pwd)"
+HUBDIR="$REPO/hub/enrollment"
+DIG="$REPO/hub/digest/digest.py"
+# venv : WATCHTOWER_VENV, repo, ou hub de prod (/opt/watchtower)
+VENV="${WATCHTOWER_VENV:-}"
+if [[ -z "$VENV" ]]; then
+  for c in "$HUBDIR/.venv" /opt/watchtower/hub/enrollment/.venv "$HOME/igbmc-vm/hub/enrollment/.venv"; do
+    [[ -x "$c/bin/uvicorn" ]] && { VENV="$c"; break; }
+  done
+fi
+[[ -n "$VENV" ]] || { echo "venv hub introuvable — WATCHTOWER_VENV=<chemin>" >&2; exit 1; }
 HUBPY="$VENV/bin/python"
-HUBDIR="$HOME/igbmc-vm/hub/enrollment"
-DIG="$HOME/igbmc-vm/hub/digest/digest.py"
 WORK="$(mktemp -d /tmp/wt-digest.XXXX)"
 DB="$WORK/db.sqlite"; DATA="$WORK/data"; mkdir -p "$DATA"
-PORT=8791; HUB="http://127.0.0.1:$PORT"
+PORT=8795; HUB="http://127.0.0.1:$PORT"   # port dédié : pas sur 8791 (Vuls prod)
 cd "$HUBDIR"
 WATCHTOWER_DB="$DB" WATCHTOWER_DATA_DIR="$DATA" PYTHONPATH="$HUBDIR" \
   "$VENV/bin/uvicorn" enroll:app --host 127.0.0.1 --port "$PORT" >/dev/null 2>&1 &

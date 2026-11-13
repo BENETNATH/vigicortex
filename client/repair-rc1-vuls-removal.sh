@@ -117,19 +117,15 @@ echo "pushed state for $n service(s) -> $HUB"
 # enrichi (vuls.latest.json) que le digest consomme.
 if command -v dpkg >/dev/null 2>&1; then
   pkgs=""; n=0
-  while IFS= read -r line; do
-    case "$line" in
-      "ii "*)
-        rest="${line#ii }"
-        name="${rest%% *}"
-        ver="${rest#* }"; ver="${ver%% *}"
-        [ -n "$name" ] || continue
-        [ "$n" -gt 0 ] && pkgs="$pkgs,"
-        pkgs="$pkgs{\"name\":\"$(json_escape "$name")\",\"version\":\"$(json_escape "$ver")\"}"
-        n=$((n + 1))
-        ;;
-    esac
-  done < <(dpkg -l 2>/dev/null)
+  # dpkg -l : champ 1 = wish+status («ii»), champ 2 = nom, champ 3 = version.
+  # (parse par CHAMPS, pas par préfixe : le format a un double espace après
+  # le statut et les en-têtes sont localisés.)
+  while IFS=$'\t' read -r name ver; do
+    [ -n "$name" ] || continue
+    [ "$n" -gt 0 ] && pkgs="$pkgs,"
+    pkgs="$pkgs{\"name\":\"$(json_escape "$name")\",\"version\":\"$(json_escape "$ver")\"}"
+    n=$((n + 1))
+  done < <(dpkg -l 2>/dev/null | awk '$1 == "ii" {print $2 "\t" $3}')
   os_pretty="unknown"; os_id="unknown"; os_ver=""; os_id_like=""
   if [ -r /etc/os-release ]; then
     . /etc/os-release
@@ -145,6 +141,33 @@ elif command -v rpm >/dev/null 2>&1; then
   echo "rpm détecté : inventaire paquets non supporté pour l'instant (dpkg attendu) — vulns non poussées"
 else
   echo "dpkg absent : inventaire paquets indisponible — vulns non poussées"
+fi
+
+# --- disk : push de l'occupation des partitions (df -P, lecture seule) ------
+# Le hub alerte quand une partition franchit un seuil (défaut 85/95 % —
+# WATCHTOWER_DISK_WARN_PCT / WATCHTOWER_DISK_CRIT_PCT côté hub).
+# df -P = format POSIX stable ; on exclut les pseudo-filesystems (tmpfs,
+# devtmpfs, overlay docker, loop de snaps…) : ils ne grossissent pas avec le
+# système et ne sont pas actionnables. MÊME LISTE d'exclusions que
+# hub/digest/digest.py (parse_df) — garder les deux en sync.
+if command -v df >/dev/null 2>&1; then
+  disk_entries=""
+  n=0
+  while IFS=$'\t' read -r fs size_kb used_kb avail_kb pct mount; do
+    [ -z "$fs" ] && continue
+    [ "$n" -gt 0 ] && disk_entries="$disk_entries,"
+    disk_entries="$disk_entries{\"fs\":\"$(json_escape "$fs")\",\"mount\":\"$(json_escape "$mount")\",\"size_kb\":$size_kb,\"used_kb\":$used_kb,\"avail_kb\":$avail_kb,\"use_pct\":${pct%\%}}"
+    n=$((n + 1))
+  done < <(df -P 2>/dev/null | awk '
+    NR > 1 {
+      fs = $1
+      if (fs ~ /^(tmpfs|devtmpfs|udev|none|shm|overlay)$/) next
+      if (fs ~ /^\/dev\/loop[0-9]+$/) next
+      mount = $6; for (i = 7; i <= NF; i++) mount = mount " " $i
+      printf "%s\t%s\t%s\t%s\t%s\t%s\n", fs, $2, $3, $4, $5, mount
+    }')
+  push "disk" "$(printf '{"host":"%s","disks":[%s]}' "$(json_escape "$HOSTNAME")" "$disk_entries")"
+  echo "pushed disk usage ($n partition(s)) -> $HUB"
 fi
 WT_COLLECT_EOF
 sudo chmod 755 "$CLIENT_DIR/watchtower-collect.sh"

@@ -128,3 +128,128 @@ def test_cli_run_twice_diff(tmp_path):
     assert d2["first_run"] is False
     assert [r["id"] for r in d2["diff"]["new_risks"]] == ["CVE-Z"]
     assert os.path.isfile(os.path.join(dd, "_last_report.json"))
+
+
+# ------------------------------ disque ----------------------------------------
+_DF_SAMPLE = """Filesystem     1024-blocks      Used Available Capacity Mounted on
+/dev/sda1       500000000  250000000  250000000      50% /
+tmpfs             3890000         0   3890000       0% /dev/shm
+/dev/sdb1       100000000   97000000    3000000      97% /data
+overlay        500000000  250000000  250000000      50% /var/lib/docker/overlay2/x/merged
+/dev/loop4       8192000   8190000     12000     100% /snap/core20/1405
+server:/export  200000000  100000000  100000000      50% /mnt/nfs with space
+"""
+
+
+def test_parse_df_filters_pseudo_fs():
+    disks = digest.parse_df(_DF_SAMPLE)
+    mounts = {d["mount"]: d for d in disks}
+    assert set(mounts) == {"/", "/data", "/mnt/nfs with space"}
+    assert mounts["/data"]["use_pct"] == 97
+    assert mounts["/data"]["fs"] == "/dev/sdb1"
+    assert mounts["/"]["size_kb"] == 500000000
+    # NFS conservé (montage réel surveillable), mount avec espace intact
+    assert mounts["/mnt/nfs with space"]["fs"] == "server:/export"
+
+
+def test_disk_level_thresholds():
+    assert digest.disk_level(42) is None
+    assert digest.disk_level(85) == "warn"
+    assert digest.disk_level(94) == "warn"
+    assert digest.disk_level(95) == "critical"
+    assert digest.disk_level(100) == "critical"
+    assert digest.disk_level(None) is None
+    assert digest.disk_level("87") == "warn"
+
+
+def _disk_host(dd, host, pct, mount="/data"):
+    import json as _json
+    d = os.path.join(dd, host)
+    os.makedirs(d, exist_ok=True)
+    _json.dump({"host": host, "disks": [
+        {"fs": "/dev/sda1", "mount": "/", "size_kb": 1000, "used_kb": 100, "avail_kb": 900, "use_pct": 10},
+        {"fs": "/dev/sdb1", "mount": mount, "size_kb": 100000, "used_kb": int(pct) * 1000,
+         "avail_kb": (100 - int(pct)) * 1000, "use_pct": pct},
+    ]}, open(os.path.join(d, "disk.latest.json"), "w"))
+
+
+def test_build_report_disk_alerts(tmp_path):
+    dd = _tmpdir(tmp_path)
+    _disk_host(dd, "h", 88)
+    rep = digest.build_report(dd)
+    h = rep["hosts"]["h"]
+    assert len(h["disks"]) == 2
+    assert h["disk_alerts"] == [{"fs": "/dev/sdb1", "mount": "/data", "use_pct": 88,
+                                 "avail_kb": 12000, "level": "warn"}]
+    # host DISQUE SEUL compte comme host monitoré
+    dd2 = os.path.join(tmp_path, "data2")
+    os.makedirs(dd2, exist_ok=True)
+    _disk_host(dd2, "solo", 50)
+    assert "solo" in digest.build_report(dd2)["hosts"]
+
+
+def test_diff_disk_alert_crossing_stable_escalation_clear(tmp_path):
+    dd = _tmpdir(tmp_path)
+    _disk_host(dd, "h", 70)                      # sous le seuil
+    base = digest.build_report(dd)
+    assert base["hosts"]["h"]["disk_alerts"] == []
+
+    _disk_host(dd, "h", 88)                      # franchit warn
+    d = digest.diff_reports(base, digest.build_report(dd))
+    assert len(d["new_disk_alerts"]) == 1
+    assert d["new_disk_alerts"][0] == {"host": "h", "fs": "/dev/sdb1", "mount": "/data",
+                                       "use_pct": 88, "avail_kb": 12000, "level": "warn"}
+    assert d["cleared_disk_alerts"] == []
+
+    prev = digest.build_report(dd)
+    _disk_host(dd, "h", 90)                      # toujours warn, pas de rebrame
+    d = digest.diff_reports(prev, digest.build_report(dd))
+    assert d["new_disk_alerts"] == [] and d["cleared_disk_alerts"] == []
+
+    prev = digest.build_report(dd)
+    _disk_host(dd, "h", 96)                      # escalade warn → critical
+    d = digest.diff_reports(prev, digest.build_report(dd))
+    assert len(d["new_disk_alerts"]) == 1 and d["new_disk_alerts"][0]["level"] == "critical"
+
+    prev = digest.build_report(dd)
+    _disk_host(dd, "h", 70)                      # retour sous le seuil → levée
+    d = digest.diff_reports(prev, digest.build_report(dd))
+    assert d["new_disk_alerts"] == []
+    assert d["cleared_disk_alerts"][0]["mount"] == "/data"
+
+
+def test_inject_hub(monkeypatch):
+    fake = [{"fs": "/dev/vda1", "mount": "/", "size_kb": 100, "used_kb": 96,
+             "avail_kb": 4, "use_pct": 96}]
+    monkeypatch.setattr(digest, "local_disks", lambda: fake)
+    monkeypatch.setenv("WATCHTOWER_HUB_NAME", "hub-test")
+    rep = {"hosts": {}}
+    out = digest.inject_hub(rep)
+    assert out["hub"]["name"] == "hub-test"
+    assert out["hub"]["disks"] == fake
+    assert out["hub"]["disk_alerts"][0]["mount"] == "/"
+    assert out["hub"]["disk_alerts"][0]["level"] == "critical"
+    # pas de disque → pas de clé hub
+    monkeypatch.setattr(digest, "local_disks", lambda: [])
+    assert "hub" not in digest.inject_hub({"hosts": {}})
+
+
+def test_diff_hub_disk_alerts_counted(tmp_path, monkeypatch):
+    dd = _tmpdir(tmp_path)
+    monkeypatch.setattr(digest, "local_disks", lambda: [])
+    base = {"hosts": {}}
+    monkeypatch.setattr(digest, "local_disks", lambda: [
+        {"fs": "/dev/vda1", "mount": "/", "size_kb": 100, "used_kb": 96, "avail_kb": 4, "use_pct": 96}])
+    curr = digest.inject_hub({"hosts": {}})
+    d = digest.diff_reports(base, curr)
+    assert len(d["new_disk_alerts"]) == 1
+    assert d["new_disk_alerts"][0]["host"] == "hub"
+
+
+def test_summary_disk_alert_lines(tmp_path):
+    dd = _tmpdir(tmp_path)
+    _disk_host(dd, "h", 88)
+    rep = digest.build_report(dd)
+    d = digest.diff_reports(None, rep)
+    s = digest.render_summary(rep, d)
+    assert "DISK warn: h:/data at 88%" in s

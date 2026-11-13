@@ -2,9 +2,13 @@
 # E2E Watchtower — capteur logs : Alloy (binaire réel) → gateway nginx (auth
 # basic) → Loki hub → query. Le binaire alloy est mis en cache
 # (~/.hermes/cache/watchtower/alloy) pour éviter ~90 Mo de re-téléchargement.
+#
+# ⚠ À exécuter SUR LE HUB (conteneurs loki/gateway, root pour docker compose) :
+#   il redémarre les conteneurs loki + gateway et remplace le htpasswd de la
+#   gateway pendant la durée du test (restauration en cleanup).
 set -euo pipefail
 
-HUB_DIR="$HOME/igbmc-vm/hub"
+HUB_DIR="${WATCHTOWER_HUB_DIR:-/opt/watchtower/hub}"
 LOKI_LOCAL="http://127.0.0.1:8794"      # hub-local (queries)
 GW="http://127.0.0.1:8792"              # gateway cibles (push, auth basic)
 GW_PASSWD="$HUB_DIR/gateway/htpasswd"

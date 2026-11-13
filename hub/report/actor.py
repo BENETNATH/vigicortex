@@ -47,6 +47,26 @@ def kuma_metrics(url: str, api_key: str) -> str:
         return r.read().decode()
 
 
+def _disk_lines(d: dict) -> list[str]:
+    """Ligne(s) espace disque : les partitions au-dessus du seuil d'abord,
+    sinon le pire remplissage (fait, sans jugement — l'acteur interprète)."""
+    disks = d.get("disks") or []
+    if not disks:
+        return []
+    alerts = d.get("disk_alerts") or []
+    lines = []
+    if alerts:
+        parts = [f"{a['mount']} {a['use_pct']}% [{a['level']}]" for a in alerts]
+        lines.append(f"  disques  : ⚠ {' ; '.join(parts)}")
+    else:
+        worst = max(disks, key=lambda x: x.get("use_pct", 0))
+        avail = worst.get("avail_kb")
+        free = (f"{avail // (1024 * 1024)} GiB" if avail is not None and avail >= 1024 * 1024
+                else f"{avail // 1024} MiB" if avail is not None else "?")
+        lines.append(f"  disques  : OK — pire : {worst['mount']} {worst['use_pct']}% ({free} libres)")
+    return lines
+
+
 def _host_lines(name: str, d: dict) -> list[str]:
     lines = []
     osn = (d.get("os") or {}).get("name") or "OS inconnu"
@@ -78,12 +98,14 @@ def _host_lines(name: str, d: dict) -> list[str]:
                          f"{v.get('package')} {v.get('installed') or '?'}")
     else:
         lines.append("  risques  : aucune vuln connue")
+    lines.extend(_disk_lines(d))
     return lines
 
 
 def fr_report(data_dir: str, kuma_down: list[str] | None = None) -> str:
-    """Rapport croisé FR (pur : ne modifie pas le data-dir)."""
-    curr = digest.build_report(data_dir)
+    """Rapport croisé FR (pur : ne modifie pas le data-dir ; le hub est
+    ajouté via inject_hub mais rien n'est persisté ici)."""
+    curr = digest.inject_hub(digest.build_report(data_dir))
     last = digest._read_json(os.path.join(data_dir, "_last_report.json"))
     diff = digest.diff_reports(last, curr) if last else None
 
@@ -93,6 +115,12 @@ def fr_report(data_dir: str, kuma_down: list[str] | None = None) -> str:
 
     for name in sorted(hosts):
         lines.extend(_host_lines(name, hosts[name]))
+
+    hub = curr.get("hub")
+    if hub:
+        lines.append("")
+        lines.append(f"Hub de supervision : {hub.get('name') or '?'} (partitions du hub)")
+        lines.extend(_disk_lines(hub))
 
     if diff:
         nr = diff.get("new_risks") or []
@@ -105,10 +133,19 @@ def fr_report(data_dir: str, kuma_down: list[str] | None = None) -> str:
                          + (f" (fix : {r.get('fixed')})" if r.get("fixed") else ""))
         for c in diff.get("state_changes") or []:
             lines.append(f"  état : {c['host']}:{c['service']} {c['from']} → {c['to']}")
+        for a in diff.get("new_disk_alerts") or []:
+            avail = a.get("avail_kb")
+            free = (f"{avail // (1024 * 1024)} GiB" if avail is not None and avail >= 1024 * 1024
+                    else f"{avail // 1024} MiB" if avail is not None else "?")
+            lines.append(f"  DISQUE [{a.get('level')}] {a.get('host')}:{a.get('mount')} "
+                         f"à {a.get('use_pct')}% ({free} libres)")
+        for a in diff.get("cleared_disk_alerts") or []:
+            lines.append(f"  DISQUE ok : {a.get('host')}:{a.get('mount')} de nouveau sous le seuil")
         if diff.get("gone_risks"):
             lines.append(f"  {len(diff['gone_risks'])} risque(s) disparu(s) (corrigés ou non remontés).")
-        if not nr and not diff.get("state_changes") and not diff.get("new_hosts") and not diff.get("gone_hosts") \
-                and not diff.get("gone_risks"):
+        if not nr and not diff.get("state_changes") and not diff.get("new_hosts") \
+                and not diff.get("gone_hosts") and not diff.get("gone_risks") \
+                and not diff.get("new_disk_alerts") and not diff.get("cleared_disk_alerts"):
             lines.append("  aucun changement depuis le dernier rapport.")
         if diff.get("new_hosts"):
             lines.append(f"  nouveaux hosts : {', '.join(diff['new_hosts'])}")
@@ -131,7 +168,9 @@ def run_report(data_dir: str, kuma_down: list[str] | None = None) -> str:
     Un run = un rapport, idempotent pour un cron."""
     import json
     text = fr_report(data_dir, kuma_down=kuma_down)
-    curr = digest.build_report(data_dir)
+    # MÊME rapport que celui affiché (hub inclus) : la baseline persistée doit
+    # rester comparable au prochain diff (digest timer ou acteur).
+    curr = digest.inject_hub(digest.build_report(data_dir))
     with open(os.path.join(data_dir, "_last_report.json"), "w") as f:
         json.dump(curr, f)
     return text

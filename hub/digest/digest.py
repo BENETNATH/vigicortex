@@ -1,9 +1,11 @@
 """Watchtower digest engine (aggregation sensor).
 
-Reads the per-host digested data (os inventory / vulns / state — each a
-`.latest.json` file under <data_dir>/<host>/) and produces:
-  - a unified report (per host: inventory + risks + service state),
-  - a diff vs the previous report (new/gone risks, state changes, hosts),
+Reads the per-host digested data (os inventory / vulns / state / disk usage —
+each a `.latest.json` file under <data_dir>/<host>/) and produces:
+  - a unified report (per host: inventory + risks + service state + disks,
+    plus the hub's own partitions under the top-level 'hub' key),
+  - a diff vs the previous report (new/gone risks, state changes, hosts,
+    disk alerts on threshold crossing — not every report),
   - a human-readable summary (for the actor/Hermes to phrase alerts).
 
 The digest is a *capteur*: it produces facts. The actor (Hermes) interprets
@@ -14,9 +16,23 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import socket
+import subprocess
 from datetime import datetime, timezone
 
 SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "unknown": 9}
+
+# Seuils d'alerte disque (env WATCHTOWER_DISK_*_PCT côté systemd si besoin).
+DISK_WARN_PCT = 85
+DISK_CRIT_PCT = 95
+_LVL_RANK = {"critical": 0, "warn": 1}
+
+# Pseudo-filesystems exclus de la surveillance — MÊME liste que le filtre
+# awk de client/watchtower-collect.sh (garder les deux en sync) : ils ne
+# grossissent pas avec le système et ne sont pas actionnables.
+_PSEUDO_FS = re.compile(r"^(tmpfs|devtmpfs|udev|none|shm|overlay)$")
+_LOOP_DEV = re.compile(r"^/dev/loop\d+$")
 
 
 def severity_of(cvss) -> str:
@@ -41,6 +57,87 @@ def _read_json(path):
         return None
 
 
+def parse_df(df_text: str) -> list[dict]:
+    """Parse l'output de `df -P` (format POSIX) → partitions réelles.
+
+    Colonnes : Filesystem 1024-blocks Used Available Capacity Mounted on
+    (le mount point est tout ce qui reste après la 5e colonne — il peut
+    contenir des espaces). Les pseudo-FS et les loop sont exclus (voir
+    _PSEUDO_FS / _LOOP_DEV, même liste que le collecteur côté cible).
+    """
+    disks: list[dict] = []
+    for line in df_text.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 6:
+            continue
+        fs = parts[0]
+        if _PSEUDO_FS.match(fs) or _LOOP_DEV.match(fs):
+            continue
+        try:
+            disks.append({
+                "fs": fs,
+                "mount": " ".join(parts[5:]),
+                "size_kb": int(parts[1]),
+                "used_kb": int(parts[2]),
+                "avail_kb": int(parts[3]),
+                "use_pct": int(parts[4].rstrip("%")),
+            })
+        except ValueError:
+            continue  # ligne inattendue : ignorée, jamais bloquante
+    return disks
+
+
+def disk_level(use_pct, warn: int = DISK_WARN_PCT, crit: int = DISK_CRIT_PCT) -> str | None:
+    """Niveau d'alerte d'une occupation : 'critical' ≥ crit, 'warn' ≥ warn,
+    sinon None (seuil dépassé = alerte ; tant que sous warn, tout est bien)."""
+    try:
+        pct = int(use_pct)
+    except (TypeError, ValueError):
+        return None
+    if pct >= crit:
+        return "critical"
+    if pct >= warn:
+        return "warn"
+    return None
+
+
+def disk_alerts(disks: list[dict], warn: int = DISK_WARN_PCT, crit: int = DISK_CRIT_PCT) -> list[dict]:
+    """Partitions au-dessus du seuil, triées du plus plein au moins plein."""
+    out = []
+    for d in disks or []:
+        lvl = disk_level(d.get("use_pct"), warn, crit)
+        if lvl:
+            out.append({"fs": d.get("fs"), "mount": d.get("mount"),
+                        "use_pct": d.get("use_pct"), "avail_kb": d.get("avail_kb"),
+                        "level": lvl})
+    return sorted(out, key=lambda a: (-(a.get("use_pct") or 0), str(a.get("mount"))))
+
+
+def local_disks() -> list[dict]:
+    """Disque du HUB lui-même (la station de supervision est supervisée).
+    df -P local, même parse que les cibles. Ne doit jamais échouer le digest."""
+    try:
+        out = subprocess.run(["df", "-P"], capture_output=True, text=True, timeout=10)
+        if out.returncode != 0:
+            return []
+        return parse_df(out.stdout)
+    except Exception:
+        return []
+
+
+def inject_hub(report: dict, warn: int = DISK_WARN_PCT, crit: int = DISK_CRIT_PCT) -> dict:
+    """Ajoute les partitions du hub dans le rapport (clé 'hub', hors 'hosts'
+    : le hub n'est pas une cible push, c'est le moniteur lui-même)."""
+    disks = local_disks()
+    if disks:
+        report["hub"] = {
+            "name": os.environ.get("WATCHTOWER_HUB_NAME") or socket.gethostname(),
+            "disks": disks,
+            "disk_alerts": disk_alerts(disks, warn, crit),
+        }
+    return report
+
+
 def build_report(data_dir: str) -> dict:
     hosts: dict[str, dict] = {}
     for name in sorted(os.listdir(data_dir)):
@@ -50,8 +147,10 @@ def build_report(data_dir: str) -> dict:
         inv = _read_json(os.path.join(host_dir, "os.latest.json"))
         vuls = _read_json(os.path.join(host_dir, "vuls.latest.json"))
         state = _read_json(os.path.join(host_dir, "state.latest.json"))
-        if inv is None and vuls is None and state is None:
+        disk = _read_json(os.path.join(host_dir, "disk.latest.json"))
+        if inv is None and vuls is None and state is None and disk is None:
             continue
+        disks = disk.get("disks", []) if isinstance(disk, dict) else []
 
         os_info = (inv or {}).get("os", {})
         inv_services = (inv or {}).get("services", [])
@@ -89,12 +188,27 @@ def build_report(data_dir: str) -> dict:
                                  "latency_ms": s.get("latency_ms")})
 
         hosts[name] = {"os": os_info, "services": services, "containers": containers,
-                       "logs": logs, "vulns": vulns, "risk_counts": risk_counts}
+                       "logs": logs, "vulns": vulns, "risk_counts": risk_counts,
+                       "disks": disks, "disk_alerts": disk_alerts(disks)}
     return {"generated_at": datetime.now(timezone.utc).isoformat(), "hosts": hosts}
 
 
 def _risk_key(host: str, v: dict):
     return (host, v.get("id"))
+
+
+def _disk_state_map(report: dict | None) -> dict:
+    """(host, mount) → alerte courante, hosts ET hub confondus."""
+    out: dict = {}
+    rep = report or {}
+    for name, d in rep.get("hosts", {}).items():
+        for a in d.get("disk_alerts", []):
+            out[(name, a.get("mount"))] = a
+    hub = rep.get("hub")
+    if isinstance(hub, dict):
+        for a in hub.get("disk_alerts", []):
+            out[("hub", a.get("mount"))] = a
+    return out
 
 
 def diff_reports(prev: dict | None, curr: dict) -> dict:
@@ -119,12 +233,33 @@ def diff_reports(prev: dict | None, curr: dict) -> dict:
                 state_changes.append({"host": h, "service": nm, "from": p.get(nm), "to": c.get(nm)})
 
     crit_high = [r for r in new_risks if r.get("severity") in ("critical", "high")]
+
+    # Disque : alerte à la FRANCHISSE (nouveau ou escalade de niveau) et
+    # "levée" au retour sous le seuil — pas de rebrame horaire tant que la
+    # partition reste au-dessus du seuil au même niveau.
+    prev_disk = _disk_state_map(prev)
+    curr_disk = _disk_state_map(curr)
+    new_disk_alerts = []
+    cleared_disk_alerts = []
+    for key, a in curr_disk.items():
+        p = prev_disk.get(key)
+        if p is None or _LVL_RANK[a.get("level", "warn")] < _LVL_RANK.get(p.get("level"), 1):
+            new_disk_alerts.append({"host": key[0], **a})
+    for key, a in prev_disk.items():
+        if key not in curr_disk:
+            cleared_disk_alerts.append({"host": key[0], **a})
+    _sort_disk = lambda a: ({"critical": 0, "warn": 1}.get(a.get("level"), 2), a.get("host", ""), a.get("mount", ""))
+    new_disk_alerts.sort(key=_sort_disk)
+    cleared_disk_alerts.sort(key=_sort_disk)
+
     return {
         "new_hosts": new_hosts,
         "gone_hosts": gone_hosts,
         "new_risks": sorted(new_risks, key=lambda r: (SEV_ORDER.get(r.get("severity", "unknown"), 9), r.get("host", ""), r.get("id", ""))),
         "gone_risks": gone_risks,
         "state_changes": state_changes,
+        "new_disk_alerts": new_disk_alerts,
+        "cleared_disk_alerts": cleared_disk_alerts,
         "new_critical_high": len(crit_high),
         "new_down": sum(1 for c in state_changes if c.get("to") == "down"),
     }
@@ -142,14 +277,35 @@ def render_summary(report: dict, diff: dict | None) -> str:
                              f"({r.get('package')} {r.get('installed')} → fix {r.get('fixed')})")
         for c in diff["state_changes"]:
             lines.append(f"  state: {c['host']}:{c['service']} {c['from']} → {c['to']}")
-        if not diff["new_risks"] and not diff["state_changes"] and not diff["new_hosts"] and not diff["gone_hosts"]:
+        for a in diff["new_disk_alerts"]:
+            avail = a.get("avail_kb")
+            free = f"{avail // (1024 * 1024)} GiB" if avail is not None and avail >= 1024 * 1024 else (
+                f"{avail // 1024} MiB" if avail is not None else "?")
+            lines.append(f"  DISK {a.get('level')}: {a.get('host')}:{a.get('mount')} at "
+                         f"{a.get('use_pct')}% ({free} free)")
+        for a in diff["cleared_disk_alerts"]:
+            lines.append(f"  DISK ok: {a.get('host')}:{a.get('mount')} back below threshold "
+                         f"(was {a.get('use_pct')}%)")
+        if (not diff["new_risks"] and not diff["state_changes"] and not diff["new_hosts"]
+                and not diff["gone_hosts"] and not diff["new_disk_alerts"]
+                and not diff["cleared_disk_alerts"]):
             lines.append("no change since last report.")
     else:
         for h, d in report.get("hosts", {}).items():
             ch = [v for v in d.get("vulns", []) if v.get("severity") in ("critical", "high")]
             if ch:
                 lines.append(f"{h}: {len(ch)} critical/high risk(s) (baseline).")
+            for a in d.get("disk_alerts", []):
+                lines.append(f"{h}:{a.get('mount')} at {a.get('use_pct')}% "
+                             f"({a.get('level')}) — disk baseline.")
     return "\n".join(lines)
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, "") or default)
+    except ValueError:
+        return default
 
 
 def main(argv=None) -> int:
@@ -160,7 +316,9 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     if args.cmd == "run":
         dd = args.data_dir
-        curr = build_report(dd)
+        warn = _env_int("WATCHTOWER_DISK_WARN_PCT", DISK_WARN_PCT)
+        crit = _env_int("WATCHTOWER_DISK_CRIT_PCT", DISK_CRIT_PCT)
+        curr = inject_hub(build_report(dd), warn, crit)
         last_path = os.path.join(dd, "_last_report.json")
         prev = _read_json(last_path)
         diff = diff_reports(prev, curr) if prev else None
