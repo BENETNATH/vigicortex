@@ -13,7 +13,6 @@
 set -euo pipefail
 
 HUB="${WATCHTOWER_HUB:?set WATCHTOWER_HUB to the hub base URL (e.g. http://hub:8080)}"
-VULS_URL="${WATCHTOWER_VULS_URL:-}"
 LOKI_URL="${WATCHTOWER_LOKI_URL:-}"
 LOKI_USER="${WATCHTOWER_LOKI_USER:-}"
 LOKI_PASS="${WATCHTOWER_LOKI_PASS:-}"
@@ -175,80 +174,6 @@ push_report() {  # push_report <token> <type> <json-data>
     -d "$body" "$HUB/report" >/dev/null
 }
 
-# ---------- vuls scanner (opt-in côté cible) ----------------------------------
-# Installe le binaire vuls (releases GitHub, arch native) + une config de scan
-# SSH localhost (clé dédiée, non destructif sur authorized_keys/known_hosts).
-# La cible ne fait que collecter ; la détection CVEs se fait côté hub.
-install_vuls() {
-  local arch
-  case "$(uname -m)" in
-    x86_64) arch=amd64 ;;
-    aarch64) arch=arm64 ;;
-    *) warn "architecture non supportée pour vuls: $(uname -m) — vulns désactivées"
-       return 1 ;;
-  esac
-  local bin_url
-  # Le nom exact de l'asset est vuls_<ver>_linux_<arch>.tar.gz — mais la
-  # release contient aussi future-vuls_* et vuls-scanner_* : ancrer sur
-  # /vuls (début de nom) sinon on télécharge le mauvais paquet.
-  bin_url="$(curl -fsS https://api.github.com/repos/future-architect/vuls/releases/latest \
-    | sed -n 's/.*"browser_download_url": *"\([^"]*linux_[^"]*\.tar\.gz\)".*/\1/p' \
-    | grep -E "/(vuls_[0-9][^/]*|vuls)[._-]linux_${arch}(_[0-9.]+)?\.tar\.gz$" | head -n1)"
-  if [[ -z "$bin_url" ]]; then
-    warn "binaire vuls (${arch}) introuvable dans les releases GitHub — vulns désactivées"
-    return 1
-  fi
-  local tmp
-  tmp="$(mktemp -d)"
-  if ! curl -fsSL "$bin_url" -o "$tmp/vuls.tar.gz" || ! tar -xzf "$tmp/vuls.tar.gz" -C "$tmp"; then
-    warn "téléchargement/extraction vuls échouée — vulns désactivées"
-    rm -rf "$tmp"; return 1
-  fi
-  local bin
-  bin="$(find "$tmp" -name vuls -type f -perm -u+x 2>/dev/null | head -n1)"
-  if [[ -z "$bin" ]]; then
-    warn "binaire vuls absent dans l'archive — vulns désactivées"
-    rm -rf "$tmp"; return 1
-  fi
-  install -m 755 "$bin" /usr/local/bin/vuls
-  rm -rf "$tmp"
-
-  # config de scan SSH 127.0.0.1 + clé dédiée (fast mode)
-  local vdir="$CONF_DIR/vuls" user key port home_user
-  # L'OPÉRATEUR qui a lancé le script (pas root : sshd autorise les comptes
-  # AD, pas root — AllowGroups). SUDO_USER = l'utilisateur d'avant le sudo.
-  user="${SUDO_USER:-$(whoami)}"
-  home_user="$(getent passwd "${user}" | cut -d: -f6)"
-  [[ -n "$home_user" ]] || home_user="${HOME}"
-  port="${WATCHTOWER_SSHD_PORT:-22}"
-  key="$vdir/id_ed25519"
-  mkdir -p "$vdir"
-  if [[ ! -f "$key" ]]; then
-    ssh-keygen -t ed25519 -N '' -C "watchtower-$(hostname)" -f "$key" >/dev/null
-  fi
-  chmod 600 "$key"
-  local pub ak="${home_user}/.ssh/authorized_keys"
-  mkdir -p "${home_user}/.ssh" && chmod 700 "${home_user}/.ssh"
-  pub="$(cat "$key.pub")"
-  grep -qxF "$pub" "$ak" 2>/dev/null || echo "$pub" >> "$ak"
-  # sshd StrictModes : modes > 600 => clé refusée ; certains sshd durcis
-  # (AD) exigent en plus que le fichier soit owned par l'utilisateur, pas root
-  chown "${user}" "$ak" 2>/dev/null || true
-  chmod 600 "$ak"
-  ssh-keyscan -p "$port" 127.0.0.1 2>/dev/null >> "${HOME}/.ssh/known_hosts" || true
-  cat > "$vdir/config.toml" <<EOF
-[servers.local]
-  user = "$user"
-  host = "127.0.0.1"
-  port = "$port"
-  keyPath = "$key"
-  scanMode = ["fast"]
-EOF
-  chmod 600 "$vdir/config.toml"
-  log "vuls installé + config de scan localhost prête ($vdir/config.toml)"
-  return 0
-}
-
 # ---------- log shipper (opt-in côté cible) ----------------------------------
 # Installe le binaire Grafana Alloy (releases GitHub, arch native), génère la
 # config depuis les sources sélectionnées (journal + fichiers + containers
@@ -384,19 +309,7 @@ main() {
   arr_containers="$(to_json_array <<<"$sel_containers")"
   arr_logs="$(to_json_array <<<"$sel_logs")"
 
-  # 2b. vuls scanner (opt-in) : env explicite en non-interactif, menu sinon
-  local do_vuls=0 ans
-  if [[ "${WATCHTOWER_INSTALL_VULS:-0}" == "1" ]]; then
-    do_vuls=1
-  elif [[ "$NONINTERACTIVE" != "1" && -t 0 ]]; then
-    read -r -p "  installer le scanner vuls sur cette cible ? [o/N] " ans
-    [[ "${ans:-}" =~ ^[oO] ]] && do_vuls=1
-  fi
-  if [[ "$do_vuls" == "1" ]]; then
-    install_vuls || warn "vuls non installé (les vulns ne seront pas poussées par cette cible)"
-  fi
-
-  # 2c. log shipper Alloy (opt-in) : journal + fichiers + containers -> Loki hub
+  # 2b. log shipper Alloy (opt-in) : journal + fichiers + containers -> Loki hub
   local do_alloy=0
   if [[ "${WATCHTOWER_INSTALL_ALLOY:-0}" == "1" ]]; then
     do_alloy=1
@@ -432,9 +345,6 @@ main() {
 HUB="$HUB"
 HOSTNAME="$HOSTNAME_VAL"
 TOKEN="$token"
-VULS_URL="$VULS_URL"
-VULS_USER="${WATCHTOWER_VULS_USER:-}"
-VULS_PASS="${WATCHTOWER_VULS_PASS:-}"
 LOKI_URL="$LOKI_URL"
 LOKI_USER="$LOKI_USER"
 LOKI_PASS="$LOKI_PASS"

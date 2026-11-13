@@ -28,12 +28,14 @@ services:
       - "127.0.0.1:8793:3001"
     restart: unless-stopped
 
-  # Vuls server — détection des CVEs côté hub (le modèle gagnant : la DB CVE
-  # reste centralisée, les cibles poussent leur ScanResult brut, 0 DB côté cible).
+  # Vuls server — détection des CVEs côté hub (la DB CVE reste centralisée,
+  # 0 scanner / 0 DB côté cible). Le job hub/vulns/detect.py (timer 15 min)
+  # lit l'inventaire de paquets poussé par la cible, construit le ScanResult
+  # et le POSTe ici.
   # DB vuls2 (~15 Go) auto-téléchargée au 1er request depuis ghcr.io/vulsio/
   # vuls-nightly-db, rafraîchie ≤6 h.
-  # Le serveur n'a PAS d'auth intégrée : il n'est reachable QUE depuis la
-  # gateway nginx (HTTP basic, htpasswd généré au déploiement, hors git).
+  # Le serveur n'a PAS d'auth intégrée : il n'est reachable QUE depuis
+  # 127.0.0.1 de l'hôte (boucle locale du job de détection), jamais le réseau.
   vuls:
     image: vuls/vuls:latest
     container_name: wt-vuls
@@ -45,8 +47,8 @@ services:
       - "127.0.0.1:8791:8791"
     restart: unless-stopped
 
-  # Gateway nginx — seul point d'entrée réseau du hub pour les cibles.
-  # Protège le serveur Vuls (portail enrichissement) par HTTP basic auth.
+  # Gateway nginx — seul point d'entrée réseau du hub pour les cibles
+  # (route /loki, push des logs Alloy). Protégée par HTTP basic auth.
   # Le fichier htpasswd est GÉNÉRÉ au déploiement (deploy/hub-deploy.sh) :
   # jamais dans git, mot de passe fort aléatoire.
   gateway:
@@ -59,8 +61,6 @@ services:
       - ./gateway/htpasswd:/etc/nginx/htpasswd_source:ro
     ports:
       - "0.0.0.0:8792:8792"
-    depends_on:
-      - vuls
     restart: unless-stopped
 
 volumes:

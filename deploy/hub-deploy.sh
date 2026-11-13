@@ -110,7 +110,7 @@ HUB_IP="$(ip -4 -o route get 1 2>/dev/null | awk '{print $7; exit}')"
 [[ -n "$HUB_IP" ]] || HUB_IP="$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -vE '^127\.|^172\.(1[6-9]|2[0-9]|3[0-1])\.' | head -n1)"
 [[ -n "$HUB_IP" ]] || die "IP du hub non détectée (ip route / hostname -I)"
 
-# gateway (vuls + loki) : mot de passe aléatoire, conservé aux re-runs
+# gateway (route /loki uniquement) : mot de passe aléatoire, conservé aux re-runs
 if [[ -f gateway/htpasswd ]]; then
   GW_CREATED=0
 else
@@ -143,10 +143,9 @@ GW_PASS_EFFECTIF="${GW_PASS:-$GW_PASS_OLD}"
   echo "WT_KUMA_USER=admin"
   echo "WT_KUMA_PASSWORD=$KUMA_PASS"
   echo "# --- credentials à transmettre aux CIBLES à l'enrollment ---"
+  echo "# (la cible ne parle qu'à l'enrollment + à la gateway /loki ;"
+  echo "#  le serveur Vuls reste 127.0.0.1 côté hub, jamais dans ces secrets)"
   echo "WATCHTOWER_HUB=http://$HUB_IP:8790"
-  echo "WATCHTOWER_VULS_URL=http://$HUB_IP:8792"
-  echo "WATCHTOWER_VULS_USER=vuls"
-  echo "WATCHTOWER_VULS_PASS=$GW_PASS_EFFECTIF"
   echo "WATCHTOWER_LOKI_URL=http://$HUB_IP:8792/loki"
   echo "WATCHTOWER_LOKI_USER=vuls"
   echo "WATCHTOWER_LOKI_PASS=$GW_PASS_EFFECTIF"
@@ -198,13 +197,19 @@ if [[ "$IS_ROOT" == "1" ]]; then
   install -m 644 "$WT_HOME/deploy/systemd/watchtower-enrollment.service" /etc/systemd/system/
   install -m 644 "$WT_HOME/deploy/systemd/watchtower-digest.service" /etc/systemd/system/
   install -m 644 "$WT_HOME/deploy/systemd/watchtower-digest.timer" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/watchtower-vulns-detect.service" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/watchtower-vulns-detect.timer" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/watchtower-retention.service" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/watchtower-retention.timer" /etc/systemd/system/
   chown -R "$WT_USER:$WT_USER" "$WT_HOME/hub/data" "$WT_HOME/hub/enrollment/.venv"
   systemctl daemon-reload
   systemctl enable --now watchtower-enrollment.service
   systemctl enable --now watchtower-digest.timer
+  systemctl enable --now watchtower-vulns-detect.timer
+  systemctl enable --now watchtower-retention.timer
   sleep 2
 else
-  log "mode non-root : unités systemd non installées (enrollment/digest)"
+  log "mode non-root : unités systemd non installées (enrollment/digest/vulns-detect/retention)"
 fi
 
 # ---------------------------------------------------------------- 9. smoke
@@ -215,8 +220,8 @@ if [[ "$IS_ROOT" == "1" ]]; then
 else
   log "smoke: enrollment ignoré (mode non-root, service systemd non actif)"
 fi
-code="$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8792/vuls)"
-[[ "$code" == "401" ]] && log "smoke: gateway OK (401 sans creds)" || { log "smoke: gateway KO (reçu $code)"; fail=1; }
+code="$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8792/loki/loki/api/v1/push)"
+[[ "$code" == "401" ]] && log "smoke: gateway OK (401 sans creds, /loki)" || { log "smoke: gateway KO (reçu $code)"; fail=1; }
 curl -fsS http://127.0.0.1:8794/ready >/dev/null 2>&1 \
   && log "smoke: loki OK (8794 local)" || { log "smoke: loki KO"; fail=1; }
 curl -fsS http://127.0.0.1:8793 >/dev/null 2>&1 \
@@ -224,6 +229,8 @@ curl -fsS http://127.0.0.1:8793 >/dev/null 2>&1 \
 if [[ "$IS_ROOT" == "1" ]]; then
   systemctl is-active --quiet watchtower-enrollment && log "smoke: service enrollment actif" || { log "smoke: service enrollment inactif"; fail=1; }
   systemctl is-active --quiet watchtower-digest.timer && log "smoke: timer digest actif" || { log "smoke: timer digest inactif"; fail=1; }
+  systemctl is-active --quiet watchtower-vulns-detect.timer && log "smoke: timer vulns-detect actif" || { log "smoke: timer vulns-detect inactif"; fail=1; }
+  systemctl is-active --quiet watchtower-retention.timer && log "smoke: timer retention actif" || { log "smoke: timer retention inactif"; fail=1; }
 fi
 
 [[ "$fail" == "0" ]] || die "smoke tests en échec"
@@ -234,7 +241,7 @@ $(printf '━%.0s' $(seq 1 60))
 
  Portails (réseau labo) :
    http://$HUB_IP:8790   enrollment / ingestion (token par cible)
-   http://$HUB_IP:8792   gateway cibles (auth basic) — /vuls et /loki
+   http://$HUB_IP:8792   gateway cibles (auth basic) — /loki uniquement
  Local hub :
    127.0.0.1:8793 kuma · 127.0.0.1:8794 loki · 127.0.0.1:8791 vuls
 
@@ -248,5 +255,7 @@ $(printf '━%.0s' $(seq 1 60))
         hub/enrollment/.venv/bin/python hub/report/actor.py report \\
           --data-dir hub/data --kuma-url http://127.0.0.1:8793 \\
           --kuma-key <WT_KUMA_API_KEY>
+   4. Rétention : timer watchtower-retention (horaire) + purge à chaque
+      push (WATCHTOWER_RETENTION_DAYS, défaut 7 j, aligné Loki).
 $(printf '━%.0s' $(seq 1 60))
 EOF

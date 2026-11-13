@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# Watchtower — bootstrap one-shot d'une CIBLE (modèle push).
-# Revision client embarquée : fdc10c1 (repo BENETNATH/watchtower)
+# Watchtower — bootstrap one-shot d'une CIBLE (modèle push, sans scanner).
+# Revision client embarquée : 334d959 (repo BENETNATH/watchtower)
 #
 # AUCUN GitHub / AUCUN OAuth sur la cible : le script embarque les fichiers
-# client (enroll, collect, alloy) et ne télécharge que des binaires PUBLICS
-# (Vuls, Alloy — GitHub releases, sans auth).
+# client (enroll, collect, alloy) et ne télécharge que le binaire PUBLIC
+# Alloy (GitHub releases, sans auth).
+#
+# La cible ne porte AUCUN scanner de vulnérabilités : le collecteur pousse
+# l'inventaire des paquets installés (dpkg, lecture seule) ; la détection
+# des CVEs se fait entièrement côté hub (serveur Vuls local, DB CVE 15 Go).
 #
 # Usage (cible, utilisateur normal — un seul sudo demandé) :
 #   1. nano ~/watchtower-bootstrap.sh  → coller tout ce contenu → Ctrl+O, Ctrl+X
@@ -18,7 +22,7 @@
 # Étapes (côté cible) :
 #   1. déploie le client dans /opt/watchtower/client (fichiers embarqués)
 #   2. enrollment NON-INTERACTIF (tout ce qui est détecté est reporté)
-#   3. installe le scanner Vuls + le shipper de logs Alloy (opt-out en env)
+#   3. installe le shipper de logs Alloy (opt-out en env)
 #   4. timer systemd du collecteur (15 min) + premier push (smoke)
 # Le script bloque sur « waiting for operator approval » tant que le hub
 # n'a pas approuvé la demande ; le token est ensuite délivré et persisté.
@@ -34,7 +38,6 @@ ENROLL_PORT="${WATCHTOWER_ENROLL_PORT:-8790}"
 GW_PORT="${WATCHTOWER_GW_PORT:-8792}"
 GW_USER="${WATCHTOWER_GW_USER:-vuls}"
 GW_PASS="${WATCHTOWER_GW_PASS:-}"
-INSTALL_VULS="${WATCHTOWER_INSTALL_VULS:-1}"
 INSTALL_ALLOY="${WATCHTOWER_INSTALL_ALLOY:-1}"
 CLIENT_DIR="${WATCHTOWER_CLIENT_DIR:-/opt/watchtower/client}"
 
@@ -58,7 +61,6 @@ if [[ "${EUID}" -ne 0 ]]; then
     WATCHTOWER_ENROLL_PORT="${ENROLL_PORT}" \
     WATCHTOWER_GW_PORT="${GW_PORT}" \
     WATCHTOWER_GW_USER="${GW_USER}" \
-    WATCHTOWER_INSTALL_VULS="${INSTALL_VULS}" \
     WATCHTOWER_INSTALL_ALLOY="${INSTALL_ALLOY}" \
     WATCHTOWER_CLIENT_DIR="${CLIENT_DIR}" \
     bash "${SRC}" "$@"
@@ -85,7 +87,6 @@ cat > "${CLIENT_DIR}/watchtower-enroll.sh" <<'WTBOOT_ENROLL_EOF'
 set -euo pipefail
 
 HUB="${WATCHTOWER_HUB:?set WATCHTOWER_HUB to the hub base URL (e.g. http://hub:8080)}"
-VULS_URL="${WATCHTOWER_VULS_URL:-}"
 LOKI_URL="${WATCHTOWER_LOKI_URL:-}"
 LOKI_USER="${WATCHTOWER_LOKI_USER:-}"
 LOKI_PASS="${WATCHTOWER_LOKI_PASS:-}"
@@ -247,80 +248,6 @@ push_report() {  # push_report <token> <type> <json-data>
     -d "$body" "$HUB/report" >/dev/null
 }
 
-# ---------- vuls scanner (opt-in côté cible) ----------------------------------
-# Installe le binaire vuls (releases GitHub, arch native) + une config de scan
-# SSH localhost (clé dédiée, non destructif sur authorized_keys/known_hosts).
-# La cible ne fait que collecter ; la détection CVEs se fait côté hub.
-install_vuls() {
-  local arch
-  case "$(uname -m)" in
-    x86_64) arch=amd64 ;;
-    aarch64) arch=arm64 ;;
-    *) warn "architecture non supportée pour vuls: $(uname -m) — vulns désactivées"
-       return 1 ;;
-  esac
-  local bin_url
-  # Le nom exact de l'asset est vuls_<ver>_linux_<arch>.tar.gz — mais la
-  # release contient aussi future-vuls_* et vuls-scanner_* : ancrer sur
-  # /vuls (début de nom) sinon on télécharge le mauvais paquet.
-  bin_url="$(curl -fsS https://api.github.com/repos/future-architect/vuls/releases/latest \
-    | sed -n 's/.*"browser_download_url": *"\([^"]*linux_[^"]*\.tar\.gz\)".*/\1/p' \
-    | grep -E "/(vuls_[0-9][^/]*|vuls)[._-]linux_${arch}(_[0-9.]+)?\.tar\.gz$" | head -n1)"
-  if [[ -z "$bin_url" ]]; then
-    warn "binaire vuls (${arch}) introuvable dans les releases GitHub — vulns désactivées"
-    return 1
-  fi
-  local tmp
-  tmp="$(mktemp -d)"
-  if ! curl -fsSL "$bin_url" -o "$tmp/vuls.tar.gz" || ! tar -xzf "$tmp/vuls.tar.gz" -C "$tmp"; then
-    warn "téléchargement/extraction vuls échouée — vulns désactivées"
-    rm -rf "$tmp"; return 1
-  fi
-  local bin
-  bin="$(find "$tmp" -name vuls -type f -perm -u+x 2>/dev/null | head -n1)"
-  if [[ -z "$bin" ]]; then
-    warn "binaire vuls absent dans l'archive — vulns désactivées"
-    rm -rf "$tmp"; return 1
-  fi
-  install -m 755 "$bin" /usr/local/bin/vuls
-  rm -rf "$tmp"
-
-  # config de scan SSH 127.0.0.1 + clé dédiée (fast mode)
-  local vdir="$CONF_DIR/vuls" user key port home_user
-  # L'OPÉRATEUR qui a lancé le script (pas root : sshd autorise les comptes
-  # AD, pas root — AllowGroups). SUDO_USER = l'utilisateur d'avant le sudo.
-  user="${SUDO_USER:-$(whoami)}"
-  home_user="$(getent passwd "${user}" | cut -d: -f6)"
-  [[ -n "$home_user" ]] || home_user="${HOME}"
-  port="${WATCHTOWER_SSHD_PORT:-22}"
-  key="$vdir/id_ed25519"
-  mkdir -p "$vdir"
-  if [[ ! -f "$key" ]]; then
-    ssh-keygen -t ed25519 -N '' -C "watchtower-$(hostname)" -f "$key" >/dev/null
-  fi
-  chmod 600 "$key"
-  local pub ak="${home_user}/.ssh/authorized_keys"
-  mkdir -p "${home_user}/.ssh" && chmod 700 "${home_user}/.ssh"
-  pub="$(cat "$key.pub")"
-  grep -qxF "$pub" "$ak" 2>/dev/null || echo "$pub" >> "$ak"
-  # sshd StrictModes : modes > 600 => clé refusée ; certains sshd durcis
-  # (AD) exigent en plus que le fichier soit owned par l'utilisateur, pas root
-  chown "${user}" "$ak" 2>/dev/null || true
-  chmod 600 "$ak"
-  ssh-keyscan -p "$port" 127.0.0.1 2>/dev/null >> "${HOME}/.ssh/known_hosts" || true
-  cat > "$vdir/config.toml" <<EOF
-[servers.local]
-  user = "$user"
-  host = "127.0.0.1"
-  port = "$port"
-  keyPath = "$key"
-  scanMode = ["fast"]
-EOF
-  chmod 600 "$vdir/config.toml"
-  log "vuls installé + config de scan localhost prête ($vdir/config.toml)"
-  return 0
-}
-
 # ---------- log shipper (opt-in côté cible) ----------------------------------
 # Installe le binaire Grafana Alloy (releases GitHub, arch native), génère la
 # config depuis les sources sélectionnées (journal + fichiers + containers
@@ -456,19 +383,7 @@ main() {
   arr_containers="$(to_json_array <<<"$sel_containers")"
   arr_logs="$(to_json_array <<<"$sel_logs")"
 
-  # 2b. vuls scanner (opt-in) : env explicite en non-interactif, menu sinon
-  local do_vuls=0 ans
-  if [[ "${WATCHTOWER_INSTALL_VULS:-0}" == "1" ]]; then
-    do_vuls=1
-  elif [[ "$NONINTERACTIVE" != "1" && -t 0 ]]; then
-    read -r -p "  installer le scanner vuls sur cette cible ? [o/N] " ans
-    [[ "${ans:-}" =~ ^[oO] ]] && do_vuls=1
-  fi
-  if [[ "$do_vuls" == "1" ]]; then
-    install_vuls || warn "vuls non installé (les vulns ne seront pas poussées par cette cible)"
-  fi
-
-  # 2c. log shipper Alloy (opt-in) : journal + fichiers + containers -> Loki hub
+  # 2b. log shipper Alloy (opt-in) : journal + fichiers + containers -> Loki hub
   local do_alloy=0
   if [[ "${WATCHTOWER_INSTALL_ALLOY:-0}" == "1" ]]; then
     do_alloy=1
@@ -504,9 +419,6 @@ main() {
 HUB="$HUB"
 HOSTNAME="$HOSTNAME_VAL"
 TOKEN="$token"
-VULS_URL="$VULS_URL"
-VULS_USER="${WATCHTOWER_VULS_USER:-}"
-VULS_PASS="${WATCHTOWER_VULS_PASS:-}"
 LOKI_URL="$LOKI_URL"
 LOKI_USER="$LOKI_USER"
 LOKI_PASS="$LOKI_PASS"
@@ -527,9 +439,10 @@ WTBOOT_ENROLL_EOF
 
 cat > "${CLIENT_DIR}/watchtower-collect.sh" <<'WTBOOT_COLLECT_EOF'
 #!/usr/bin/env bash
-# Watchtower client collector — gathers service state (+ vulns when vuls is
-# installed) and pushes it to the hub. Run on demand, or schedule via cron /
-# a systemd timer (it is idempotent: each run pushes the current snapshot).
+# Watchtower client collector — gathers service state + installed package
+# inventory (dpkg) and pushes it to the hub. Run on demand, or schedule via
+# cron / a systemd timer (it is idempotent: each run pushes the current
+# snapshot). CVE detection happens on the HUB, never on this host.
 #
 # Push model: this host authenticates with its bearer token and POSTs; the hub
 # never reaches in. Without a valid token the hub rejects the push (401).
@@ -587,46 +500,42 @@ except Exception:
 push "state" "$(printf '{"host":"%s","services":[%s]}' "$(json_escape "$HOSTNAME")" "$state_entries")"
 echo "pushed state for $n service(s) -> $HUB"
 
-# --- vulns: scan local, enrichissement hub, push -----------------------------
-# La cible ne porte QUE le binaire vuls (collecte). La détection des CVEs se
-# fait côté hub (serveur Vuls, DB 15 Go) : on POST le ScanResult brut à
-# $VULS_URL/vuls, le hub renvoie le résultat enrichi, qu'on pousse à l'enrollment.
-if command -v vuls >/dev/null 2>&1 && [ -n "${VULS_URL:-}" ] && [ -f "$CONF_DIR/vuls/config.toml" ]; then
-  SCAN_DIR="$(mktemp -d)"
-  # La gateway Vuls du hub est protégée par HTTP basic auth (credentials en
-  # agent.conf, délivrés au déploiement). Sans VULS_USER → sans auth (mode local).
-  vuls_auth=()
-  if [ -n "${VULS_USER:-}" ]; then
-    vuls_auth=(-u "$VULS_USER:$VULS_PASS")
+# --- vulns : push de l'inventaire de paquets (détection CVE côté hub) --------
+# La cible ne porte AUCUN scanner et n'ouvre AUCUNE connexion SSH : elle pousse
+# la liste des paquets installés (dpkg, lecture seule, sans root) + l'OS
+# courant. Côté hub, le job vulns/detect.py construit le ScanResult Vuls, le
+# passe au serveur Vuls (DB CVE 15 Go, 127.0.0.1 du hub) et stocke le résultat
+# enrichi (vuls.latest.json) que le digest consomme.
+if command -v dpkg >/dev/null 2>&1; then
+  pkgs=""; n=0
+  while IFS= read -r line; do
+    case "$line" in
+      "ii "*)
+        rest="${line#ii }"
+        name="${rest%% *}"
+        ver="${rest#* }"; ver="${ver%% *}"
+        [ -n "$name" ] || continue
+        [ "$n" -gt 0 ] && pkgs="$pkgs,"
+        pkgs="$pkgs{\"name\":\"$(json_escape "$name")\",\"version\":\"$(json_escape "$ver")\"}"
+        n=$((n + 1))
+        ;;
+    esac
+  done < <(dpkg -l 2>/dev/null)
+  os_pretty="unknown"; os_id="unknown"; os_ver=""; os_id_like=""
+  if [ -r /etc/os-release ]; then
+    . /etc/os-release
+    os_pretty="${PRETTY_NAME:-unknown}"; os_id="${ID:-unknown}"; os_ver="${VERSION_ID:-}"
+    os_id_like="${ID_LIKE:-}"
   fi
-  # Le scan vuls écrit son JSON de résultat AVANT l'étape rapport : si le
-  # rapport échoue (certain builds) mais que le JSON est là, on pousse quand
-  # même — la détection CVE se fait côté hub sur ce JSON.
-  if vuls scan -config "$CONF_DIR/vuls/config.toml" -results-dir "$SCAN_DIR" >/dev/null 2>&1 \
-      || find "$SCAN_DIR" -name '*.json' -type f -quit 2>/dev/null; then
-    SCAN_JSON="$(find "$SCAN_DIR" -name '*.json' -type f -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n1 | cut -d' ' -f2-)"
-    if [ -n "$SCAN_JSON" ] && [ -s "$SCAN_JSON" ] \
-      && curl -fsS -m "${WATCHTOWER_VULS_TIMEOUT:-1800}" "${vuls_auth[@]}" -X POST \
-           -H 'Content-Type: application/json' --data-binary @"$SCAN_JSON" \
-           "$VULS_URL/vuls" -o "$SCAN_DIR/enriched.json"; then
-      push_file "vuls" "$SCAN_DIR/enriched.json" \
-        || echo "push vuls échoué (best effort, réessaiera au prochain run)" >&2
-      echo "pushed vulns (scan + détection hub via $VULS_URL) -> $HUB"
-    else
-      echo "vuls scan OK mais enrichissement hub échoué (best effort, réessaiera au prochain run)" >&2
-    fi
-  else
-    echo "vuls scan échoué (best effort, réessaiera au prochain run)" >&2
-  fi
-  rm -rf "$SCAN_DIR"
-elif command -v vuls >/dev/null 2>&1; then
-  if [ -z "${VULS_URL:-}" ]; then
-    echo "vuls présent mais VULS_URL non configuré (agent.conf) : vulns non poussées"
-  else
-    echo "vuls présent mais $CONF_DIR/vuls/config.toml manquant (enroll avec l'option vuls) : vulns non poussées"
-  fi
+  push "packages" "$(printf '{"host":"%s","os":{"name":"%s","id":"%s","id_like":"%s","version":"%s","kernel":"%s","arch":"%s"},"packages":[%s]}' \
+    "$(json_escape "$HOSTNAME")" "$(json_escape "$os_pretty")" "$(json_escape "$os_id")" \
+    "$(json_escape "$os_id_like")" "$(json_escape "$os_ver")" "$(json_escape "$(uname -r 2>/dev/null || echo unknown)")" \
+    "$(json_escape "$(uname -m 2>/dev/null || echo unknown)")" "$pkgs")"
+  echo "pushed package inventory ($n package(s)) -> $HUB"
+elif command -v rpm >/dev/null 2>&1; then
+  echo "rpm détecté : inventaire paquets non supporté pour l'instant (dpkg attendu) — vulns non poussées"
 else
-  echo "vuls non installé : state uniquement (les vulns s'activent dès que vuls est présent)"
+  echo "dpkg absent : inventaire paquets indisponible — vulns non poussées"
 fi
 WTBOOT_COLLECT_EOF
 
@@ -683,41 +592,37 @@ chmod +x "${CLIENT_DIR}/watchtower-enroll.sh" "${CLIENT_DIR}/watchtower-collect.
 # inutilisables — vérifier les empreintes AVANT d'en faire quoi que ce soit.
 log "vérification d'intégrité des fichiers embarqués..."
 ( cd "${CLIENT_DIR}" && sha256sum --check --quiet - <<WTBOOT_CHECKSUMS
-976076fa34f7d1ff5ed77862b98c03eb53ad512bfe7ed0ca18d238234c86233b  watchtower-enroll.sh
-b962351d8702bd0a7467a503d41c383fba0be3dccaf90429273b59519a03f91e  watchtower-collect.sh
+f526595aa012c02fa981ef80b3d74e483acd4240520b34ae965c66d7cdc2b7d0  watchtower-enroll.sh
+3f0bc27cac8de4d14bf60a4fc4d505c0220d896c09b69d4bbfc93af0f8c9ef82  watchtower-collect.sh
 aad0681cbab5fe4a92d68cc7a108fb88950d10342663d62a4d5e6e4650af7123  alloy/watchtower-alloy.hcl
 6c52bc713f7bb2319b072d279a518a17f64a20c98030755c9b53570e63770a6a  alloy/watchtower-alloy.service
 WTBOOT_CHECKSUMS
 ) || die "fichier(s) embarqué(s) altéré(s) — le script a mal été copié/collé : recopier tout le contenu (bash -n ne suffit pas à le détecter)"
-log "client déployé dans ${CLIENT_DIR} (rev fdc10c1, intégrité OK)"
+log "client déployé dans ${CLIENT_DIR} (rev 334d959, intégrité OK)"
 
-# ------------------ 2+3. enrollment (non-interactif) ------------------------
+# ------------------ 2. enrollment (non-interactif) --------------------------
 if [[ "${INSTALL_ALLOY}" == "1" ]] && ! command -v python3 >/dev/null 2>&1; then
   warn "python3 manquant : l'installation Alloy sera désactivée (apt install python3 pour l'activer)"
   INSTALL_ALLOY=0
 fi
 
 export WATCHTOWER_HUB="http://${HUB_IP}:${ENROLL_PORT}"
-export WATCHTOWER_VULS_URL="http://${HUB_IP}:${GW_PORT}"
 export WATCHTOWER_LOKI_URL="http://${HUB_IP}:${GW_PORT}/loki"
-export WATCHTOWER_VULS_USER="${GW_USER}"
-export WATCHTOWER_VULS_PASS="${GW_PASS}"
 export WATCHTOWER_LOKI_USER="${GW_USER}"
 export WATCHTOWER_LOKI_PASS="${GW_PASS}"
 export WATCHTOWER_NONINTERACTIVE=1
-export WATCHTOWER_INSTALL_VULS="${INSTALL_VULS}"
 export WATCHTOWER_INSTALL_ALLOY="${INSTALL_ALLOY}"
 export WATCHTOWER_POLL_TIMEOUT="${WATCHTOWER_POLL_TIMEOUT:-3600}"
 
-log "enrollment → ${WATCHTOWER_HUB} (vuls=${INSTALL_VULS}, alloy=${INSTALL_ALLOY})"
+log "enrollment → ${WATCHTOWER_HUB} (alloy=${INSTALL_ALLOY})"
 bash "${CLIENT_DIR}/watchtower-enroll.sh"
 
 [[ -r /etc/watchtower/agent.conf ]] || die "agent.conf absent après enrollment"
 
-# ------------------ 4. collecteur périodique (timer systemd) ----------------
+# ------------------ 3. collecteur périodique (timer systemd) ----------------
 cat > /etc/systemd/system/watchtower-collect.service <<WTBOOT_TIMER_SVC
 [Unit]
-Description=Watchtower cible — push état + vulns au hub
+Description=Watchtower cible — push état + inventaire paquets au hub
 
 [Service]
 Type=oneshot
@@ -747,7 +652,7 @@ log "premier push OK (token accepté par le hub)"
 
 # ------------------ récap ----------------------------------------------------
 log "CIBLE $(hostname) opérationnelle vers ${WATCHTOWER_HUB}"
-log "  collecteur : systemd timer watchtower-collect (toutes les 15 min)"
+log "  collecteur : systemd timer watchtower-collect (toutes les 15 min — état + inventaire paquets)"
 if [[ "${INSTALL_ALLOY}" == "1" ]]; then
   if systemctl is-active --quiet watchtower-alloy.service 2>/dev/null; then
     log "  alloy (logs → Loki) : actif"
@@ -755,4 +660,5 @@ if [[ "${INSTALL_ALLOY}" == "1" ]]; then
     warn "  alloy (logs → Loki) : non actif — journalctl -u watchtower-alloy"
   fi
 fi
+log "  détection CVEs : entièrement côté hub (cible sans scanner)"
 log "  prochain push : ≤ 15 min (ou à la main : ${CLIENT_DIR}/watchtower-collect.sh)"

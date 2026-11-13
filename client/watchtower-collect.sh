@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Watchtower client collector — gathers service state (+ vulns when vuls is
-# installed) and pushes it to the hub. Run on demand, or schedule via cron /
-# a systemd timer (it is idempotent: each run pushes the current snapshot).
+# Watchtower client collector — gathers service state + installed package
+# inventory (dpkg) and pushes it to the hub. Run on demand, or schedule via
+# cron / a systemd timer (it is idempotent: each run pushes the current
+# snapshot). CVE detection happens on the HUB, never on this host.
 #
 # Push model: this host authenticates with its bearer token and POSTs; the hub
 # never reaches in. Without a valid token the hub rejects the push (401).
@@ -59,44 +60,40 @@ except Exception:
 push "state" "$(printf '{"host":"%s","services":[%s]}' "$(json_escape "$HOSTNAME")" "$state_entries")"
 echo "pushed state for $n service(s) -> $HUB"
 
-# --- vulns: scan local, enrichissement hub, push -----------------------------
-# La cible ne porte QUE le binaire vuls (collecte). La détection des CVEs se
-# fait côté hub (serveur Vuls, DB 15 Go) : on POST le ScanResult brut à
-# $VULS_URL/vuls, le hub renvoie le résultat enrichi, qu'on pousse à l'enrollment.
-if command -v vuls >/dev/null 2>&1 && [ -n "${VULS_URL:-}" ] && [ -f "$CONF_DIR/vuls/config.toml" ]; then
-  SCAN_DIR="$(mktemp -d)"
-  # La gateway Vuls du hub est protégée par HTTP basic auth (credentials en
-  # agent.conf, délivrés au déploiement). Sans VULS_USER → sans auth (mode local).
-  vuls_auth=()
-  if [ -n "${VULS_USER:-}" ]; then
-    vuls_auth=(-u "$VULS_USER:$VULS_PASS")
+# --- vulns : push de l'inventaire de paquets (détection CVE côté hub) --------
+# La cible ne porte AUCUN scanner et n'ouvre AUCUNE connexion SSH : elle pousse
+# la liste des paquets installés (dpkg, lecture seule, sans root) + l'OS
+# courant. Côté hub, le job vulns/detect.py construit le ScanResult Vuls, le
+# passe au serveur Vuls (DB CVE 15 Go, 127.0.0.1 du hub) et stocke le résultat
+# enrichi (vuls.latest.json) que le digest consomme.
+if command -v dpkg >/dev/null 2>&1; then
+  pkgs=""; n=0
+  while IFS= read -r line; do
+    case "$line" in
+      "ii "*)
+        rest="${line#ii }"
+        name="${rest%% *}"
+        ver="${rest#* }"; ver="${ver%% *}"
+        [ -n "$name" ] || continue
+        [ "$n" -gt 0 ] && pkgs="$pkgs,"
+        pkgs="$pkgs{\"name\":\"$(json_escape "$name")\",\"version\":\"$(json_escape "$ver")\"}"
+        n=$((n + 1))
+        ;;
+    esac
+  done < <(dpkg -l 2>/dev/null)
+  os_pretty="unknown"; os_id="unknown"; os_ver=""; os_id_like=""
+  if [ -r /etc/os-release ]; then
+    . /etc/os-release
+    os_pretty="${PRETTY_NAME:-unknown}"; os_id="${ID:-unknown}"; os_ver="${VERSION_ID:-}"
+    os_id_like="${ID_LIKE:-}"
   fi
-  # Le scan vuls écrit son JSON de résultat AVANT l'étape rapport : si le
-  # rapport échoue (certain builds) mais que le JSON est là, on pousse quand
-  # même — la détection CVE se fait côté hub sur ce JSON.
-  if vuls scan -config "$CONF_DIR/vuls/config.toml" -results-dir "$SCAN_DIR" >/dev/null 2>&1 \
-      || find "$SCAN_DIR" -name '*.json' -type f -quit 2>/dev/null; then
-    SCAN_JSON="$(find "$SCAN_DIR" -name '*.json' -type f -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n1 | cut -d' ' -f2-)"
-    if [ -n "$SCAN_JSON" ] && [ -s "$SCAN_JSON" ] \
-      && curl -fsS -m "${WATCHTOWER_VULS_TIMEOUT:-1800}" "${vuls_auth[@]}" -X POST \
-           -H 'Content-Type: application/json' --data-binary @"$SCAN_JSON" \
-           "$VULS_URL/vuls" -o "$SCAN_DIR/enriched.json"; then
-      push_file "vuls" "$SCAN_DIR/enriched.json" \
-        || echo "push vuls échoué (best effort, réessaiera au prochain run)" >&2
-      echo "pushed vulns (scan + détection hub via $VULS_URL) -> $HUB"
-    else
-      echo "vuls scan OK mais enrichissement hub échoué (best effort, réessaiera au prochain run)" >&2
-    fi
-  else
-    echo "vuls scan échoué (best effort, réessaiera au prochain run)" >&2
-  fi
-  rm -rf "$SCAN_DIR"
-elif command -v vuls >/dev/null 2>&1; then
-  if [ -z "${VULS_URL:-}" ]; then
-    echo "vuls présent mais VULS_URL non configuré (agent.conf) : vulns non poussées"
-  else
-    echo "vuls présent mais $CONF_DIR/vuls/config.toml manquant (enroll avec l'option vuls) : vulns non poussées"
-  fi
+  push "packages" "$(printf '{"host":"%s","os":{"name":"%s","id":"%s","id_like":"%s","version":"%s","kernel":"%s","arch":"%s"},"packages":[%s]}' \
+    "$(json_escape "$HOSTNAME")" "$(json_escape "$os_pretty")" "$(json_escape "$os_id")" \
+    "$(json_escape "$os_id_like")" "$(json_escape "$os_ver")" "$(json_escape "$(uname -r 2>/dev/null || echo unknown)")" \
+    "$(json_escape "$(uname -m 2>/dev/null || echo unknown)")" "$pkgs")"
+  echo "pushed package inventory ($n package(s)) -> $HUB"
+elif command -v rpm >/dev/null 2>&1; then
+  echo "rpm détecté : inventaire paquets non supporté pour l'instant (dpkg attendu) — vulns non poussées"
 else
-  echo "vuls non installé : state uniquement (les vulns s'activent dès que vuls est présent)"
+  echo "dpkg absent : inventaire paquets indisponible — vulns non poussées"
 fi

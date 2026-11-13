@@ -19,10 +19,20 @@ from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
 from vuls_normalize import is_raw_vuls_scan, normalize_vuls_scan
+from retention import prune_host_history
 
 
 def _utcnow() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def retention_days() -> float:
+    """Fenêtre de rétention de l'historique horodaté (défaut 7 j, alignée
+    sur la rétention Loki). Configurables via WATCHTOWER_RETENTION_DAYS."""
+    try:
+        return float(os.environ.get("WATCHTOWER_RETENTION_DAYS", "7"))
+    except ValueError:
+        return 7.0
 
 
 class EnrollRequest(BaseModel):
@@ -223,6 +233,14 @@ def create_app(db_path: str, data_dir: str = "./data") -> FastAPI:
             json.dump(payload, f)
         with open(os.path.join(host_dir, f"{safe_type}.latest.json"), "w") as f:
             json.dump(payload, f)
+        # Retention (best effort) : borne la fenêtre d'historique
+        # <type>-<ts>.json de cette cible à CHAQUE push (garantie always-on ;
+        # le timer watchtower-retention est le filet de sécurité).
+        # Une erreur de rétention ne doit JAMAIS bloquer un push.
+        try:
+            prune_host_history(host_dir, retention_days())
+        except Exception:
+            pass
         return {"ok": True, "hostname": hostname, "path": path}
 
     return app
