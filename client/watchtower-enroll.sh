@@ -13,6 +13,7 @@
 set -euo pipefail
 
 HUB="${WATCHTOWER_HUB:?set WATCHTOWER_HUB to the hub base URL (e.g. http://hub:8080)}"
+VULS_URL="${WATCHTOWER_VULS_URL:-}"
 NONINTERACTIVE="${WATCHTOWER_NONINTERACTIVE:-0}"
 POLL_INTERVAL="${WATCHTOWER_POLL_INTERVAL:-5}"
 POLL_TIMEOUT="${WATCHTOWER_POLL_TIMEOUT:-3600}"
@@ -171,6 +172,69 @@ push_report() {  # push_report <token> <type> <json-data>
     -d "$body" "$HUB/report" >/dev/null
 }
 
+# ---------- vuls scanner (opt-in côté cible) ----------------------------------
+# Installe le binaire vuls (releases GitHub, arch native) + une config de scan
+# SSH localhost (clé dédiée, non destructif sur authorized_keys/known_hosts).
+# La cible ne fait que collecter ; la détection CVEs se fait côté hub.
+install_vuls() {
+  local arch
+  case "$(uname -m)" in
+    x86_64) arch=amd64 ;;
+    aarch64) arch=arm64 ;;
+    *) warn "architecture non supportée pour vuls: $(uname -m) — vulns désactivées"
+       return 1 ;;
+  esac
+  local bin_url
+  bin_url="$(curl -fsS https://api.github.com/repos/future-architect/vuls/releases/latest \
+    | sed -n 's/.*"browser_download_url": *"\([^"]*vuls_[^"]*\.tar\.gz\)".*/\1/p' \
+    | grep -E "_${arch}(_[0-9.]+)?\.tar\.gz$" | head -n1)"
+  if [[ -z "$bin_url" ]]; then
+    warn "binaire vuls (${arch}) introuvable dans les releases GitHub — vulns désactivées"
+    return 1
+  fi
+  local tmp
+  tmp="$(mktemp -d)"
+  if ! curl -fsSL "$bin_url" -o "$tmp/vuls.tar.gz" || ! tar -xzf "$tmp/vuls.tar.gz" -C "$tmp"; then
+    warn "téléchargement/extraction vuls échouée — vulns désactivées"
+    rm -rf "$tmp"; return 1
+  fi
+  local bin
+  bin="$(find "$tmp" -name vuls -type f -perm -u+x 2>/dev/null | head -n1)"
+  if [[ -z "$bin" ]]; then
+    warn "binaire vuls absent dans l'archive — vulns désactivées"
+    rm -rf "$tmp"; return 1
+  fi
+  install -m 755 "$bin" /usr/local/bin/vuls
+  rm -rf "$tmp"
+
+  # config de scan SSH 127.0.0.1 + clé dédiée (fast mode)
+  local vdir="$CONF_DIR/vuls" user key port
+  user="$(whoami)"
+  port="${WATCHTOWER_SSHD_PORT:-22}"
+  key="$vdir/id_ed25519"
+  mkdir -p "$vdir"
+  if [[ ! -f "$key" ]]; then
+    ssh-keygen -t ed25519 -N '' -C "watchtower-$(hostname)" -f "$key" >/dev/null
+  fi
+  chmod 600 "$key"
+  local pub ak="${HOME}/.ssh/authorized_keys"
+  mkdir -p "${HOME}/.ssh" && chmod 700 "${HOME}/.ssh"
+  pub="$(cat "$key.pub")"
+  grep -qxF "$pub" "$ak" 2>/dev/null || echo "$pub" >> "$ak"
+  ssh-keyscan -p "$port" 127.0.0.1 2>/dev/null >> "${HOME}/.ssh/known_hosts" || true
+  cat > "$vdir/config.toml" <<EOF
+[servers.local]
+  user = "$user"
+  host = "127.0.0.1"
+  port = "$port"
+  keyPath = "$key"
+  scanMode = ["fast"]
+EOF
+  chmod 600 "$vdir/config.toml"
+  log "vuls installé + config de scan localhost prête ($vdir/config.toml)"
+  return 0
+}
+
 # ---------- main ----------
 main() {
   log "Enrolling host '$HOSTNAME_VAL' to $HUB"
@@ -193,6 +257,18 @@ main() {
   arr_services="$(to_json_array <<<"$sel_services")"
   arr_containers="$(to_json_array <<<"$sel_containers")"
   arr_logs="$(to_json_array <<<"$sel_logs")"
+
+  # 2b. vuls scanner (opt-in) : env explicite en non-interactif, menu sinon
+  local do_vuls=0 ans
+  if [[ "${WATCHTOWER_INSTALL_VULS:-0}" == "1" ]]; then
+    do_vuls=1
+  elif [[ "$NONINTERACTIVE" != "1" && -t 0 ]]; then
+    read -r -p "  installer le scanner vuls sur cette cible ? [o/N] " ans
+    [[ "${ans:-}" =~ ^[oO] ]] && do_vuls=1
+  fi
+  if [[ "$do_vuls" == "1" ]]; then
+    install_vuls || warn "vuls non installé (les vulns ne seront pas poussées par cette cible)"
+  fi
 
   local ip
   ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
@@ -218,6 +294,7 @@ main() {
 HUB="$HUB"
 HOSTNAME="$HOSTNAME_VAL"
 TOKEN="$token"
+VULS_URL="$VULS_URL"
 SERVICES_JSON='$arr_services'
 CONTAINERS_JSON='$arr_containers'
 LOGS_JSON='$arr_logs'

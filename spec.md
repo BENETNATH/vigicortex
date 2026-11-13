@@ -92,22 +92,23 @@ Principe directeur : **le hub est un capteur + un acteur read-only** — il lit,
 4. **Tableau de bord reporting** custom.
 5. **Supervision élargie** aux autres cibles (par enrollment).
 
-## État du build (2026-11-12)
+## État du build (2026-11-13)
 **Construit + testé (sur machine, en attente de la VM pro) :**
-- **Hub — service d'enrollment + ingestion** (`hub/enrollment/enroll.py`) : `POST /enroll`, `GET /pending`, `POST /enroll/{id}/approve|reject`, `GET /enroll/{id}/status` (poll + remise du token), `GET /inventory`, `POST /report` (Bearer → `data/<host>/<type>-<ts>.json` + `.<type>.latest.json`). **pytest 10/10** + E2E.
-- **Client — enrollment** (`client/watchtower-enroll.sh`, bash) : détection OS/services/containers/logs, menu interactif + mode non-interactif, enrollment → poll → token, config `/etc/watchtower/agent.conf` (mode 600, incluant `SERVICES_JSON`/`CONTAINERS_JSON`/`LOGS_JSON`), push de l'inventaire complet. **E2E 7/7**.
-- **Client — collecteur** (`client/watchtower-collect.sh`, bash) : pousseur périodique ; état des services (via `systemctl is-active`), vulns (stubbé, câblé dès que `vuls` est présent). **Intégré** (collect → hub → digest).
+- **Hub — service d'enrollment + ingestion** (`hub/enrollment/enroll.py`) : `POST /enroll`, `GET /pending`, `POST /enroll/{id}/approve|reject`, `GET /enroll/{id}/status` (poll + remise du token), `GET /inventory`, `POST /report` (Bearer → `data/<host>/<type>-<ts>.json` + `.<type>.latest.json`). Un payload `vuls` **brut** (ScanResult Vuls) est **normalisé au stockage** vers le schéma digest (`vuls_normalize.py`). **pytest 21/21** + E2E.
+- **Client — enrollment** (`client/watchtower-enroll.sh`, bash) : détection OS/services/containers/logs, menu interactif + mode non-interactif, enrollment → poll → token, config `/etc/watchtower/agent.conf` (mode 600, incluant `VULS_URL`/`SERVICES_JSON`/`CONTAINERS_JSON`/`LOGS_JSON`), push de l'inventaire complet. **Option vuls (opt-in)** : installe le binaire vuls (releases GitHub, arch native) + config de scan SSH 127.0.0.1 (`$CONF_DIR/vuls/config.toml`, clé dédiée, non-destructif). **E2E 7/7**.
+- **Client — collecteur** (`client/watchtower-collect.sh`, bash) : pousseur périodique ; état des services (via `systemctl is-active`), vulns : **scan local (binaire vuls, fast mode) → POST au serveur Vuls du hub (`$VULS_URL/vuls`) → push du résultat enrichi** (push par fichier, jamais en argument shell — ARG_MAX). Best effort : un échec vuln n'abandonne pas le run. **E2E** (`client/test_vuls_flow.sh`) : serveur Vuls réel + hub réel + collecteur réel → **623 vulns normalisées** (90 CVEs × packages, déduplées) → digérées par le digest.
 - **Moteur de digest** (`hub/digest/digest.py`, stdlib) : lit par hôte l'inventaire + vulns + état (`.latest.json`), produit **rapport unifié + diff** (nouveaux/ partis risques, changements d'état, hosts) + résumé lisible ; CLI `run` (stocke `_last_report.json` pour le diff). **pytest 8/8** + preuve intégration (baseline → changement : nouveau CVE critical + nginx down détectés).
-- **Chaîne complète prouvée** : enrollment → approval → push (os/vuls/state) → ingestion → digest → résumé (le digest lit exactement ce que le client pousse).
+- **Hub — capteur Vuls server** (`hub/docker-compose.yml` service `vuls`, image `vuls/vuls:latest`) : `server -listen 0.0.0.0:8791 -to-localfile -results-dir /vuls/results`, bind mount `./vuls/vuls-data:/vuls` (config versionnée, DB + résultats ignorés git). **Architecture confirmée (testée en conditions réelles)** : la **détection des CVEs se fait côté hub** (DB vuls2 ~15 Go auto-téléchargée depuis `ghcr.io/vulsio/vuls-nightly-db`, rafraîchie ≤6 h, WORKDIR `/vuls` → persistance dans le bind mount) ; **les cibles ne portent que le binaire vuls + curl** (collecte locale, 0 CVE côté client). Scan réel validé : Ubuntu 24.04, 1184 paquets → **4494 CVEs** détectées côté serveur. Contract server : `GET /health`, `POST /vuls` (ScanResult : `packages` = map, `SrcPackages` = map — le subset doit être **cohérent binaire↔source**, sinon 503 ; fixture réelle dans `client/fixtures/`).
 - **Hub — capteur Loki** (`hub/docker-compose.yml` + `hub/loki/loki-config.yaml`) : single-binary, fs storage, index tsdb v13, rétention 168 h, push HTTP bind `127.0.0.1:8794`. **E2E** : push 204 + query + labels (dans `test_sensors_flow.sh`).
 - **Hub — capteur Kuma** (compose + `hub/sensors/kuma-init.py`) : compte + clé API + monitors via Socket.IO ; état lisible via `/metrics` (Basic auth clé API) : `monitor_status{monitor_name}` (1=UP), `monitor_response_time` (ms). **E2E** (`hub/sensors/test_sensors_flow.sh`) : init → monitor http (probe `loki:3100/ready` via réseau compose) → heartbeat UP → `/metrics` → cleanup (auto-nettoyage des clés/monitors `wt-flow-*` orphelins).
+- **Chaîne complète prouvée** : enrollment → approval → push (os/vuls/state) → ingestion → normalisation Vuls → digest → résumé (le digest lit exactement ce que le client pousse).
 
 **Reste à câbler :**
-- [ ] Capteur côté hub : **Vuls server** (docker) + son API (Loki et Kuma sont testés, voir ci-dessus).
-- [ ] Collecteur client : **normalisation Vuls → schéma `vulns`** (à câble sur un vrai rapport Vuls) + shipper de logs (Alloy/Promtail).
 - [ ] **Acteur Hermes** (skill/workflow) : appelle le digest, interprète, alerte (bot), produit les rapports.
-- [ ] **Centrale sécurité** (Trivy + opencode) — section distincte, palier ultérieur.
-- [ ] **Dashboard** reporting (2ᵉ temps) + cron quotidien (alertes/rapports à trancher).
+- [ ] Shipper de logs **Alloy** (template client + test push → Loki) — source de logs à arbitrer.
+- [ ] **Centrale sécurité** (Trivy + opencode) — section distincte, palier ultérieur (images/containers SCA).
+- [ ] **Deployment** : paquet transfert VM pro (compose + systemd + .gitignore + README) + validation RAM 4 Go (Vuls server + DB 15 Go + Loki + Kuma + Hermes).
+- [ ] **Dashboard** reporting (2ᵉ temps, option OpenObserve) + cron quotidien (alertes/rapports à trancher).
 
 ## En attente
 - [ ] La VM pro (provisionnement + nouveau Hermes)

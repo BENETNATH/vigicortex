@@ -18,6 +18,8 @@ from typing import Any
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
+from vuls_normalize import is_raw_vuls_scan, normalize_vuls_scan
+
 
 def _utcnow() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -189,11 +191,17 @@ def create_app(db_path: str, data_dir: str = "./data") -> FastAPI:
         os.makedirs(host_dir, exist_ok=True)
         ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         safe_type = re.sub(r"[^A-Za-z0-9._-]", "_", req.type)
+        # Un ScanResult Vuls brut (ou enrichi par le serveur Vuls) est
+        # normalisé en schéma digest avant stockage ; les autres types
+        # (os, state) sont stockés tels quels.
+        payload = req.data
+        if safe_type == "vuls" and is_raw_vuls_scan(payload):
+            payload = normalize_vuls_scan(payload)
         path = os.path.join(host_dir, f"{safe_type}-{ts}.json")
         with open(path, "w") as f:
-            json.dump(req.data, f)
+            json.dump(payload, f)
         with open(os.path.join(host_dir, f"{safe_type}.latest.json"), "w") as f:
-            json.dump(req.data, f)
+            json.dump(payload, f)
         return {"ok": True, "hostname": hostname, "path": path}
 
     return app

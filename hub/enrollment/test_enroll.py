@@ -92,6 +92,46 @@ def test_report_stores_payload_for_digestion():
     assert len(stamped) == 1
 
 
+def test_report_stores_raw_vuls_scan_normalized():
+    client, _, data_dir = make_client()
+    token = _approve(client, "lab-vm-08")
+    raw_scan = {
+        "jsonVersion": 4,
+        "serverName": "lab-vm-08",
+        "family": "ubuntu",
+        "release": "24.04",
+        "packages": {"nginx": {"name": "nginx", "version": "1.18.0-2"}},
+        "scannedCves": {
+            "CVE-2026-4242": {
+                "cveContents": {"nvd": [{"cvss3Score": 9.1, "cvss3Severity": "Critical"}]},
+                "affectedPackages": [{"name": "nginx", "notFixedYet": True, "fixState": "unfixed"}],
+            }
+        },
+        "errors": [],
+        "warnings": [],
+    }
+    r = client.post(
+        "/report",
+        json={"type": "vuls", "data": raw_scan},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert r.status_code == 200
+    latest = json.load(open(os.path.join(data_dir, "lab-vm-08", "vuls.latest.json")))
+    # schéma digest (plus le ScanResult brut)
+    assert latest["host"] == "lab-vm-08"
+    assert latest["vulns"] == [
+        {
+            "id": "CVE-2026-4242",
+            "cvss": 9.1,
+            "severity": "critical",
+            "package": "nginx",
+            "installed": "1.18.0-2",
+            "fixed": None,
+            "fixedState": "unfixed",
+        }
+    ]
+
+
 def test_report_isolates_hosts():
     client, _, data_dir = make_client()
     t_a = _approve(client, "host-a")

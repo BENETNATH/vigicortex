@@ -28,6 +28,22 @@ services:
       - "127.0.0.1:8793:3001"
     restart: unless-stopped
 
+  # Vuls server — détection des CVEs côté hub (le modèle gagnant : la DB CVE
+  # reste centralisée, les cibles poussent leur ScanResult brut, 0 DB côté cible).
+  # DB vuls2 (~15 Go) auto-téléchargée au 1er request depuis ghcr.io/vulsio/
+  # vuls-nightly-db, rafraîchie ≤6 h. Aucun auth : le port est le contrôle.
+  vuls:
+    image: vuls/vuls:latest
+    container_name: wt-vuls
+    command: server -listen 0.0.0.0:8791 -to-localfile -results-dir /vuls/results
+    volumes:
+      - ./vuls/vuls-data:/vuls
+    ports:
+      # 127.0.0.1 pour le test local ; sur le hub pro, binder sur l'interface
+      # côté cibles (ou 0.0.0.0 + nftables restreint au segment cibles).
+      - "127.0.0.1:8791:8791"
+    restart: unless-stopped
+
 volumes:
   loki-data:
   kuma-data:
