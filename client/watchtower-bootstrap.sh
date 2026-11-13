@@ -698,7 +698,7 @@ if [[ "${INSTALL_ALLOY}" == "1" ]] && ! command -v python3 >/dev/null 2>&1; then
 fi
 
 export WATCHTOWER_HUB="http://${HUB_IP}:${ENROLL_PORT}"
-export WATCHTOWER_VULS_URL="http://${HUB_IP}:${GW_PORT}/vuls"
+export WATCHTOWER_VULS_URL="http://${HUB_IP}:${GW_PORT}"
 export WATCHTOWER_LOKI_URL="http://${HUB_IP}:${GW_PORT}/loki"
 export WATCHTOWER_VULS_USER="${GW_USER}"
 export WATCHTOWER_VULS_PASS="${GW_PASS}"
