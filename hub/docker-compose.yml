@@ -36,12 +36,14 @@ services:
   # vuls-nightly-db, rafraîchie ≤6 h.
   # Le serveur n'a PAS d'auth intégrée : il n'est reachable QUE depuis
   # 127.0.0.1 de l'hôte (boucle locale du job de détection), jamais le réseau.
+  # La DB (~15 Go) vit sur /data (LV dédié 39 Go), JAMAIS sur / (LV root 6,7 Go) :
+  # le download échoue en "no space left on device" sur le LV root.
   vuls:
     image: vuls/vuls:latest
     container_name: wt-vuls
     command: server -listen 0.0.0.0:8791 -to-localfile -results-dir /vuls/results
     volumes:
-      - ./vuls/vuls-data:/vuls
+      - /data/watchtower/vuls-data:/vuls
     ports:
       # 127.0.0.1 uniquement : le réseau passe par `gateway` (auth basic).
       - "127.0.0.1:8791:8791"

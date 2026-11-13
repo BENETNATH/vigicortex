@@ -7,13 +7,13 @@ Type=oneshot
 # qui tourne watchtower, ne peut pas le purger — c'est le rôle de ce timer).
 WorkingDirectory=/opt/watchtower/hub
 Environment=WATCHTOWER_RETENTION_DAYS=7
-ExecStart=/opt/watchtower/hub/enrollment/.venv/bin/python enrollment/retention.py --data-dir /opt/watchtower/hub/data --vuls-results /opt/watchtower/hub/vuls/vuls-data/results
+ExecStart=/opt/watchtower/hub/enrollment/.venv/bin/python enrollment/retention.py --data-dir /opt/watchtower/hub/data --vuls-results /data/watchtower/vuls-data/results
 # Isolation
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
 ProtectHome=true
-ReadWritePaths=/opt/watchtower/hub/data /opt/watchtower/hub/vuls/vuls-data/results
+ReadWritePaths=/opt/watchtower/hub/data /data/watchtower/vuls-data/results
 
 [Install]
 WantedBy=multi-user.target

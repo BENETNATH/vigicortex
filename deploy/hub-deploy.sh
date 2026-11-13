@@ -81,11 +81,22 @@ else
 fi
 
 # ------------------------------------------------------- 3. sources du repo
+# Garde anti-auto-update : le pull peut réécrire CE script (bash lit le
+# fichier au fil de l'exécution). Si le contenu change, on re-execute la
+# NOUVELLE version depuis le début — sinon les étapes suivantes tourneraient
+# avec de l'ancien code (symptôme vu le 13/11 : smoke /vuls 404 + unités
+# nouvelles non installées, alors que le pull était à jour).
+SELF_SHA="$(sha256sum "$0" 2>/dev/null | awk '{print $1}')"
 if [[ -d "$WT_HOME/.git" ]]; then
   git -C "$WT_HOME" pull --ff-only
 else
   mkdir -p "$(dirname "$WT_HOME")"
   git clone "$REPO" "$WT_HOME"
+fi
+NEW_SHA="$(sha256sum "$0" 2>/dev/null | awk '{print $1}')"
+if [[ -n "$SELF_SHA" && "$SELF_SHA" != "$NEW_SHA" ]]; then
+  log "script modifié par le pull — relancement sur la nouvelle version"
+  exec "$0" "$@"
 fi
 cd "$WT_HOME/hub"
 log "sources à jour : $(git -C "$WT_HOME" log --oneline -1)"
@@ -154,6 +165,11 @@ chmod 600 "$SECRETS_FILE"
 log "secrets consolidés dans $SECRETS_FILE (mode 600)"
 
 # --------------------------------------------------- 6. capteurs (compose)
+# La DB CVE Vuls (~15 Go) est sur /data (LV dédié) — jamais sur le LV root :
+# le download échoue en "no space left on device" sur / (6,7 Go).
+if [[ "$IS_ROOT" == "1" ]]; then
+  mkdir -p /data/watchtower/vuls-data
+fi
 docker compose pull
 docker compose up -d
 # La gateway charge son htpasswd (copie) et sa config AU STARTUP : si le
@@ -247,8 +263,11 @@ $(printf '━%.0s' $(seq 1 60))
 
  Prochaines étapes :
    1. Récupérer les secrets :  cat $SECRETS_FILE
-   2. Sur chaque cible IGBMC (env de secrets ci-dessus) :
-        bash client/watchtower-enroll.sh
+   2. Sur chaque cible IGBMC — mode principal, bootstrap one-shot
+      (copier/coller sur la cible, un seul sudo) :
+        bash client/watchtower-bootstrap.sh
+      ou variante hub→cible :
+        ssh <user>@<cible> 'bash -s' < client/watchtower-bootstrap.sh
       → approval côté hub :  curl http://127.0.0.1:8790/pending
         puis POST /enroll/<id>/approve
    3. L'acteur (Hermes) :

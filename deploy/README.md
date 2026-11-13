@@ -50,6 +50,12 @@ Le hub exige **≥ 60 Go de disque** : la DB CVE Vuls pèse **15 Go réels**
 (mesuré en E2E), plus Loki, Kuma, images docker, Hermes et le code.
 Une VM de 26 Go ne rentre pas, même après réorganisation LVM.
 
+**La DB Vuls vit sur `/data`, jamais sur le LV root** : le conteneur
+`wt-vuls` monte le bind `/data/watchtower/vuls-data:/vuls` (chemin absolu
+dans `hub/docker-compose.yml`). Sur le LV root (6,7 Go) le download échoue
+en `no space left on device` dès l'extraction. Le deploy fait
+`mkdir -p /data/watchtower/vuls-data` (idempotent).
+
 Le **data-root Docker ne doit jamais rester sur `/var/lib/docker`** :
 sur les VM Debian typiques `/var` est un LV de ~2 Go (le stack y meurt
 en quelques heures). Toujours le déplacer sur le LV/data dédié :
@@ -252,7 +258,8 @@ Trois surfaces, trois mécanismes :
   un **timer horaire** `watchtower-retention` (filet de sécurité pour les
   cibles qui ne poussent plus). Fenêtre : `WATCHTOWER_RETENTION_DAYS`
   (défaut 7 j, aligné Loki).
-- **Results Vuls `vuls/vuls-data/results/`** (un fichier par scan, root-owned)
+- **Results Vuls `/data/watchtower/vuls-data/results/`** (un fichier par scan,
+  root-owned ; la DB CVE ~15 Go est dans le même dossier, sur le LV `/data`)
   : purgé par le même timer `watchtower-retention` (qui tourne root).
 
 **Invariants** : `*.latest.json`, `_last_report.json`, `baseline.json`,
@@ -264,7 +271,7 @@ n'écrit un `vuls-<ts>.json` qu'**uniquement si le résultat a changé**
 ```bash
 # vérifier ce qui serait purgé (rien n'est supprimé) :
 enrollment/.venv/bin/python enrollment/retention.py --data-dir data \
-  --vuls-results /opt/watchtower/hub/vuls/vuls-data/results --dry-run
+  --vuls-results /data/watchtower/vuls-data/results --dry-run
 # forcer une purge maintenant :
 systemctl start watchtower-retention
 ```
