@@ -130,6 +130,11 @@ if curl -fsS http://127.0.0.1:8791/health >/dev/null 2>&1; then
 else
   log "ATTENTION: Vuls pas encore healthy (1er run : téléchargement DB ~15 Go en cours, réessayer plus tard)"
 fi
+# attente santé Loki (1er boot lent : init tsdb + volumes)
+for _ in $(seq 1 120); do
+  curl -fsS http://127.0.0.1:8794/ready >/dev/null 2>&1 && break
+  sleep 1
+done
 curl -fsS http://127.0.0.1:8794/ready >/dev/null 2>&1 || die "Loki non prêt"
 log "Loki ready"
 
