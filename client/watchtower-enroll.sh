@@ -214,8 +214,12 @@ install_vuls() {
   rm -rf "$tmp"
 
   # config de scan SSH 127.0.0.1 + clé dédiée (fast mode)
-  local vdir="$CONF_DIR/vuls" user key port
-  user="$(whoami)"
+  local vdir="$CONF_DIR/vuls" user key port home_user
+  # L'OPÉRATEUR qui a lancé le script (pas root : sshd autorise les comptes
+  # AD, pas root — AllowGroups). SUDO_USER = l'utilisateur d'avant le sudo.
+  user="${SUDO_USER:-$(whoami)}"
+  home_user="$(getent passwd "${user}" | cut -d: -f6)"
+  [[ -n "$home_user" ]] || home_user="${HOME}"
   port="${WATCHTOWER_SSHD_PORT:-22}"
   key="$vdir/id_ed25519"
   mkdir -p "$vdir"
@@ -223,8 +227,8 @@ install_vuls() {
     ssh-keygen -t ed25519 -N '' -C "watchtower-$(hostname)" -f "$key" >/dev/null
   fi
   chmod 600 "$key"
-  local pub ak="${HOME}/.ssh/authorized_keys"
-  mkdir -p "${HOME}/.ssh" && chmod 700 "${HOME}/.ssh"
+  local pub ak="${home_user}/.ssh/authorized_keys"
+  mkdir -p "${home_user}/.ssh" && chmod 700 "${home_user}/.ssh"
   pub="$(cat "$key.pub")"
   grep -qxF "$pub" "$ak" 2>/dev/null || echo "$pub" >> "$ak"
   chmod 600 "$ak"   # sshd StrictModes : modes > 600 => clé refusée
@@ -285,7 +289,10 @@ install_alloy() {
     case "$entry" in
       journal) : ;;
       docker:*)
-        log_dockers+="${entry#docker:}"$'\n'
+        # nom de container brut (le suffixe .log est un marqueur de détection ;
+        # l'alloy attend le nom de container, sans .log)
+        dn="${entry#docker:}"
+        log_dockers+="${dn%.log}"$'\n'
         ;;
       *)
         log_files+="$entry"$'\n'
@@ -315,7 +322,8 @@ if files:
     )
 docker_block = ""
 if dockers:
-    targets = ", ".join(f'"{d}"' for d in dockers)
+    # v1.22 : targets = liste d'OBJETS { name = "conteneur" } (pas de strings)
+    targets = ", ".join(f'{{ name = "{d}" }}' for d in dockers)
     docker_block = (
         'loki.source.docker "containers" {\n'
         '  host = "unix:///var/run/docker.sock"\n'

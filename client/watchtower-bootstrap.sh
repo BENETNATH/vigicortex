@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Watchtower — bootstrap one-shot d'une CIBLE (modèle push).
-# Revision client embarquée : 615dcf6 (repo BENETNATH/watchtower)
+# Revision client embarquée : fdc10c1 (repo BENETNATH/watchtower)
 #
 # AUCUN GitHub / AUCUN OAuth sur la cible : le script embarque les fichiers
 # client (enroll, collect, alloy) et ne télécharge que des binaires PUBLICS
@@ -38,22 +38,33 @@ INSTALL_VULS="${WATCHTOWER_INSTALL_VULS:-1}"
 INSTALL_ALLOY="${WATCHTOWER_INSTALL_ALLOY:-1}"
 CLIENT_DIR="${WATCHTOWER_CLIENT_DIR:-/opt/watchtower/client}"
 
-[[ "${EUID}" -eq 0 ]] || die "root requis (sudo bash $0)"
 command -v curl >/dev/null 2>&1 || die "curl requis"
 command -v systemctl >/dev/null 2>&1 || die "systemctl requis"
 [[ -n "${GW_PASS}" ]] || die "WATCHTOWER_GW_PASS manquant (mot de passe gateway — /root/watchtower-hub-secrets.env côté hub)"
 
 # ------- non-root : s'élever une seule fois via sudo (systemd, /etc) --------
 # L'utilisateur normal collant le script n'a PAS besoin d'un compte root :
-# un droit sudo classique suffit ; le mot de passe passe par -E, jamais
-# affiché, jamais dans l'historique.
+# un droit sudo classique suffit. Les variables sont passées EN ARGUMENTS de
+# sudo (jamais via -E, que env_reset peut ignorer) ; rien n'est affiché ni
+# conservé dans l'historique.
 if [[ "${EUID}" -ne 0 ]]; then
   command -v sudo >/dev/null 2>&1 || die "utilisateur courant sans sudo — donner au user un accès sudo (ou lancer en root)"
   SRC="${BASH_SOURCE[0]:-$0}"
   [[ -f "${SRC}" ]] || die "en utilisateur normal le script doit être SAUVÉ DANS UN FICHIER (pas pipé) : nano ~/watchtower-bootstrap.sh → coller → bash ~/watchtower-bootstrap.sh"
   warn "reprise sous sudo (1 seule demande de mot de passe) : ${SRC}"
-  exec sudo -E bash "${SRC}" "$@"
+  exec sudo \
+    WATCHTOWER_GW_PASS="${GW_PASS}" \
+    WATCHTOWER_HUB_IP="${HUB_IP}" \
+    WATCHTOWER_ENROLL_PORT="${ENROLL_PORT}" \
+    WATCHTOWER_GW_PORT="${GW_PORT}" \
+    WATCHTOWER_GW_USER="${GW_USER}" \
+    WATCHTOWER_INSTALL_VULS="${INSTALL_VULS}" \
+    WATCHTOWER_INSTALL_ALLOY="${INSTALL_ALLOY}" \
+    WATCHTOWER_CLIENT_DIR="${CLIENT_DIR}" \
+    bash "${SRC}" "$@"
 fi
+
+[[ "${EUID}" -eq 0 ]] || die "root requis (sudo bash $0)"
 
 # ------------------ 1. déploiement des fichiers client ----------------------
 mkdir -p "${CLIENT_DIR}/alloy"
@@ -275,8 +286,12 @@ install_vuls() {
   rm -rf "$tmp"
 
   # config de scan SSH 127.0.0.1 + clé dédiée (fast mode)
-  local vdir="$CONF_DIR/vuls" user key port
-  user="$(whoami)"
+  local vdir="$CONF_DIR/vuls" user key port home_user
+  # L'OPÉRATEUR qui a lancé le script (pas root : sshd autorise les comptes
+  # AD, pas root — AllowGroups). SUDO_USER = l'utilisateur d'avant le sudo.
+  user="${SUDO_USER:-$(whoami)}"
+  home_user="$(getent passwd "${user}" | cut -d: -f6)"
+  [[ -n "$home_user" ]] || home_user="${HOME}"
   port="${WATCHTOWER_SSHD_PORT:-22}"
   key="$vdir/id_ed25519"
   mkdir -p "$vdir"
@@ -284,8 +299,8 @@ install_vuls() {
     ssh-keygen -t ed25519 -N '' -C "watchtower-$(hostname)" -f "$key" >/dev/null
   fi
   chmod 600 "$key"
-  local pub ak="${HOME}/.ssh/authorized_keys"
-  mkdir -p "${HOME}/.ssh" && chmod 700 "${HOME}/.ssh"
+  local pub ak="${home_user}/.ssh/authorized_keys"
+  mkdir -p "${home_user}/.ssh" && chmod 700 "${home_user}/.ssh"
   pub="$(cat "$key.pub")"
   grep -qxF "$pub" "$ak" 2>/dev/null || echo "$pub" >> "$ak"
   chmod 600 "$ak"   # sshd StrictModes : modes > 600 => clé refusée
@@ -346,7 +361,10 @@ install_alloy() {
     case "$entry" in
       journal) : ;;
       docker:*)
-        log_dockers+="${entry#docker:}"$'\n'
+        # nom de container brut (le suffixe .log est un marqueur de détection ;
+        # l'alloy attend le nom de container, sans .log)
+        dn="${entry#docker:}"
+        log_dockers+="${dn%.log}"$'\n'
         ;;
       *)
         log_files+="$entry"$'\n'
@@ -376,7 +394,8 @@ if files:
     )
 docker_block = ""
 if dockers:
-    targets = ", ".join(f'"{d}"' for d in dockers)
+    # v1.22 : targets = liste d'OBJETS { name = "conteneur" } (pas de strings)
+    targets = ", ".join(f'{{ name = "{d}" }}' for d in dockers)
     docker_block = (
         'loki.source.docker "containers" {\n'
         '  host = "unix:///var/run/docker.sock"\n'
@@ -657,13 +676,13 @@ chmod +x "${CLIENT_DIR}/watchtower-enroll.sh" "${CLIENT_DIR}/watchtower-collect.
 # inutilisables — vérifier les empreintes AVANT d'en faire quoi que ce soit.
 log "vérification d'intégrité des fichiers embarqués..."
 ( cd "${CLIENT_DIR}" && sha256sum --check --quiet - <<WTBOOT_CHECKSUMS
-488befc5f6db2c22d1cf8e0d31e9e5ca4aab3980b268ded05366e4aa6fdec242  watchtower-enroll.sh
+976076fa34f7d1ff5ed77862b98c03eb53ad512bfe7ed0ca18d238234c86233b  watchtower-enroll.sh
 b962351d8702bd0a7467a503d41c383fba0be3dccaf90429273b59519a03f91e  watchtower-collect.sh
 aad0681cbab5fe4a92d68cc7a108fb88950d10342663d62a4d5e6e4650af7123  alloy/watchtower-alloy.hcl
 6c52bc713f7bb2319b072d279a518a17f64a20c98030755c9b53570e63770a6a  alloy/watchtower-alloy.service
 WTBOOT_CHECKSUMS
 ) || die "fichier(s) embarqué(s) altéré(s) — le script a mal été copié/collé : recopier tout le contenu (bash -n ne suffit pas à le détecter)"
-log "client déployé dans ${CLIENT_DIR} (rev 615dcf6, intégrité OK)"
+log "client déployé dans ${CLIENT_DIR} (rev fdc10c1, intégrité OK)"
 
 # ------------------ 2+3. enrollment (non-interactif) ------------------------
 if [[ "${INSTALL_ALLOY}" == "1" ]] && ! command -v python3 >/dev/null 2>&1; then
