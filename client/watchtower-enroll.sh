@@ -231,7 +231,10 @@ install_vuls() {
   mkdir -p "${home_user}/.ssh" && chmod 700 "${home_user}/.ssh"
   pub="$(cat "$key.pub")"
   grep -qxF "$pub" "$ak" 2>/dev/null || echo "$pub" >> "$ak"
-  chmod 600 "$ak"   # sshd StrictModes : modes > 600 => clé refusée
+  # sshd StrictModes : modes > 600 => clé refusée ; certains sshd durcis
+  # (AD) exigent en plus que le fichier soit owned par l'utilisateur, pas root
+  chown "${user}" "$ak" 2>/dev/null || true
+  chmod 600 "$ak"
   ssh-keyscan -p "$port" 127.0.0.1 2>/dev/null >> "${HOME}/.ssh/known_hosts" || true
   cat > "$vdir/config.toml" <<EOF
 [servers.local]

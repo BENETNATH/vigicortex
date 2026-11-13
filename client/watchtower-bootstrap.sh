@@ -303,7 +303,10 @@ install_vuls() {
   mkdir -p "${home_user}/.ssh" && chmod 700 "${home_user}/.ssh"
   pub="$(cat "$key.pub")"
   grep -qxF "$pub" "$ak" 2>/dev/null || echo "$pub" >> "$ak"
-  chmod 600 "$ak"   # sshd StrictModes : modes > 600 => clé refusée
+  # sshd StrictModes : modes > 600 => clé refusée ; certains sshd durcis
+  # (AD) exigent en plus que le fichier soit owned par l'utilisateur, pas root
+  chown "${user}" "$ak" 2>/dev/null || true
+  chmod 600 "$ak"
   ssh-keyscan -p "$port" 127.0.0.1 2>/dev/null >> "${HOME}/.ssh/known_hosts" || true
   cat > "$vdir/config.toml" <<EOF
 [servers.local]
@@ -596,7 +599,11 @@ if command -v vuls >/dev/null 2>&1 && [ -n "${VULS_URL:-}" ] && [ -f "$CONF_DIR/
   if [ -n "${VULS_USER:-}" ]; then
     vuls_auth=(-u "$VULS_USER:$VULS_PASS")
   fi
-  if vuls scan -config "$CONF_DIR/vuls/config.toml" -results-dir "$SCAN_DIR" >/dev/null 2>&1; then
+  # Le scan vuls écrit son JSON de résultat AVANT l'étape rapport : si le
+  # rapport échoue (certain builds) mais que le JSON est là, on pousse quand
+  # même — la détection CVE se fait côté hub sur ce JSON.
+  if vuls scan -config "$CONF_DIR/vuls/config.toml" -results-dir "$SCAN_DIR" >/dev/null 2>&1 \
+      || find "$SCAN_DIR" -name '*.json' -type f -quit 2>/dev/null; then
     SCAN_JSON="$(find "$SCAN_DIR" -name '*.json' -type f -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n1 | cut -d' ' -f2-)"
     if [ -n "$SCAN_JSON" ] && [ -s "$SCAN_JSON" ] \
       && curl -fsS -m "${WATCHTOWER_VULS_TIMEOUT:-1800}" "${vuls_auth[@]}" -X POST \
