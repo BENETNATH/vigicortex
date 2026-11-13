@@ -1,0 +1,2 @@
+# Le htpasswd est généré au déploiement (deploy/hub-deploy.sh) : secret, hors git.
+htpasswd

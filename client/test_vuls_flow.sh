@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# E2E — flux vulns complet : cible (collecteur réel) → serveur Vuls réel (compose)
-# → hub enrollment réel (normalisation) → digest.
+# E2E — flux vulns complet : cible (collecteur réel) → gateway nginx (auth basic)
+# → serveur Vuls réel (compose) → hub enrollment réel (normalisation) → digest.
 # Seul le binaire vuls est stubbé (il sort le scan brut fixture, comme le fait
 # un vrai scan SSH-localhost côté cible : 0 CVE côté client).
 set -euo pipefail
@@ -14,23 +14,38 @@ COLL="$ROOT/client/watchtower-collect.sh"
 FIXTURE="$ROOT/client/fixtures/vuls-scan-fixture.json"
 WORK="$(mktemp -d /tmp/wt-vulsflow.XXXX)"
 DB="$WORK/db.sqlite"; DATA="$WORK/data"; CONF="$WORK/watchtower"; mkdir -p "$DATA" "$CONF" "$WORK/bin"
-E2E_PORT=8792; VULS_PORT=8791
+E2E_PORT=8790; GW_PORT=8792; VULS_PORT=8791
 HUB="http://127.0.0.1:$E2E_PORT"
+GW="http://127.0.0.1:$GW_PORT"
 VULS="http://127.0.0.1:$VULS_PORT"
+GW_PASSWD="$ROOT/hub/gateway/htpasswd"
+GW_USER="vuls"
 
 cleanup(){
-  kill "$HUB_PID" 2>/dev/null || true
-  cd "$ROOT/hub" && docker compose stop vuls >/dev/null 2>&1 || true
+  [[ -n "${HUB_PID:-}" ]] && kill "$HUB_PID" 2>/dev/null || true
+  cd "$ROOT/hub" && docker compose stop vuls gateway >/dev/null 2>&1 || true
+  [[ -f "$GW_PASSWD" && -f "$WORK/htpasswd.mine" ]] && rm -f "$GW_PASSWD"
   rm -rf "$WORK"
 }
 trap cleanup EXIT
 
-# 1. serveur Vuls réel (serveur fait la détection, DB ~15 Go côté hub)
+# 1. gateway + serveur Vuls réels (la gateway protège Vuls par HTTP basic)
 cd "$ROOT/hub"
-docker compose up -d vuls
+GW_PASS="$(openssl rand -base64 18)"
+printf '%s\n' "$GW_USER:$(openssl passwd -apr1 "$GW_PASS")" > "$GW_PASSWD"
+chmod 600 "$GW_PASSWD"
+cp "$GW_PASSWD" "$WORK/htpasswd.mine"   # preuve d'ownership pour le nettoyage
+docker compose up -d vuls >/dev/null 2>&1
+# --force-recreate : la gateway doit repartir pour charger le htpasswd du test
+# (l'entrypoint ne recopie le fichier qu'au startup).
+docker compose up -d --force-recreate gateway >/dev/null 2>&1
 for _ in $(seq 1 60); do curl -fsS "$VULS/health" >/dev/null 2>&1 && break; sleep 1; done
 curl -fsS "$VULS/health" >/dev/null || { echo "FAIL: vuls server /health"; exit 1; }
 echo "PASS: vuls server up ($VULS)"
+# 1b. auth : sans creds → 401 ; avec → pas de 401
+code_nocreds="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' "$GW/vuls")"
+[[ "$code_nocreds" == "401" ]] || { echo "FAIL: gateway sans auth doit répondre 401 (reçu: $code_nocreds)"; exit 1; }
+echo "PASS: gateway refuse sans credentials (401)"
 
 # 2. hub enrollment réel
 cd "$HUBDIR"
@@ -39,7 +54,7 @@ WATCHTOWER_DB="$DB" WATCHTOWER_DATA_DIR="$DATA" PYTHONPATH="$HUBDIR" \
 HUB_PID=$!
 for _ in $(seq 1 40); do curl -fsS "$HUB/inventory" >/dev/null 2>&1 && break; sleep 0.25; done
 
-# 3. enroll + approval + agent.conf (VULS_URL pointant sur le serveur Vuls)
+# 3. enroll + approval + agent.conf (VULS_URL = gateway, auth basic)
 EID=$(curl -fsS -X POST "$HUB/enroll" -H 'Content-Type: application/json' \
   -d '{"hostname":"lab-vm-09","ip":"10.0.0.9","os_info":{"name":"Ubuntu 24.04"},"services":["cron"],"containers":[],"logs":[],"propose":{"services":["cron"]}}' \
   | $PY -c 'import sys,json;print(json.load(sys.stdin)["id"])')
@@ -48,7 +63,9 @@ cat > "$CONF/agent.conf" <<EOF
 HUB="$HUB"
 HOSTNAME="lab-vm-09"
 TOKEN="$TOK"
-VULS_URL="$VULS"
+VULS_URL="$GW"
+VULS_USER="$GW_USER"
+VULS_PASS="$GW_PASS"
 SERVICES_JSON='["cron"]'
 CONTAINERS_JSON='[]'
 LOGS_JSON='[]'

@@ -65,10 +65,16 @@ echo "pushed state for $n service(s) -> $HUB"
 # $VULS_URL/vuls, le hub renvoie le résultat enrichi, qu'on pousse à l'enrollment.
 if command -v vuls >/dev/null 2>&1 && [ -n "${VULS_URL:-}" ] && [ -f "$CONF_DIR/vuls/config.toml" ]; then
   SCAN_DIR="$(mktemp -d)"
+  # La gateway Vuls du hub est protégée par HTTP basic auth (credentials en
+  # agent.conf, délivrés au déploiement). Sans VULS_USER → sans auth (mode local).
+  vuls_auth=()
+  if [ -n "${VULS_USER:-}" ]; then
+    vuls_auth=(-u "$VULS_USER:$VULS_PASS")
+  fi
   if vuls scan -config "$CONF_DIR/vuls/config.toml" -results-dir "$SCAN_DIR" >/dev/null 2>&1; then
     SCAN_JSON="$(find "$SCAN_DIR" -name '*.json' -type f -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n1 | cut -d' ' -f2-)"
     if [ -n "$SCAN_JSON" ] && [ -s "$SCAN_JSON" ] \
-      && curl -fsS -m "${WATCHTOWER_VULS_TIMEOUT:-1800}" -X POST \
+      && curl -fsS -m "${WATCHTOWER_VULS_TIMEOUT:-1800}" "${vuls_auth[@]}" -X POST \
            -H 'Content-Type: application/json' --data-binary @"$SCAN_JSON" \
            "$VULS_URL/vuls" -o "$SCAN_DIR/enriched.json"; then
       push_file "vuls" "$SCAN_DIR/enriched.json" \

@@ -1,0 +1,18 @@
+[Unit]
+Description=Watchtower hub — digest (rapport + diff + baseline, horaire)
+
+[Service]
+Type=oneshot
+User=watchtower
+Group=watchtower
+WorkingDirectory=/opt/watchtower/hub
+# Le rapport JSON (state of the art) est stocké pour l'acteur Hermes ;
+# la baseline (diffs) est persistée dans data/_last_report.json.
+ExecStart=/opt/watchtower/hub/enrollment/.venv/bin/python /opt/watchtower/hub/digest/digest.py run --data-dir /opt/watchtower/hub/data
+StandardOutput=append:/opt/watchtower/hub/data/digest-latest.json
+StandardError=journal
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/watchtower/hub/data

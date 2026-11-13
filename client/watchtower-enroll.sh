@@ -14,6 +14,9 @@ set -euo pipefail
 
 HUB="${WATCHTOWER_HUB:?set WATCHTOWER_HUB to the hub base URL (e.g. http://hub:8080)}"
 VULS_URL="${WATCHTOWER_VULS_URL:-}"
+LOKI_URL="${WATCHTOWER_LOKI_URL:-}"
+LOKI_USER="${WATCHTOWER_LOKI_USER:-}"
+LOKI_PASS="${WATCHTOWER_LOKI_PASS:-}"
 NONINTERACTIVE="${WATCHTOWER_NONINTERACTIVE:-0}"
 POLL_INTERVAL="${WATCHTOWER_POLL_INTERVAL:-5}"
 POLL_TIMEOUT="${WATCHTOWER_POLL_TIMEOUT:-3600}"
@@ -235,6 +238,111 @@ EOF
   return 0
 }
 
+# ---------- log shipper (opt-in côté cible) ----------------------------------
+# Installe le binaire Grafana Alloy (releases GitHub, arch native), génère la
+# config depuis les sources sélectionnées (journal + fichiers + containers
+# docker), et met en place le service systemd qui pousse vers le Loki du hub.
+# Le shipper ne tient aucun secret : un endpoint de push, rien d'autre.
+install_alloy() {
+  command -v python3 >/dev/null 2>&1 || { warn "python3 requis pour l'installation alloy (extraction zip) — logs désactivés"; return 1; }
+  local arch
+  case "$(uname -m)" in
+    x86_64)  arch="amd64" ;;
+    aarch64) arch="arm64" ;;
+    *) warn "arch non supportée pour alloy : $(uname -m) — logs désactivés"; return 1 ;;
+  esac
+  [[ -n "$LOKI_URL" ]] || { warn "WATCHTOWER_LOKI_URL non défini — logs désactivés (vuls/état restent actifs)"; return 1; }
+  local url
+  url="$(curl -fsS https://api.github.com/repos/grafana/alloy/releases/latest \
+    | sed -n 's/.*"browser_download_url": *"\([^"]*alloy-linux-'$arch'\.zip\)".*/\1/p' | head -n1)"
+  [[ -n "$url" ]] || { warn "binaire alloy ($arch) introuvable dans les releases — logs désactivés"; return 1; }
+  local tmp bin
+  tmp="$(mktemp -d)"
+  if ! curl -fsSL "$url" -o "$tmp/alloy.zip"; then
+    warn "téléchargement alloy échoué — logs désactivés"
+    rm -rf "$tmp"; return 1
+  fi
+  if ! python3 -m zipfile -e "$tmp/alloy.zip" "$tmp/"; then
+    warn "extraction alloy échouée — logs désactivés"
+    rm -rf "$tmp"; return 1
+  fi
+  bin="$(find "$tmp" -name "alloy-linux-$arch" -type f | head -n1)"
+  [[ -n "$bin" ]] || bin="$(find "$tmp" -name 'alloy*' -type f | head -n1)"
+  [[ -n "$bin" ]] || { warn "binaire alloy absent de l'archive — logs désactivés"; rm -rf "$tmp"; return 1; }
+  install -m 755 "$bin" /usr/local/bin/alloy
+  rm -rf "$tmp"
+  log "alloy installé : $(alloy --version 2>/dev/null | head -n1 || echo ok)"
+
+  # Config générée depuis la sélection (sel_logs : journal, /var/log/..., docker:<nom>.log)
+  local log_files="" log_dockers=""
+  local entry
+  while IFS= read -r entry; do
+    [[ -z "$entry" ]] && continue
+    case "$entry" in
+      journal) : ;;
+      docker:*)
+        log_dockers+="${entry#docker:}"$'\n'
+        ;;
+      *)
+        log_files+="$entry"$'\n'
+        ;;
+    esac
+  done <<<"$sel_logs"
+
+  WT_HOST="$HOSTNAME_VAL" WT_LOKI_URL="$LOKI_URL" WT_LOKI_USER="$LOKI_USER" WT_LOKI_PASS="$LOKI_PASS" \
+  WT_LOG_FILES="$log_files" WT_LOG_DOCKERS="$log_dockers" \
+  python3 - "$(dirname "$(readlink -f "$0")")/alloy/watchtower-alloy.hcl" "$CONF_DIR/alloy.hcl" <<'PY'
+import os, sys
+tpl, out = sys.argv[1], sys.argv[2]
+host = os.environ["WT_HOST"]; loki = os.environ["WT_LOKI_URL"]
+lu = os.environ.get("WT_LOKI_USER", ""); lp = os.environ.get("WT_LOKI_PASS", "")
+files = [l for l in os.environ.get("WT_LOG_FILES", "").splitlines() if l.strip()]
+dockers = [l for l in os.environ.get("WT_LOG_DOCKERS", "").splitlines() if l.strip()]
+file_block = ""
+if files:
+    entries = ",\n".join(f'    {{__path__ = "{f}"}},' for f in files)
+    file_block = (
+        'loki.source.file "files" {\n'
+        "  targets = [\n" + entries + "\n  ]\n"
+        "  forward_to = [loki.write.hub.receiver]\n}\n"
+    )
+docker_block = ""
+if dockers:
+    targets = ", ".join(f'"{d}"' for d in dockers)
+    docker_block = (
+        'loki.source.docker "containers" {\n'
+        '  host = "unix:///var/run/docker.sock"\n'
+        f'  labels = {{ host = "{host}" }}\n'
+        f"  targets = [{targets}]\n"
+        "  forward_to = [loki.write.hub.receiver]\n}\n"
+    )
+text = open(tpl).read()
+text = text.replace("{{HOST}}\n", host + "\n").replace("{{HOST}}", host)
+text = text.replace("{{LOKI_URL}}", loki)
+text = text.replace("{{LOKI_USER}}", lu).replace("{{LOKI_PASS}}", lp)
+text = text.replace("{{FILE_BLOCK}}\n", file_block).replace("{{FILE_BLOCK}}", file_block)
+text = text.replace("{{DOCKER_BLOCK}}\n", docker_block).replace("{{DOCKER_BLOCK}}", docker_block)
+open(out, "w").write(text)
+PY
+  log "config alloy générée ($CONF_DIR/alloy.hcl)"
+
+  # systemd (root requis pour journal + socket docker)
+  if [[ "$EUID" != "0" ]]; then
+    warn "alloy installé mais service systemd non activé (root requis) — les logs ne seront pas poussés"
+    return 1
+  fi
+  install -m 644 "$(dirname "$(readlink -f "$0")")/alloy/watchtower-alloy.service" /etc/systemd/system/watchtower-alloy.service
+  systemctl daemon-reload
+  systemctl enable --now watchtower-alloy
+  sleep 2
+  if systemctl is-active --quiet watchtower-alloy; then
+    log "shipper logs actif : journal$( [[ -n "$log_files" ]] && echo " + fichiers" )$( [[ -n "$log_dockers" ]] && echo " + containers" ) -> $LOKI_URL"
+  else
+    warn "service watchtower-alloy pas actif : $(systemctl status watchtower-alloy --no-pager -l | tail -n2)"
+    return 1
+  fi
+}
+
 # ---------- main ----------
 main() {
   log "Enrolling host '$HOSTNAME_VAL' to $HUB"
@@ -270,6 +378,18 @@ main() {
     install_vuls || warn "vuls non installé (les vulns ne seront pas poussées par cette cible)"
   fi
 
+  # 2c. log shipper Alloy (opt-in) : journal + fichiers + containers -> Loki hub
+  local do_alloy=0
+  if [[ "${WATCHTOWER_INSTALL_ALLOY:-0}" == "1" ]]; then
+    do_alloy=1
+  elif [[ "$NONINTERACTIVE" != "1" && -t 0 ]]; then
+    read -r -p "  installer le shipper de logs (Alloy) sur cette cible ? [o/N] " ans
+    [[ "${ans:-}" =~ ^[oO] ]] && do_alloy=1
+  fi
+  if [[ "$do_alloy" == "1" ]]; then
+    install_alloy || warn "Alloy non opérationnel (les logs ne seront pas poussés par cette cible)"
+  fi
+
   local ip
   ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
 
@@ -295,6 +415,11 @@ HUB="$HUB"
 HOSTNAME="$HOSTNAME_VAL"
 TOKEN="$token"
 VULS_URL="$VULS_URL"
+VULS_USER="${WATCHTOWER_VULS_USER:-}"
+VULS_PASS="${WATCHTOWER_VULS_PASS:-}"
+LOKI_URL="$LOKI_URL"
+LOKI_USER="$LOKI_USER"
+LOKI_PASS="$LOKI_PASS"
 SERVICES_JSON='$arr_services'
 CONTAINERS_JSON='$arr_containers'
 LOGS_JSON='$arr_logs'

@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+# Watchtower — déploiement du HUB sur la VM Hermes (IGBMC, périmètre pro).
+# Idempotent : re-lançable sans risque (pull, compose up, enable systemd).
+#
+# Ce que le script fait :
+#   1. prérequis (docker + compose plugin, git, python3, openssl)
+#   2. utilisateur système `watchtower`
+#   3. clone/pull du repo dans /opt/watchtower
+#   4. venv enrollment + digest (requirements.txt)
+#   5. credentials gateway (htpasswd aléatoire, HORS git) + secrets pour les cibles
+#   6. capteurs compose : Loki, Kuma, Vuls, gateway nginx
+#   7. init Kuma (compte admin + clé API « digest », idempotent)
+#   8. unités systemd : enrollment (8790) + digest horaire
+#   9. smoke tests de bout en bout
+#
+# Le HUB n'a AUCUN credential vers les cibles (modèle push, anti-propagation).
+# Les secrets générés vont dans /root/watchtower-hub-secrets.env (mode 600).
+set -euo pipefail
+
+WT_HOME="${WATCHTOWER_HOME:-/opt/watchtower}"
+REPO="${WATCHTOWER_REPO:-https://github.com/BENETNATH/watchtower.git}"
+WT_USER="watchtower"
+SECRETS_FILE="${WATCHTOWER_SECRETS:-/root/watchtower-hub-secrets.env}"
+
+log() { echo "[deploy] $*"; }
+die() { echo "[deploy] FAIL: $*" >&2; exit 1; }
+
+IS_ROOT=0
+[[ "$(id -u)" == "0" ]] && IS_ROOT=1
+# Mode non-root : tout sauf les étapes user-add et systemd (test / CI).
+# Sur la VM cible : toujours lancer en root pour le déploiement complet.
+
+# ---------------------------------------------------------------- 1. prérequis
+for c in docker git python3 openssl curl; do
+  command -v "$c" >/dev/null || die "prérequis manquant : $c"
+done
+docker compose version >/dev/null 2>&1 || die "plugin docker compose manquant"
+python3 -m venv --help >/dev/null 2>&1 || die "python3-venv manquant (apt install python3-venv)"
+
+# ------------------------------------------------------ 2. utilisateur système
+if [[ "$IS_ROOT" == "1" ]]; then
+  id -u "$WT_USER" >/dev/null 2>&1 || useradd --system --home "$WT_HOME" --shell /usr/sbin/nologin "$WT_USER"
+else
+  log "mode non-root : création de l'utilisateur système ignorée"
+fi
+
+# ------------------------------------------------------- 3. sources du repo
+if [[ -d "$WT_HOME/.git" ]]; then
+  git -C "$WT_HOME" pull --ff-only
+else
+  mkdir -p "$(dirname "$WT_HOME")"
+  git clone "$REPO" "$WT_HOME"
+fi
+cd "$WT_HOME/hub"
+log "sources à jour : $(git -C "$WT_HOME" log --oneline -1)"
+
+# ---------------------------------------------------------- 4. venv python
+if [[ ! -x enrollment/.venv/bin/python ]]; then
+  python3 -m venv enrollment/.venv
+fi
+enrollment/.venv/bin/pip install --quiet --upgrade pip
+enrollment/.venv/bin/pip install --quiet -r enrollment/requirements.txt
+log "venv prêt (fastapi, uvicorn, httpx, python-socketio, pytest)"
+
+# --------------------------------------------------------- 5. secrets hub
+umask 077
+HUB_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+[[ -n "$HUB_IP" ]] || die "IP du hub non détectée (hostname -I)"
+
+# gateway (vuls + loki) : mot de passe aléatoire, conservé aux re-runs
+if [[ -f gateway/htpasswd ]]; then
+  GW_CREATED=0
+else
+  GW_PASS="$(openssl rand -base64 18)"
+  printf '%s\n' "vuls:$(openssl passwd -apr1 "$GW_PASS")" > gateway/htpasswd
+  chmod 600 gateway/htpasswd
+  GW_CREATED=1
+fi
+
+# Kuma admin : mot de passe aléatoire (nécessaire à l'init idempotente)
+KUMA_PASS=""
+GW_PASS_OLD=""
+if [[ -f "$SECRETS_FILE" ]]; then
+  KUMA_PASS="$(sed -n 's/^WT_KUMA_PASSWORD=//p' "$SECRETS_FILE" | head -n1)"
+  GW_PASS_OLD="$(sed -n 's/^WATCHTOWER_LOKI_PASS=//p' "$SECRETS_FILE" | head -n1)"
+fi
+[[ -n "$KUMA_PASS" ]] || KUMA_PASS="$(openssl rand -base64 18)"
+# Si la gateway existait déjà, le mot de passe clair est dans l'ancien fichier
+# de secrets (il n'est PAS re-dérivable du hash) : on le conserve.
+if [[ "$GW_CREATED" == "0" && -z "$GW_PASS_OLD" ]]; then
+  die "gateway/htpasswd existe mais $SECRETS_FILE ne contient pas WATCHTOWER_LOKI_PASS — impossible de conserver le mot de passe gateway"
+fi
+GW_PASS_EFFECTIF="${GW_PASS:-$GW_PASS_OLD}"
+
+# fichier secrets consolidé (jamais dans git)
+{
+  echo "# Watchtower hub — secrets (mode 600, hors git)"
+  echo "# Générés par deploy/hub-deploy.sh le $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "WT_KUMA_URL=http://127.0.0.1:8793"
+  echo "WT_KUMA_USER=admin"
+  echo "WT_KUMA_PASSWORD=$KUMA_PASS"
+  echo "# --- credentials à transmettre aux CIBLES à l'enrollment ---"
+  echo "WATCHTOWER_HUB=http://$HUB_IP:8790"
+  echo "WATCHTOWER_VULS_URL=http://$HUB_IP:8792"
+  echo "WATCHTOWER_VULS_USER=vuls"
+  echo "WATCHTOWER_VULS_PASS=$GW_PASS_EFFECTIF"
+  echo "WATCHTOWER_LOKI_URL=http://$HUB_IP:8792/loki"
+  echo "WATCHTOWER_LOKI_USER=vuls"
+  echo "WATCHTOWER_LOKI_PASS=$GW_PASS_EFFECTIF"
+} > "$SECRETS_FILE"
+chmod 600 "$SECRETS_FILE"
+log "secrets consolidés dans $SECRETS_FILE (mode 600)"
+
+# --------------------------------------------------- 6. capteurs (compose)
+docker compose pull
+docker compose up -d
+# La gateway charge son htpasswd (copie) et sa config AU STARTUP : si le
+# fichier a changé entre deux runs, il faut la relancer pour que l'auth
+# suive (sinon les cibles gardent un 401 avec les nouveaux secrets).
+docker compose restart gateway
+log "capteurs lancés : loki(8794 local), kuma(8793 local), vuls(8791 local), gateway(8792 réseau)"
+
+# attente santé Vuls (le 1er run peut télécharger la DB CVE ~15 Go en arrière-plan)
+for _ in $(seq 1 60); do
+  curl -fsS http://127.0.0.1:8791/health >/dev/null 2>&1 && break
+  sleep 1
+done
+if curl -fsS http://127.0.0.1:8791/health >/dev/null 2>&1; then
+  log "Vuls server healthy"
+else
+  log "ATTENTION: Vuls pas encore healthy (1er run : téléchargement DB ~15 Go en cours, réessayer plus tard)"
+fi
+curl -fsS http://127.0.0.1:8794/ready >/dev/null 2>&1 || die "Loki non prêt"
+log "Loki ready"
+
+# ---------------------------------------------------------------- 7. Kuma
+WT_KUMA_PASSWORD="$KUMA_PASS" enrollment/.venv/bin/python sensors/kuma-init.py || die "init Kuma échouée"
+
+# ---------------------------------------------------------------- 8. systemd
+mkdir -p "$WT_HOME/hub/data"
+if [[ "$IS_ROOT" == "1" ]]; then
+  install -m 644 "$WT_HOME/deploy/systemd/watchtower-enrollment.service" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/watchtower-digest.service" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/watchtower-digest.timer" /etc/systemd/system/
+  chown -R "$WT_USER:$WT_USER" "$WT_HOME/hub/data" "$WT_HOME/hub/enrollment/.venv"
+  systemctl daemon-reload
+  systemctl enable --now watchtower-enrollment.service
+  systemctl enable --now watchtower-digest.timer
+  sleep 2
+else
+  log "mode non-root : unités systemd non installées (enrollment/digest)"
+fi
+
+# ---------------------------------------------------------------- 9. smoke
+fail=0
+if [[ "$IS_ROOT" == "1" ]]; then
+  curl -fsS http://127.0.0.1:8790/inventory >/dev/null 2>&1 \
+    && log "smoke: enrollment OK (8790)" || { log "smoke: enrollment KO"; fail=1; }
+else
+  log "smoke: enrollment ignoré (mode non-root, service systemd non actif)"
+fi
+code="$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8792/vuls)"
+[[ "$code" == "401" ]] && log "smoke: gateway OK (401 sans creds)" || { log "smoke: gateway KO (reçu $code)"; fail=1; }
+curl -fsS http://127.0.0.1:8794/ready >/dev/null 2>&1 \
+  && log "smoke: loki OK (8794 local)" || { log "smoke: loki KO"; fail=1; }
+curl -fsS http://127.0.0.1:8793 >/dev/null 2>&1 \
+  && log "smoke: kuma OK (8793 local)" || { log "smoke: kuma KO"; fail=1; }
+if [[ "$IS_ROOT" == "1" ]]; then
+  systemctl is-active --quiet watchtower-enrollment && log "smoke: service enrollment actif" || { log "smoke: service enrollment inactif"; fail=1; }
+  systemctl is-active --quiet watchtower-digest.timer && log "smoke: timer digest actif" || { log "smoke: timer digest inactif"; fail=1; }
+fi
+
+[[ "$fail" == "0" ]] || die "smoke tests en échec"
+
+cat <<EOF
+$(printf '━%.0s' $(seq 1 60))
+ Watchtower hub déployé sur $HUB_IP
+
+ Portails (réseau labo) :
+   http://$HUB_IP:8790   enrollment / ingestion (token par cible)
+   http://$HUB_IP:8792   gateway cibles (auth basic) — /vuls et /loki
+ Local hub :
+   127.0.0.1:8793 kuma · 127.0.0.1:8794 loki · 127.0.0.1:8791 vuls
+
+ Prochaines étapes :
+   1. Récupérer les secrets :  cat $SECRETS_FILE
+   2. Sur chaque cible IGBMC (env de secrets ci-dessus) :
+        bash client/watchtower-enroll.sh
+      → approval côté hub :  curl http://127.0.0.1:8790/pending
+        puis POST /enroll/<id>/approve
+   3. L'acteur (Hermes) :
+        hub/enrollment/.venv/bin/python hub/report/actor.py report \\
+          --data-dir hub/data --kuma-url http://127.0.0.1:8793 \\
+          --kuma-key <WT_KUMA_API_KEY>
+$(printf '━%.0s' $(seq 1 60))
+EOF

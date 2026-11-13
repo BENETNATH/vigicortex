@@ -1,0 +1,26 @@
+[Unit]
+Description=Watchtower hub — enrollment & ingestion (FastAPI, port 8790)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Le hub n'a AUCUN credential vers les cibles : il ne fait que recevoir leurs pushes.
+# L'ingestion est authentifiée par token par cible (délivré à l'approbation).
+User=watchtower
+Group=watchtower
+WorkingDirectory=/opt/watchtower/hub/enrollment
+Environment=WATCHTOWER_DB=/opt/watchtower/hub/data/watchtower.db
+Environment=WATCHTOWER_DATA_DIR=/opt/watchtower/hub/data
+ExecStart=/opt/watchtower/hub/enrollment/.venv/bin/uvicorn enroll:app --host 0.0.0.0 --port 8790
+Restart=always
+RestartSec=5
+# Isolation
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/watchtower/hub/data
+
+[Install]
+WantedBy=multi-user.target

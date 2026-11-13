@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# E2E Watchtower — capteur logs : Alloy (binaire réel) → gateway nginx (auth
+# basic) → Loki hub → query. Le binaire alloy est mis en cache
+# (~/.hermes/cache/watchtower/alloy) pour éviter ~90 Mo de re-téléchargement.
+set -euo pipefail
+
+HUB_DIR="$HOME/igbmc-vm/hub"
+LOKI_LOCAL="http://127.0.0.1:8794"      # hub-local (queries)
+GW="http://127.0.0.1:8792"              # gateway cibles (push, auth basic)
+GW_PASSWD="$HUB_DIR/gateway/htpasswd"
+GW_USER="vuls"
+CACHE_DIR="$HOME/.hermes/cache/watchtower"
+ALLOY_BIN="$CACHE_DIR/alloy"
+WORK="$(mktemp -d /tmp/wt-alloy-e2e.XXXX)"
+MARK="wt-alloy-marker-$(date +%s)"
+HOST_LBL="wt-alloy-e2e"
+
+cleanup() {
+  [[ -n "${ALLOY_PID:-}" ]] && kill "$ALLOY_PID" 2>/dev/null || true
+  cd "$HUB_DIR" && docker compose stop loki gateway >/dev/null 2>&1 || true
+  [[ -f "$GW_PASSWD" && -f "$WORK/htpasswd.mine" ]] && rm -f "$GW_PASSWD"
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+log() { echo "[alloy-e2e] $*"; }
+
+cd "$HUB_DIR"
+
+# 1. gateway + loki (la gateway protège le push Loki par HTTP basic)
+GW_PASS="$(openssl rand -base64 18)"
+printf '%s\n' "$GW_USER:$(openssl passwd -apr1 "$GW_PASS")" > "$GW_PASSWD"
+chmod 600 "$GW_PASSWD"
+cp "$GW_PASSWD" "$WORK/htpasswd.mine"   # preuve d'ownership pour le nettoyage
+docker compose up -d loki >/dev/null
+# --force-recreate : la gateway recharge le htpasswd du test au startup
+docker compose up -d --force-recreate gateway >/dev/null
+for i in $(seq 1 30); do
+  curl -fsS "$LOKI_LOCAL/ready" >/dev/null 2>&1 && break
+  sleep 1
+done
+curl -fsS "$LOKI_LOCAL/ready" >/dev/null || { echo "FAIL: loki non prêt"; exit 1; }
+code_nocreds="$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+  -H 'Content-Type: application/json' -d '[[[1700000000000000000,"x"]]]' "$GW/loki/loki/api/v1/push")"
+[[ "$code_nocreds" == "401" ]] || { echo "FAIL: gateway sans auth doit répondre 401 sur /loki (reçu: $code_nocreds)"; exit 1; }
+log "gateway refuse le push sans credentials (401) ✓"
+
+# 2. binaire alloy (cache)
+if [[ ! -x "$ALLOY_BIN" ]]; then
+  mkdir -p "$CACHE_DIR"
+  log "téléchargement alloy (premier run)…"
+  url="$(curl -fsS https://api.github.com/repos/grafana/alloy/releases/latest \
+    | sed -n 's/.*"browser_download_url": *"\([^"]*alloy-linux-amd64\.zip\)".*/\1/p' | head -n1)"
+  [[ -n "$url" ]] || { echo "FAIL: asset alloy-linux-amd64 introuvable"; exit 1; }
+  curl -fsSL "$url" -o "$WORK/alloy.zip"
+  python3 -m zipfile -e "$WORK/alloy.zip" "$WORK/"
+  bin="$(find "$WORK" -name "alloy-linux-amd64" -type f | head -n1)"
+  [[ -n "$bin" ]] || bin="$(find "$WORK" -name 'alloy*' -type f | head -n1)"
+  [[ -n "$bin" ]] || { echo "FAIL: binaire alloy absent de l'archive"; exit 1; }
+  install -m 755 "$bin" "$ALLOY_BIN"
+fi
+log "alloy : $($ALLOY_BIN --version 2>&1 | head -n1)"
+
+# 3. log source + config (push via gateway, auth basic — comme une vraie cible)
+mkdir -p "$WORK/logs"
+echo "$MARK first-line" > "$WORK/logs/testapp.log"
+sleep 1
+echo "$MARK second-line-after-wait" >> "$WORK/logs/testapp.log"
+
+JOURNAL_BLOCK=""
+[[ -d /var/log/journal ]] && JOURNAL_BLOCK='loki.source.journal "journal" {
+  labels = { host = "'"$HOST_LBL"'" }
+  forward_to = [loki.write.hub.receiver]
+}
+'
+
+cat > "$WORK/config.hcl" <<EOF
+${JOURNAL_BLOCK}loki.source.file "files" {
+  targets = [
+    {__path__ = "$WORK/logs/testapp.log"},
+  ]
+  forward_to = [loki.write.hub.receiver]
+}
+
+loki.write "hub" {
+  endpoint {
+    url = "$GW/loki/loki/api/v1/push"
+    basic_auth {
+      username = "$GW_USER"
+      password = "$GW_PASS"
+    }
+  }
+  external_labels = { host = "$HOST_LBL" }
+}
+EOF
+
+"$ALLOY_BIN" run "$WORK/config.hcl" --storage.path "$WORK/alloy-state" >"$WORK/alloy.out" 2>&1 &
+ALLOY_PID=$!
+
+# 4. attente des lignes dans Loki (query locale, côté hub — timestamps absolus ns)
+qstart="$(( $(date +%s) - 600 ))000000000"
+qend="$(date +%s)000000000"
+found=0
+for i in $(seq 1 45); do
+  sleep 1
+  qend="$(date +%s)000000000"
+  res="$(curl -fsS -G "$LOKI_LOCAL/loki/api/v1/query_range" \
+    --data-urlencode "query={host=\"$HOST_LBL\"}" \
+    --data-urlencode "start=$qstart" --data-urlencode "end=$qend" 2>/dev/null || true)"
+  if grep -qF "$MARK first-line" <<<"$res" && grep -qF "$MARK second-line-after-wait" <<<"$res"; then
+    found=1
+    break
+  fi
+done
+if [[ "$found" != "1" ]]; then
+  echo "FAIL: lignes de marqueur absentes de Loki"
+  tail -n 20 "$WORK/alloy.out" 2>/dev/null || true
+  exit 1
+fi
+log "Loki contient les 2 lignes de marqueur (via gateway auth) ✓"
+
+# 5. vérif : pas d'erreur de push côté alloy
+if grep -qiE 'error.*(push|refus|4[0-9][0-9]|5[0-9][0-9])' "$WORK/alloy.out"; then
+  echo "FAIL: erreurs de push dans la log alloy"
+  grep -iE 'error' "$WORK/alloy.out" | head -n5
+  exit 1
+fi
+
+echo "PASS: alloy -> gateway (auth) -> loki (journal$([[ -d /var/log/journal ]] && echo "+")fichier, marqueur retrouvé, zéro erreur push)"

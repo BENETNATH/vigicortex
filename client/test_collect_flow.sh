@@ -10,7 +10,7 @@ DIG="$HOME/igbmc-vm/hub/digest/digest.py"
 COLL="$HOME/igbmc-vm/client/watchtower-collect.sh"
 WORK="$(mktemp -d /tmp/wt-collect.XXXX)"
 DB="$WORK/db.sqlite"; DATA="$WORK/data"; CONF="$WORK/watchtower"; mkdir -p "$DATA" "$CONF"
-PORT=8792; HUB="http://127.0.0.1:$PORT"
+PORT=8790; HUB="http://127.0.0.1:$PORT"
 cd "$HUBDIR"
 WATCHTOWER_DB="$DB" WATCHTOWER_DATA_DIR="$DATA" PYTHONPATH="$HUBDIR" \
   "$VENV/bin/uvicorn" enroll:app --host 127.0.0.1 --port "$PORT" >/dev/null 2>&1 &

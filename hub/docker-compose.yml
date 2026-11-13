@@ -31,7 +31,9 @@ services:
   # Vuls server — détection des CVEs côté hub (le modèle gagnant : la DB CVE
   # reste centralisée, les cibles poussent leur ScanResult brut, 0 DB côté cible).
   # DB vuls2 (~15 Go) auto-téléchargée au 1er request depuis ghcr.io/vulsio/
-  # vuls-nightly-db, rafraîchie ≤6 h. Aucun auth : le port est le contrôle.
+  # vuls-nightly-db, rafraîchie ≤6 h.
+  # Le serveur n'a PAS d'auth intégrée : il n'est reachable QUE depuis la
+  # gateway nginx (HTTP basic, htpasswd généré au déploiement, hors git).
   vuls:
     image: vuls/vuls:latest
     container_name: wt-vuls
@@ -39,9 +41,26 @@ services:
     volumes:
       - ./vuls/vuls-data:/vuls
     ports:
-      # 127.0.0.1 pour le test local ; sur le hub pro, binder sur l'interface
-      # côté cibles (ou 0.0.0.0 + nftables restreint au segment cibles).
+      # 127.0.0.1 uniquement : le réseau passe par `gateway` (auth basic).
       - "127.0.0.1:8791:8791"
+    restart: unless-stopped
+
+  # Gateway nginx — seul point d'entrée réseau du hub pour les cibles.
+  # Protège le serveur Vuls (portail enrichissement) par HTTP basic auth.
+  # Le fichier htpasswd est GÉNÉRÉ au déploiement (deploy/hub-deploy.sh) :
+  # jamais dans git, mot de passe fort aléatoire.
+  gateway:
+    image: nginx:alpine
+    container_name: wt-gateway
+    entrypoint: ["/entrypoint.sh"]
+    volumes:
+      - ./gateway/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./gateway/entrypoint.sh:/entrypoint.sh:ro
+      - ./gateway/htpasswd:/etc/nginx/htpasswd_source:ro
+    ports:
+      - "0.0.0.0:8792:8792"
+    depends_on:
+      - vuls
     restart: unless-stopped
 
 volumes:
