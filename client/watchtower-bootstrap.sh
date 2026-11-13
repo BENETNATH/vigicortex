@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Watchtower — bootstrap one-shot d'une CIBLE (modèle push, sans scanner).
-# Revision client embarquée : 334d959 (repo BENETNATH/watchtower)
+# Revision client embarquée : dcfb405 (repo BENETNATH/watchtower)
 #
 # AUCUN GitHub / AUCUN OAuth sur la cible : le script embarque les fichiers
 # client (enroll, collect, alloy) et ne télécharge que le binaire PUBLIC
@@ -13,10 +13,18 @@
 # Usage (cible, utilisateur normal — un seul sudo demandé) :
 #   1. nano ~/watchtower-bootstrap.sh  → coller tout ce contenu → Ctrl+O, Ctrl+X
 #   2. bash -n ~/watchtower-bootstrap.sh          (contrôle syntaxe du paste)
-#   3. WATCHTOWER_GW_PASS='<mot de passe gateway>' bash ~/watchtower-bootstrap.sh
-# (mot de passe gateway = WATCHTOWER_LOKI_PASS, dans
-#  /root/watchtower-hub-secrets.env côté hub — un seul jeu de creds)
-# Variante ssh depuis le hub, sans rien copier :
+#   3. bash ~/watchtower-bootstrap.sh
+#      → le script vérifie que le hub répond (8790), DEMANDE le mot de passe
+#        Loki du hub (saisie MASQUÉE, jamais dans l'historique ni en argument
+#        de commande), vérifie que la gateway du hub l'accepte (HTTP 401 =
+#        refus, jusqu'à 3 essais), puis demande le sudo unique et déroule
+#        l'installation.
+# (mot de passe = WATCHTOWER_LOKI_PASS dans /root/watchtower-hub-secrets.env
+#  côté hub — un seul jeu de credentials gateway)
+# En variable d'env (automatisation sans terminal), WATCHTOWER_GW_PASS le
+# fournit sans prompt (il est alors vérifié de la même façon).
+# Variante ssh depuis le hub, sans rien copier (le prompt se fait sur le
+# terminal de la session ssh, via /dev/tty) :
 #   ssh <user>@<cible> 'bash -s' < /opt/watchtower/client/watchtower-bootstrap.sh
 #
 # Étapes (côté cible) :
@@ -40,10 +48,103 @@ GW_USER="${WATCHTOWER_GW_USER:-vuls}"
 GW_PASS="${WATCHTOWER_GW_PASS:-}"
 INSTALL_ALLOY="${WATCHTOWER_INSTALL_ALLOY:-1}"
 CLIENT_DIR="${WATCHTOWER_CLIENT_DIR:-/opt/watchtower/client}"
+# Terminal de saisie : /dev/tty en production (la variante ssh « bash -s »
+# garde son terminal), surchargeable par WATCHTOWER_TTY pour les tests.
+TTY="${WATCHTOWER_TTY:-/dev/tty}"
+# Emplacement de la config agent (défaut standard ; surchargeable pour tests)
+CONF="${WATCHTOWER_CONF:-/etc/watchtower/agent.conf}"
 
 command -v curl >/dev/null 2>&1 || die "curl requis"
 command -v systemctl >/dev/null 2>&1 || die "systemctl requis"
-[[ -n "${GW_PASS}" ]] || die "WATCHTOWER_GW_PASS manquant (mot de passe gateway — /root/watchtower-hub-secrets.env côté hub)"
+
+# ------------------------ préflight : hub joignable -------------------------
+# Échouer tôt et lisiblement plutôt que de bloquer 1 h en « waiting for
+# approval » : le port enrollment doit répondre avant tout le reste.
+if ! curl -fsS --max-time 5 "http://${HUB_IP}:${ENROLL_PORT}/inventory" >/dev/null 2>&1; then
+  die "hub injoignable sur ${HUB_IP}:${ENROLL_PORT} — vérifier le réseau labo (et que le hub est déployé, port 8790)"
+fi
+log "hub joignable (${HUB_IP}:${ENROLL_PORT})"
+
+# ------------------- préflight : cible déjà enregistrée ? -------------------
+# Un re-run (doute sur l'état, réinstallation) crée une NOUVELLE demande
+# d'approval au hub : à confirmer explicitement.
+if [[ -e "$CONF" ]]; then
+  warn "cible déjà enregistrée ($CONF présent) — le re-run demandera une nouvelle approval au hub"
+  if [[ "${WATCHTOWER_FORCE:-0}" != "1" ]]; then
+    if [[ -r "$TTY" ]]; then
+      exec 3<"$TTY"
+      printf 'Continuer quand même ? [o/N] ' >&2
+      IFS= read -r ans <&3
+      exec 3>&-
+      [[ "${ans:-}" =~ ^[oO] ]] || die "annulé par l'utilisateur"
+      log "continuation confirmée — l'installation va écraser $CONF"
+    else
+      die "déjà enregistrée mais pas de terminal pour confirmer — supprimer $CONF manuellement si vous voulez réinitialiser"
+    fi
+  fi
+fi
+
+# ------------------ mot de passe Loki du hub (interactif) -------------------
+# Demandé à la main (saisie MASQUÉE sur /dev/tty — jamais dans l'historique
+# shell, jamais en argument de commande). Saisi, il est passé à sudo en
+# VAR=*** (env, pas un argument : invisible dans ps, non conservé).
+# Il est VÉRIFIÉ auprès de la gateway avant de continuer :
+#   401        = mot de passe refusé (nouvel essai, max 3)
+#   000/refus  = gateway injoignable (réseau)
+#   autre code = credentials acceptés (la requête arrive bien chez Loki)
+ask_gw_pass() {
+  printf 'Mot de passe Loki du hub (WATCHTOWER_LOKI_PASS) : ' >&2
+  IFS= read -r -s GW_PASS <&3 || die "lecture du terminal impossible"
+  printf '\n' >&2
+}
+
+gw_status() { # → ok | 401 | unreachable
+  local code
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
+    -u "${GW_USER}:${GW_PASS}" -X POST -H 'Content-Type: application/json' \
+    -d '{}' "http://${HUB_IP}:${GW_PORT}/loki/loki/api/v1/push" 2>/dev/null)" || code="000"
+  case "${code}" in
+    401) echo "401" ;;
+    000) echo "unreachable" ;;
+    *) echo "ok" ;;
+  esac
+}
+
+verify_gw_pass() {
+  local status
+  status="$(gw_status)"
+  if [[ "${status}" == "ok" ]]; then
+    log "mot de passe Loki accepté par la gateway (${HUB_IP}:${GW_PORT})"
+    return 0
+  fi
+  if [[ "${status}" == "unreachable" ]]; then
+    die "gateway Loki injoignable sur ${HUB_IP}:${GW_PORT} — vérifier le réseau labo (port 8792)"
+  fi
+  return 1  # 401
+}
+
+attempt=1
+if [[ -z "${GW_PASS}" ]]; then
+  [[ -r "$TTY" ]] || die "mot de passe gateway non fourni et pas de terminal — relancer avec WATCHTOWER_GW_PASS='...' (= WATCHTOWER_LOKI_PASS dans /root/watchtower-hub-secrets.env côté hub)"
+  # fd 3 ouvert UNE fois : chaque essai avance dans le terminal sans le
+  # réinitialiser (vrai sur /dev/tty, et déterministe sur un fichier en test).
+  exec 3<"$TTY" || die "ouverture du terminal impossible : $TTY"
+  while :; do
+    ask_gw_pass
+    [[ -n "${GW_PASS}" ]] || die "saisie vide — relancer"
+    if verify_gw_pass; then
+      break
+    fi
+    if (( attempt >= 3 )); then
+      die "mot de passe refusé (HTTP 401) après 3 essais — vérifier WATCHTOWER_LOKI_PASS dans /root/watchtower-hub-secrets.env côté hub"
+    fi
+    warn "mot de passe refusé (HTTP 401) — nouvel essai ($((attempt + 1))/3)"
+    attempt=$((attempt + 1))
+  done
+  exec 3>&-
+else
+  verify_gw_pass || die "WATCHTOWER_GW_PASS non accepté par la gateway (HTTP 401) — vérifier la valeur (= WATCHTOWER_LOKI_PASS dans /root/watchtower-hub-secrets.env côté hub)"
+fi
 
 # ------- non-root : s'élever une seule fois via sudo (systemd, /etc) --------
 # L'utilisateur normal collant le script n'a PAS besoin d'un compte root :
@@ -598,7 +699,7 @@ aad0681cbab5fe4a92d68cc7a108fb88950d10342663d62a4d5e6e4650af7123  alloy/watchtow
 6c52bc713f7bb2319b072d279a518a17f64a20c98030755c9b53570e63770a6a  alloy/watchtower-alloy.service
 WTBOOT_CHECKSUMS
 ) || die "fichier(s) embarqué(s) altéré(s) — le script a mal été copié/collé : recopier tout le contenu (bash -n ne suffit pas à le détecter)"
-log "client déployé dans ${CLIENT_DIR} (rev 334d959, intégrité OK)"
+log "client déployé dans ${CLIENT_DIR} (rev dcfb405, intégrité OK)"
 
 # ------------------ 2. enrollment (non-interactif) --------------------------
 if [[ "${INSTALL_ALLOY}" == "1" ]] && ! command -v python3 >/dev/null 2>&1; then
