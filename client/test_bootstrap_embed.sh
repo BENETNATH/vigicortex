@@ -27,7 +27,9 @@ check() { # check <libellé> <section> <source>
 extract "WTBOOT_ENROLL_EOF" "$TMP/section";     check "enroll embarqué"   "watchtower-enroll.sh"   "$DIR/watchtower-enroll.sh"
 extract "WTBOOT_COLLECT_EOF" "$TMP/section";    check "collect embarqué"  "watchtower-collect.sh"  "$DIR/watchtower-collect.sh"
 extract "WTBOOT_ALLOY_HCL_EOF" "$TMP/section";  check "alloy hcl embarqué" "alloy/watchtower-alloy.hcl" "$DIR/alloy/watchtower-alloy.hcl"
-extract "WTBOOT_ALLOY_SVC_EOF" "$TMP/section";  check "alloy svc embarqué" "alloy/watchtower-alloy.service" "$DIR/alloy/watchtower-alloy.service"
+extract "WTBOOT_ALLOY_SVC_EOF" "$TMP/section";    check "alloy svc embarqué" "alloy/watchtower-alloy.service" "$DIR/alloy/watchtower-alloy.service"
+extract "WTBOOT_COLLECT_SVC_EOF" "$TMP/section";  check "collect svc embarqué" "watchtower-collect.service" "$DIR/watchtower-collect.service"
+extract "WTBOOT_COLLECT_TIMER_EOF" "$TMP/section"; check "collect timer embarqué" "watchtower-collect.timer" "$DIR/watchtower-collect.timer"
 
 echo "==== test_bootstrap_embed: $pass passed, $fail failed ===="
 [[ "$fail" -eq 0 ]]

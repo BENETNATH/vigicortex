@@ -7,6 +7,7 @@
 #   3. Enrolls with the hub (POST /enroll) -> becomes 'pending'.
 #   4. Polls the hub until the operator approves it, then fetches the bearer token.
 #   5. Persists the agent config and pushes the OS inventory as the first report.
+#   6. Installs the periodic collector (systemd timer, every 15 min) if root.
 #
 # The hub holds NO credentials toward this host. This host pushes; it is never reached.
 # A VM that is not approved can push nothing (its token is never issued).
@@ -286,6 +287,32 @@ PY
   fi
 }
 
+# ---------- collecteur périodique (timer systemd) ---------------------------
+# Le collecteur (read-only sur la cible) pousse état + inventaire paquets +
+# disques au hub. Les unités voyagent avec le client (même répertoire que ce
+# script) ; leur installation demande root (systemd), sinon avertissement.
+install_collect_timer() {
+  local src_dir
+  src_dir="$(dirname "$(readlink -f "$0")")"
+  command -v systemctl >/dev/null 2>&1 || {
+    warn "systemd absent sur cette cible — planifier le collecteur manuellement (cron */15 : $src_dir/watchtower-collect.sh)"
+    return 0
+  }
+  if [[ "$EUID" != "0" ]]; then
+    warn "timer du collecteur non installé (root requis) : sudo install -m 644 ${src_dir}/watchtower-collect.{service,timer} /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now watchtower-collect.timer"
+    return 0
+  fi
+  install -m 644 "$src_dir/watchtower-collect.service" /etc/systemd/system/watchtower-collect.service
+  install -m 644 "$src_dir/watchtower-collect.timer" /etc/systemd/system/watchtower-collect.timer
+  systemctl daemon-reload
+  systemctl enable --now watchtower-collect.timer
+  if systemctl is-active --quiet watchtower-collect.timer; then
+    log "collecteur planifié : watchtower-collect.timer (toutes les 15 min — état + paquets + disques)"
+  else
+    warn "timer du collecteur pas actif : $(systemctl status watchtower-collect.timer --no-pager -l | tail -n2)"
+  fi
+}
+
 # ---------- main ----------
 main() {
   log "Enrolling host '$HOSTNAME_VAL' to $HUB"
@@ -357,6 +384,10 @@ EOF
 
   push_report "$token" "os" "$(printf '{"os":%s,"services":%s,"containers":%s,"logs":%s}' "$os_info" "$arr_services" "$arr_containers" "$arr_logs")"
   log "Pushed inventory (type=os: os + services + containers + logs)."
+
+  # 6. collecteur périodique (état + paquets + disques → hub, toutes les 15 min)
+  install_collect_timer
+
   log "Done. This host now reports to $HUB."
 }
 

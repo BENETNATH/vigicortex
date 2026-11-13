@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Watchtower — bootstrap one-shot d'une CIBLE (modèle push, sans scanner).
-# Revision client embarquée : 592b323 (repo BENETNATH/watchtower)
+# Revision client embarquée : 6c00b20 (repo BENETNATH/watchtower)
 #
 # AUCUN GitHub / AUCUN OAuth sur la cible : le script embarque les fichiers
 # client (enroll, collect, alloy) et ne télécharge que le binaire PUBLIC
@@ -182,6 +182,7 @@ cat > "${CLIENT_DIR}/watchtower-enroll.sh" <<'WTBOOT_ENROLL_EOF'
 #   3. Enrolls with the hub (POST /enroll) -> becomes 'pending'.
 #   4. Polls the hub until the operator approves it, then fetches the bearer token.
 #   5. Persists the agent config and pushes the OS inventory as the first report.
+#   6. Installs the periodic collector (systemd timer, every 15 min) if root.
 #
 # The hub holds NO credentials toward this host. This host pushes; it is never reached.
 # A VM that is not approved can push nothing (its token is never issued).
@@ -461,6 +462,32 @@ PY
   fi
 }
 
+# ---------- collecteur périodique (timer systemd) ---------------------------
+# Le collecteur (read-only sur la cible) pousse état + inventaire paquets +
+# disques au hub. Les unités voyagent avec le client (même répertoire que ce
+# script) ; leur installation demande root (systemd), sinon avertissement.
+install_collect_timer() {
+  local src_dir
+  src_dir="$(dirname "$(readlink -f "$0")")"
+  command -v systemctl >/dev/null 2>&1 || {
+    warn "systemd absent sur cette cible — planifier le collecteur manuellement (cron */15 : $src_dir/watchtower-collect.sh)"
+    return 0
+  }
+  if [[ "$EUID" != "0" ]]; then
+    warn "timer du collecteur non installé (root requis) : sudo install -m 644 ${src_dir}/watchtower-collect.{service,timer} /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now watchtower-collect.timer"
+    return 0
+  fi
+  install -m 644 "$src_dir/watchtower-collect.service" /etc/systemd/system/watchtower-collect.service
+  install -m 644 "$src_dir/watchtower-collect.timer" /etc/systemd/system/watchtower-collect.timer
+  systemctl daemon-reload
+  systemctl enable --now watchtower-collect.timer
+  if systemctl is-active --quiet watchtower-collect.timer; then
+    log "collecteur planifié : watchtower-collect.timer (toutes les 15 min — état + paquets + disques)"
+  else
+    warn "timer du collecteur pas actif : $(systemctl status watchtower-collect.timer --no-pager -l | tail -n2)"
+  fi
+}
+
 # ---------- main ----------
 main() {
   log "Enrolling host '$HOSTNAME_VAL' to $HUB"
@@ -532,6 +559,10 @@ EOF
 
   push_report "$token" "os" "$(printf '{"os":%s,"services":%s,"containers":%s,"logs":%s}' "$os_info" "$arr_services" "$arr_containers" "$arr_logs")"
   log "Pushed inventory (type=os: os + services + containers + logs)."
+
+  # 6. collecteur périodique (état + paquets + disques → hub, toutes les 15 min)
+  install_collect_timer
+
   log "Done. This host now reports to $HUB."
 }
 
@@ -663,6 +694,42 @@ if command -v df >/dev/null 2>&1; then
 fi
 WTBOOT_COLLECT_EOF
 
+cat > "${CLIENT_DIR}/watchtower-collect.service" <<'WTBOOT_COLLECT_SVC_EOF'
+[Unit]
+Description=Watchtower cible — push état + inventaire paquets + disques au hub (lecture seule)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Le collecteur ne fait que LIRE (dpkg -l, df, systemctl is-active) et POUSSER
+# son snapshot au hub avec son bearer token. Aucun scanner, aucun accès entrant.
+# root : lecture de /etc/watchtower/agent.conf (mode 600, possédé par l'user
+# ayant fait l'enrollment). Le chemin doit correspondre à WATCHTOWER_CLIENT_DIR
+# (défaut /opt/watchtower/client) utilisé lors du déploiement.
+ExecStart=/opt/watchtower/client/watchtower-collect.sh
+User=root
+NoNewPrivileges=true
+ProtectHome=true
+WTBOOT_COLLECT_SVC_EOF
+
+cat > "${CLIENT_DIR}/watchtower-collect.timer" <<'WTBOOT_COLLECT_TIMER_EOF'
+[Unit]
+Description=Watchtower cible — collecteur périodique (toutes les 15 minutes)
+
+[Timer]
+# Premier run 2 min après le boot, puis toutes les 15 min.
+# Persistent=true : si la VM était éteinte au moment d'un run, un rattrapage
+# a lieu au démarrage (pas de lacune de supervision silencieuse).
+OnBootSec=2min
+OnUnitActiveSec=15min
+AccuracySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+WTBOOT_COLLECT_TIMER_EOF
+
 cat > "${CLIENT_DIR}/alloy/watchtower-alloy.hcl" <<'WTBOOT_ALLOY_HCL_EOF'
 // Watchtower log shipper — Généré par watchtower-enroll.sh (ne pas éditer à la main).
 // Sources : systemd journal + fichiers sélectionnés + containers docker.
@@ -716,13 +783,15 @@ chmod +x "${CLIENT_DIR}/watchtower-enroll.sh" "${CLIENT_DIR}/watchtower-collect.
 # inutilisables — vérifier les empreintes AVANT d'en faire quoi que ce soit.
 log "vérification d'intégrité des fichiers embarqués..."
 ( cd "${CLIENT_DIR}" && sha256sum --check --quiet - <<WTBOOT_CHECKSUMS
-f526595aa012c02fa981ef80b3d74e483acd4240520b34ae965c66d7cdc2b7d0  watchtower-enroll.sh
+58863bd1b74ad88ea6c57b9547e280289e580ede3de68665456cb7281291a6c1  watchtower-enroll.sh
 816f1ddd5b7e74bfbcb1349efc5d1118002c1066c99c48985f20433d0dbaac79  watchtower-collect.sh
+b9cc8189bf1704189624692ceb73f0be5cb2eade4222f84e20651ccd7bbfcf94  watchtower-collect.service
+742a43dcf538aa1dded72bf60549d8d52a08f13da1c12ae5f95402217ba73068  watchtower-collect.timer
 aad0681cbab5fe4a92d68cc7a108fb88950d10342663d62a4d5e6e4650af7123  alloy/watchtower-alloy.hcl
 6c52bc713f7bb2319b072d279a518a17f64a20c98030755c9b53570e63770a6a  alloy/watchtower-alloy.service
 WTBOOT_CHECKSUMS
 ) || die "fichier(s) embarqué(s) altéré(s) — le script a mal été copié/collé : recopier tout le contenu (bash -n ne suffit pas à le détecter)"
-log "client déployé dans ${CLIENT_DIR} (rev 592b323, intégrité OK)"
+log "client déployé dans ${CLIENT_DIR} (rev 6c00b20, intégrité OK)"
 
 # ------------------ 2. enrollment (non-interactif) --------------------------
 if [[ "${INSTALL_ALLOY}" == "1" ]] && ! command -v python3 >/dev/null 2>&1; then
@@ -743,32 +812,11 @@ bash "${CLIENT_DIR}/watchtower-enroll.sh"
 
 [[ -r /etc/watchtower/agent.conf ]] || die "agent.conf absent après enrollment"
 
-# ------------------ 3. collecteur périodique (timer systemd) ----------------
-cat > /etc/systemd/system/watchtower-collect.service <<WTBOOT_TIMER_SVC
-[Unit]
-Description=Watchtower cible — push état + inventaire paquets au hub
-
-[Service]
-Type=oneshot
-ExecStart=${CLIENT_DIR}/watchtower-collect.sh
-WTBOOT_TIMER_SVC
-
-cat > /etc/systemd/system/watchtower-collect.timer <<'WTBOOT_TIMER_TIMER'
-[Unit]
-Description=Watchtower cible — collecteur (15 min)
-
-[Timer]
-OnBootSec=2min
-OnUnitActiveSec=15min
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-WTBOOT_TIMER_TIMER
-
-systemctl daemon-reload
-systemctl enable --now watchtower-collect.timer
-systemctl is-active --quiet watchtower-collect.timer || die "timer du collecteur non actif"
+# ------------------ 3. collecteur périodique (installé par enroll.sh) -------
+# Le bootstrap ayant lancé enroll.sh en root, le timer est déjà en place ;
+# on vérifie seulement (sinon la cible ne pousserait plus que l'inventaire
+# initial — supervision morte).
+systemctl is-active --quiet watchtower-collect.timer || die "timer du collecteur non actif — journalctl -u watchtower-collect.timer"
 
 # ------------------ smoke : premier push immédiat ---------------------------
 "${CLIENT_DIR}/watchtower-collect.sh"

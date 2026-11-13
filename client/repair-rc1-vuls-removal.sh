@@ -174,6 +174,47 @@ sudo chmod 755 "$CLIENT_DIR/watchtower-collect.sh"
 bash -n "$CLIENT_DIR/watchtower-collect.sh"
 log "nouveau collecteur installé ($CLIENT_DIR/watchtower-collect.sh, syntaxe OK)"
 
-# 6. premier run : l'inventaire paquets part vers le hub
+# 6. timer systemd du collecteur (toutes les 15 min — état + paquets + disques)
+#    (le collecteur n'est idempotent que S'il est planifié : sans timer, la
+#    cible ne pousserait que son premier snapshot et la supervision stagnerait)
+sudo tee /etc/systemd/system/watchtower-collect.service > /dev/null <<'WT_SVC_EOF'
+[Unit]
+Description=Watchtower cible — push état + inventaire paquets + disques au hub (lecture seule)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Le collecteur ne fait que LIRE (dpkg -l, df, systemctl is-active) et POUSSER
+# son snapshot au hub avec son bearer token. Aucun scanner, aucun accès entrant.
+# root : lecture de /etc/watchtower/agent.conf (mode 600, possédé par l'user
+# ayant fait l'enrollment). Le chemin doit correspondre à WATCHTOWER_CLIENT_DIR
+# (défaut /opt/watchtower/client) utilisé lors du déploiement.
+ExecStart=/opt/watchtower/client/watchtower-collect.sh
+User=root
+NoNewPrivileges=true
+ProtectHome=true
+WT_SVC_EOF
+sudo tee /etc/systemd/system/watchtower-collect.timer > /dev/null <<'WT_TIMER_EOF'
+[Unit]
+Description=Watchtower cible — collecteur périodique (toutes les 15 minutes)
+
+[Timer]
+# Premier run 2 min après le boot, puis toutes les 15 min.
+# Persistent=true : si la VM était éteinte au moment d'un run, un rattrapage
+# a lieu au démarrage (pas de lacune de supervision silencieuse).
+OnBootSec=2min
+OnUnitActiveSec=15min
+AccuracySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+WT_TIMER_EOF
+sudo systemctl daemon-reload
+sudo systemctl enable --now watchtower-collect.timer
+log "timer watchtower-collect actif (toutes les 15 min)"
+
+# 7. premier run : l'inventaire paquets part vers le hub
 sudo bash "$CLIENT_DIR/watchtower-collect.sh"
-log "FIN — la cible pousse désormais état + inventaire (détection CVE côté hub)"
+log "FIN — la cible pousse désormais état + inventaire + disques (toutes les 15 min, détection CVE côté hub)"

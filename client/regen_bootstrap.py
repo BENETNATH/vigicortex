@@ -27,6 +27,8 @@ EMBEDDED = [
     # (relative path inside the bootstrap's client dir, template placeholder)
     ("watchtower-enroll.sh", "{{ENROLL_EMBED}}"),
     ("watchtower-collect.sh", "{{COLLECT_EMBED}}"),
+    ("watchtower-collect.service", "{{COLLECT_SVC_EMBED}}"),
+    ("watchtower-collect.timer", "{{COLLECT_TIMER_EMBED}}"),
     ("alloy/watchtower-alloy.hcl", "{{ALLOY_HCL_EMBED}}"),
     ("alloy/watchtower-alloy.service", "{{ALLOY_SVC_EMBED}}"),
 ]
@@ -213,6 +215,14 @@ cat > "${CLIENT_DIR}/watchtower-collect.sh" <<'WTBOOT_COLLECT_EOF'
 {{COLLECT_EMBED}}
 WTBOOT_COLLECT_EOF
 
+cat > "${CLIENT_DIR}/watchtower-collect.service" <<'WTBOOT_COLLECT_SVC_EOF'
+{{COLLECT_SVC_EMBED}}
+WTBOOT_COLLECT_SVC_EOF
+
+cat > "${CLIENT_DIR}/watchtower-collect.timer" <<'WTBOOT_COLLECT_TIMER_EOF'
+{{COLLECT_TIMER_EMBED}}
+WTBOOT_COLLECT_TIMER_EOF
+
 cat > "${CLIENT_DIR}/alloy/watchtower-alloy.hcl" <<'WTBOOT_ALLOY_HCL_EOF'
 {{ALLOY_HCL_EMBED}}
 WTBOOT_ALLOY_HCL_EOF
@@ -251,32 +261,11 @@ bash "${CLIENT_DIR}/watchtower-enroll.sh"
 
 [[ -r /etc/watchtower/agent.conf ]] || die "agent.conf absent après enrollment"
 
-# ------------------ 3. collecteur périodique (timer systemd) ----------------
-cat > /etc/systemd/system/watchtower-collect.service <<WTBOOT_TIMER_SVC
-[Unit]
-Description=Watchtower cible — push état + inventaire paquets au hub
-
-[Service]
-Type=oneshot
-ExecStart=${CLIENT_DIR}/watchtower-collect.sh
-WTBOOT_TIMER_SVC
-
-cat > /etc/systemd/system/watchtower-collect.timer <<'WTBOOT_TIMER_TIMER'
-[Unit]
-Description=Watchtower cible — collecteur (15 min)
-
-[Timer]
-OnBootSec=2min
-OnUnitActiveSec=15min
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-WTBOOT_TIMER_TIMER
-
-systemctl daemon-reload
-systemctl enable --now watchtower-collect.timer
-systemctl is-active --quiet watchtower-collect.timer || die "timer du collecteur non actif"
+# ------------------ 3. collecteur périodique (installé par enroll.sh) -------
+# Le bootstrap ayant lancé enroll.sh en root, le timer est déjà en place ;
+# on vérifie seulement (sinon la cible ne pousserait plus que l'inventaire
+# initial — supervision morte).
+systemctl is-active --quiet watchtower-collect.timer || die "timer du collecteur non actif — journalctl -u watchtower-collect.timer"
 
 # ------------------ smoke : premier push immédiat ---------------------------
 "${CLIENT_DIR}/watchtower-collect.sh"
@@ -325,6 +314,7 @@ def main() -> int:
     text = text.replace("{{CHECKSUMS}}", "\n".join(checksums))
     text = text.replace("{{REV}}", git_rev())
     leftovers = [tok for tok in ("{{ENROLL_EMBED}}", "{{COLLECT_EMBED}}",
+                                 "{{COLLECT_SVC_EMBED}}", "{{COLLECT_TIMER_EMBED}}",
                                  "{{ALLOY_HCL_EMBED}}", "{{ALLOY_SVC_EMBED}}",
                                  "{{CHECKSUMS}}", "{{REV}}") if tok in text]
     if leftovers:
