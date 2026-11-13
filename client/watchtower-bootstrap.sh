@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
 # Watchtower — bootstrap one-shot d'une CIBLE (modèle push).
-# Revision client embarquée : cecac83 (repo BENETNATH/watchtower)
+# Revision client embarquée : 1799663 (repo BENETNATH/watchtower)
 #
 # AUCUN GitHub / AUCUN OAuth sur la cible : le script embarque les fichiers
 # client (enroll, collect, alloy) et ne télécharge que des binaires PUBLICS
 # (Vuls, Alloy — GitHub releases, sans auth).
 #
-# Usage depuis le HUB (une commande par cible) :
-#   ssh root@<cible> WATCHTOWER_GW_PASS='<mot de passe gateway>' \
-#       bash -s < /opt/watchtower/client/watchtower-bootstrap.sh
+# Usage (cible, utilisateur normal — un seul sudo demandé) :
+#   1. nano ~/watchtower-bootstrap.sh  → coller tout ce contenu → Ctrl+O, Ctrl+X
+#   2. bash -n ~/watchtower-bootstrap.sh          (contrôle syntaxe du paste)
+#   3. WATCHTOWER_GW_PASS='<mot de passe gateway>' bash ~/watchtower-bootstrap.sh
 # (mot de passe gateway = WATCHTOWER_LOKI_PASS, dans
 #  /root/watchtower-hub-secrets.env côté hub — un seul jeu de creds)
+# Variante ssh depuis le hub, sans rien copier :
+#   ssh <user>@<cible> 'bash -s' < /opt/watchtower/client/watchtower-bootstrap.sh
 #
-# Ou directement sur la cible :
-#   WATCHTOWER_GW_PASS='<mot de passe gateway>' bash watchtower-bootstrap.sh
-#
-# Étapes :
+# Étapes (côté cible) :
 #   1. déploie le client dans /opt/watchtower/client (fichiers embarqués)
 #   2. enrollment NON-INTERACTIF (tout ce qui est détecté est reporté)
 #   3. installe le scanner Vuls + le shipper de logs Alloy (opt-out en env)
@@ -42,6 +42,18 @@ CLIENT_DIR="${WATCHTOWER_CLIENT_DIR:-/opt/watchtower/client}"
 command -v curl >/dev/null 2>&1 || die "curl requis"
 command -v systemctl >/dev/null 2>&1 || die "systemctl requis"
 [[ -n "${GW_PASS}" ]] || die "WATCHTOWER_GW_PASS manquant (mot de passe gateway — /root/watchtower-hub-secrets.env côté hub)"
+
+# ------- non-root : s'élever une seule fois via sudo (systemd, /etc) --------
+# L'utilisateur normal collant le script n'a PAS besoin d'un compte root :
+# un droit sudo classique suffit ; le mot de passe passe par -E, jamais
+# affiché, jamais dans l'historique.
+if [[ "${EUID}" -ne 0 ]]; then
+  command -v sudo >/dev/null 2>&1 || die "utilisateur courant sans sudo — donner au user un accès sudo (ou lancer en root)"
+  SRC="${BASH_SOURCE[0]:-$0}"
+  [[ -f "${SRC}" ]] || die "en utilisateur normal le script doit être SAUVÉ DANS UN FICHIER (pas pipé) : nano ~/watchtower-bootstrap.sh → coller → bash ~/watchtower-bootstrap.sh"
+  warn "reprise sous sudo (1 seule demande de mot de passe) : ${SRC}"
+  exec sudo -E bash "${SRC}" "$@"
+fi
 
 # ------------------ 1. déploiement des fichiers client ----------------------
 mkdir -p "${CLIENT_DIR}/alloy"
@@ -633,7 +645,18 @@ WantedBy=multi-user.target
 WTBOOT_ALLOY_SVC_EOF
 
 chmod +x "${CLIENT_DIR}/watchtower-enroll.sh" "${CLIENT_DIR}/watchtower-collect.sh"
-log "client déployé dans ${CLIENT_DIR} (rev cecac83)"
+
+# Intégrité : un paste/transport corrompu rendrait les fichiers embarqués
+# inutilisables — vérifier les empreintes AVANT d'en faire quoi que ce soit.
+log "vérification d'intégrité des fichiers embarqués..."
+( cd "${CLIENT_DIR}" && sha256sum --check --quiet - <<WTBOOT_CHECKSUMS
+8054395e5c3fc522fa5a5bbea88be19ba855185519d6e7214d275d0496179575  watchtower-enroll.sh
+b962351d8702bd0a7467a503d41c383fba0be3dccaf90429273b59519a03f91e  watchtower-collect.sh
+aad0681cbab5fe4a92d68cc7a108fb88950d10342663d62a4d5e6e4650af7123  alloy/watchtower-alloy.hcl
+6c52bc713f7bb2319b072d279a518a17f64a20c98030755c9b53570e63770a6a  alloy/watchtower-alloy.service
+WTBOOT_CHECKSUMS
+) || die "fichier(s) embarqué(s) altéré(s) — le script a mal été copié/collé : recopier tout le contenu (bash -n ne suffit pas à le détecter)"
+log "client déployé dans ${CLIENT_DIR} (rev 1799663, intégrité OK)"
 
 # ------------------ 2+3. enrollment (non-interactif) ------------------------
 if [[ "${INSTALL_ALLOY}" == "1" ]] && ! command -v python3 >/dev/null 2>&1; then
