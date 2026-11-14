@@ -36,8 +36,13 @@ def parse_log_sources(text):
 
 
 def _file_block(name, paths, app):
-    """Un bloc loki.source.file : targets [+ label app] -> hub."""
-    targets = ',\n'.join('    {__path__ = "%s"}' % p for p in paths)
+    """Un bloc loki.source.file : targets [+ label app] -> hub.
+
+    Piège HCL2 : une liste d'expressions exige une virgule APRÈS chaque
+    élément, DERNIER INCLUS (contrairement au Python/JSON). Un dernier
+    élément sans virgule = « missing ',' in expression list » à la charge.
+    """
+    targets = '\n'.join('    {__path__ = "%s"},' % p for p in paths)
     labels = ''
     if app:
         labels = '  labels = { app = "%s" }\n' % app
@@ -78,7 +83,9 @@ def generate_alloy(sources, host, loki_url, loki_user, loki_pass):
 
     docker = [s for s in sources if s['kind'] == 'docker']
     if docker:
-        targets = ',\n'.join('    { name = "%s" }' % s['name'] for s in docker)
+        # virgule après chaque élément, dernier inclus (syntaxe HCL2, voir
+        # la docstring de _file_block)
+        targets = '\n'.join('    { name = "%s"},' % s['name'] for s in docker)
         blocks.append(
             'loki.source.docker "containers" {\n'
             '  host = "unix:///var/run/docker.sock"\n'

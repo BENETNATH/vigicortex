@@ -140,4 +140,28 @@ if grep -qiE 'error.*(push|refus|4[0-9][0-9]|5[0-9][0-9])' "$WORK/alloy.out"; th
   exit 1
 fi
 
-echo "PASS: alloy -> gateway (auth) -> loki (journal$([[ -d /var/log/journal ]] && echo "+")fichier, marqueur retrouvé, zéro erreur push)"
+# 5bis. garde régression : la HCL GÉNÉRÉE par gen_alloy.py doit être parsable
+# par le VRAI Alloy. Piège HCL2 : une liste d'expressions exige une virgule
+# APRÈS chaque élément, DERNIER INCLUS — le générateur l'oubliait (config
+# refusée à la charge sur la cible 1, 2026-11). Le test ci-dessus écrit sa
+# config à la main (avec la virgule) : il ne couvrait pas ce chemin.
+CLIENT_DIR="${WATCHTOWER_CLIENT_DIR:-/opt/watchtower/client}"
+printf 'journal\n/var/log/dpkg.log\n/var/log/alternatives.log\nmyapp:/opt/myapp/logs/*.log\ndocker:first\ndocker:second\n' \
+  > "$WORK/gen-sources.conf"
+if ! python3 "$CLIENT_DIR/alloy/gen_alloy.py" generate "$WORK/gen-sources.conf" \
+  --host parse-check --loki-url "$GW/loki" --loki-user u --loki-pass p \
+  > "$WORK/gen.hcl" 2>"$WORK/gen.err"; then
+  echo "FAIL: gen_alloy.py generate a échoué"
+  cat "$WORK/gen.err" || true
+  exit 1
+fi
+if ! "$ALLOY_BIN" fmt "$WORK/gen.hcl" > "$WORK/gen.fmt" 2> "$WORK/gen.fmt.err"; then
+  echo "FAIL: la config Alloy générée n'est pas parsable par le vrai Alloy"
+  cat "$WORK/gen.fmt.err" || true
+  exit 1
+fi
+log "HCL généré (journal + 2 fichiers + app + 2 docker) parsé par le vrai Alloy ✓"
+
+PASS_MSG="PASS: alloy -> gateway (auth) -> loki (journal, fichier, marqueur retrouvé, zéro erreur push, HCL généré valide)"
+if [[ -d /var/log/journal ]]; then PASS_MSG="PASS: alloy -> gateway (auth) -> loki (journal+fichier, marqueur retrouvé, zéro erreur push, HCL généré valide)"; fi
+echo "$PASS_MSG"
