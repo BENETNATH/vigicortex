@@ -4,9 +4,17 @@ A target VM enrolls itself by POSTing its identity + inventory to /enroll.
 It stays 'pending' until an operator (via Hermes/bot) approves it, which
 issues a bearer token. Only approved VMs (valid token) may push data to
 /report. The hub holds no credentials toward the targets (push model).
+
+Client self-update (read-only, still outbound-from-target):
+  GET /client/manifest  -> {rev, files: {rel: {sha256, size, mode}}}
+  GET /client/file?path -> raw file bytes
+Both require a valid approved-target bearer token. The target PULLS the
+client tree from the hub (no inbound connection to targets, push model
+intact); change-only via the rev, per-file sha256 verified on the target.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -15,11 +23,16 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel
 
 from vuls_normalize import is_raw_vuls_scan, normalize_vuls_scan
 from retention import prune_host_history
+
+# Client sync — bornes de service du /client/file
+CLIENT_PATH_RE = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
+CLIENT_FILE_MAX_BYTES = 2 * 1024 * 1024  # 2 Mo par fichier
+_TEXT_SUFFIXES = (".sh", ".py", ".service", ".timer", ".conf", ".hcl", ".md", ".txt", ".json")
 
 
 def _utcnow() -> str:
@@ -33,6 +46,44 @@ def retention_days() -> float:
         return float(os.environ.get("WATCHTOWER_RETENTION_DAYS", "7"))
     except ValueError:
         return 7.0
+
+
+def _client_tree(client_dir: str) -> dict[str, dict[str, Any]]:
+    """Manifeste de l'arbre client : chemin relatif -> {sha256, size, mode}.
+
+    Fichiers réguliers uniquement — les SYMLINKS sont exclus (un lien qui
+    sortirait de l'arbre permettrait de servir n'importe quel fichier du
+    hub). Les fichiers de test (test_*) ne font pas partie du client
+    déployé sur les cibles : exclus du manifeste.
+    """
+    root = os.path.realpath(client_dir)
+    files: dict[str, dict[str, Any]] = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        for name in sorted(filenames):
+            if name.startswith("test_"):
+                continue
+            full = os.path.join(dirpath, name)
+            if os.path.islink(full) or not os.path.isfile(full):
+                continue
+            rel = os.path.relpath(full, root)
+            with open(full, "rb") as f:
+                data = f.read()
+            st = os.lstat(full)
+            files[rel] = {
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "size": st.st_size,
+                "mode": format(st.st_mode & 0o777, "04o"),
+            }
+    return files
+
+
+def _client_rev(files: dict[str, dict[str, Any]]) -> str:
+    """Empreinte de l'arbre (content-addressée) : stable si et seulement si
+    tous les fichiers (chemin + contenu) sont identiques."""
+    h = hashlib.sha256()
+    for rel in sorted(files):
+        h.update(("%s:%s\n" % (rel, files[rel]["sha256"])).encode())
+    return h.hexdigest()
 
 
 class EnrollRequest(BaseModel):
@@ -67,7 +118,7 @@ def _row(d: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def create_app(db_path: str, data_dir: str = "./data") -> FastAPI:
+def create_app(db_path: str, data_dir: str = "./data", client_dir: str | None = None) -> FastAPI:
     app = FastAPI()
 
     def get_db() -> sqlite3.Connection:
@@ -243,6 +294,63 @@ def create_app(db_path: str, data_dir: str = "./data") -> FastAPI:
             pass
         return {"ok": True, "hostname": hostname, "path": path}
 
+    # -------------------------------------------------- client self-update ---
+    # La cible TIRE (pull) son client depuis le hub : aucun accès entrant sur
+    # la cible, le modèle push (anti-propagation) reste intact. Toute cible
+    # approuvée peut lire l'arbre client (identique pour toutes — aucun secret
+    # dedans : les credentials vivent dans agent.conf, par cible, côté cible).
+    def _client_authorized(authorization: str) -> bool:
+        if not authorization.startswith("Bearer "):
+            return False
+        token = authorization[len("Bearer "):]
+        with get_db() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM enrollments WHERE token=? AND status='approved'", (token,)
+            ).fetchone()
+        return row is not None
+
+    def _client_dir_ready() -> str | None:
+        if not client_dir or not os.path.isdir(client_dir):
+            raise HTTPException(status_code=503, detail="client sync non configuré sur ce hub")
+        return client_dir
+
+    @app.get("/client/manifest")
+    def client_manifest(authorization: str = Header(default="")):
+        if not _client_authorized(authorization):
+            raise HTTPException(status_code=401, detail="missing or invalid bearer token")
+        cdir = _client_dir_ready()
+        files = _client_tree(cdir)
+        return {"rev": _client_rev(files), "files": files}
+
+    @app.get("/client/file")
+    def client_file(path: str, authorization: str = Header(default="")):
+        if not _client_authorized(authorization):
+            raise HTTPException(status_code=401, detail="missing or invalid bearer token")
+        cdir = _client_dir_ready()
+        if not CLIENT_PATH_RE.match(path) or ".." in path.split("/"):
+            raise HTTPException(status_code=400, detail="invalid path")
+        raw = os.path.join(cdir, path)
+        # Les symlinks sont refusés TELS QUEMÉME (avant résolution) : un lien
+        # résolu pointerait dans l'arbre ou dehors, et les deux cas doivent
+        # rester impossibles à servir via ce chemin.
+        if os.path.islink(raw):
+            raise HTTPException(status_code=404, detail="file not found")
+        full = os.path.realpath(raw)
+        root = os.path.realpath(cdir)
+        # Containment : le chemin résolu doit rester DANS l'arbre (filet
+        # anti-escapes, en plus de la regex).
+        if full != root and not full.startswith(root + os.sep):
+            raise HTTPException(status_code=400, detail="path escapes the client tree")
+        if not os.path.isfile(full):
+            raise HTTPException(status_code=404, detail="file not found")
+        size = os.path.getsize(full)
+        if size > CLIENT_FILE_MAX_BYTES:
+            raise HTTPException(status_code=413, detail="file too large for client sync")
+        with open(full, "rb") as f:
+            data = f.read()
+        media = "text/plain; charset=utf-8" if path.endswith(_TEXT_SUFFIXES) else "application/octet-stream"
+        return Response(content=data, media_type=media)
+
     return app
 
 
@@ -250,4 +358,5 @@ def create_app(db_path: str, data_dir: str = "./data") -> FastAPI:
 app = create_app(
     os.environ.get("WATCHTOWER_DB", "./watchtower.db"),
     os.environ.get("WATCHTOWER_DATA_DIR", "./data"),
+    os.environ.get("WATCHTOWER_CLIENT_DIR") or None,
 )

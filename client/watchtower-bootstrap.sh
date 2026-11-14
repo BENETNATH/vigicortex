@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Watchtower — bootstrap one-shot d'une CIBLE (modèle push, sans scanner).
-# Revision client embarquée : e637d06 (repo BENETNATH/watchtower)
+# Revision client embarquée : 936275e (repo BENETNATH/watchtower)
 #
 # AUCUN GitHub / AUCUN OAuth sur la cible : le script embarque les fichiers
 # client (enroll, collect, alloy) et ne télécharge que le binaire PUBLIC
@@ -31,7 +31,7 @@
 #   1. déploie le client dans /opt/watchtower/client (fichiers embarqués)
 #   2. enrollment NON-INTERACTIF (tout ce qui est détecté est reporté)
 #   3. installe le shipper de logs Alloy (opt-out en env)
-#   4. timer systemd du collecteur (15 min) + premier push (smoke)
+#   4. timers systemd du collecteur ET du sync client (15 min) + premier push (smoke)
 # Le script bloque sur « waiting for operator approval » tant que le hub
 # n'a pas approuvé la demande ; le token est ensuite délivré et persisté.
 set -euo pipefail
@@ -459,6 +459,33 @@ install_collect_timer() {
   fi
 }
 
+# ---------- mise à jour auto du client (timer systemd) ---------------------
+# Le client se met à jour seul : à chaque run, la cible tire l'empreinte du
+# client du hub (GET /client/manifest, token), et ne télécharge QUE les
+# fichiers changés (hashes vérifiés, swap atomique, lastgood conservé).
+# Un run sans changement est quasi gratuit (un manifeste de ~2 Ko).
+install_sync_timer() {
+  local src_dir
+  src_dir="$(dirname "$(readlink -f "$0")")"
+  command -v systemctl >/dev/null 2>&1 || {
+    warn "systemd absent sur cette cible — planifier le sync manuellement (cron */15 : $src_dir/watchtower-sync.sh)"
+    return 0
+  }
+  if [[ "$EUID" != "0" ]]; then
+    warn "timer de sync non installé (root requis) : sudo install -m 644 ${src_dir}/watchtower-sync.{service,timer} /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now watchtower-sync.timer"
+    return 0
+  fi
+  install -m 644 "$src_dir/watchtower-sync.service" /etc/systemd/system/watchtower-sync.service
+  install -m 644 "$src_dir/watchtower-sync.timer" /etc/systemd/system/watchtower-sync.timer
+  systemctl daemon-reload
+  systemctl enable --now watchtower-sync.timer
+  if systemctl is-active --quiet watchtower-sync.timer; then
+    log "sync client planifié : watchtower-sync.timer (toutes les 15 min — mise à jour auto du client)"
+  else
+    warn "timer de sync pas actif : $(systemctl status watchtower-sync.timer --no-pager -l | tail -n2)"
+  fi
+}
+
 # ---------- main ----------
 main() {
   log "Enrolling host '$HOSTNAME_VAL' to $HUB"
@@ -533,6 +560,9 @@ EOF
 
   # 6. collecteur périodique (état + paquets + disques → hub, toutes les 15 min)
   install_collect_timer
+
+  # 7. mise à jour auto du client depuis le hub (toutes les 15 min, pull)
+  install_sync_timer
 
   log "Done. This host now reports to $HUB."
 }
@@ -738,6 +768,235 @@ Persistent=true
 WantedBy=timers.target
 WTBOOT_COLLECT_TIMER_EOF
 
+cat > "${CLIENT_DIR}/watchtower-sync.sh" <<'WTBOOT_SYNC_EOF'
+#!/usr/bin/env bash
+# watchtower-sync.sh — cible : mise à jour automatique du client depuis le hub.
+#
+# Exécuté par le timer watchtower-sync (toutes les 15 min, root) :
+#   1. GET $HUB/client/manifest  (Bearer token) — rev de l'arbre + sha/size/mode
+#      par fichier ;
+#   2. si rev == dernier rev appliqué -> rien à faire (zéro téléchargement) ;
+#   3. sinon : téléchargement CHANGE-ONLY des fichiers nouveaux/modifiés,
+#      vérification sha256 fichier par fichier, snapshot de l'arbre courant
+#      dans $CONF_DIR/client-lastgood (rollback manuel), installation atomique
+#      (tmp + mv : le script en cours d'exécution garde son propre inode),
+#      suppression des fichiers sortis de l'arbre, écriture de l'état de sync
+#      UNIQUEMENT après succès.
+#
+# Le hub reste push-only : cette cible ne fait que TIRER (aucune connexion
+# entrante, le token est requis et l'arbre client ne contient aucun secret —
+# les credentials vivent dans agent.conf, par cible).
+#
+# Une panne (hub injoignable, hash inattendu, fichier indisponible) est
+# TOUJOURS non fatale : avertissement + nouvel essai au run suivant. Le push
+# de données (watchtower-collect) est un service séparé et n'est jamais
+# bloqué par un souci de sync.
+#
+# Sandbox/test : WATCHTOWER_CONF_DIR / WATCHTOWER_CLIENT_DIR redirigent les
+# chemins ; le script ne demande jamais de mot de passe.
+set -uo pipefail
+
+log()  { printf '[wt-sync] %s\n' "$*"; }
+warn() { printf '[wt-sync:warn] %s\n' "$*" >&2; }
+
+CONF_DIR="${WATCHTOWER_CONF_DIR:-/etc/watchtower}"
+CLIENT_DIR="${WATCHTOWER_CLIENT_DIR:-/opt/watchtower/client}"
+AGENT_CONF="$CONF_DIR/agent.conf"
+STATE="$CONF_DIR/client-sync.state"
+LASTGOOD="$CONF_DIR/client-lastgood"
+STAGE="$CONF_DIR/client-sync-stage"
+
+[ -r "$AGENT_CONF" ] || { warn "agent.conf absent — sync ignoré (cible enrôlée ?)"; exit 0; }
+# shellcheck disable=SC1090
+source "$AGENT_CONF"
+: "${HUB:?HUB manquant dans $AGENT_CONF}"
+: "${TOKEN:?TOKEN manquant dans $AGENT_CONF}"
+
+# --- 1. manifeste ---------------------------------------------------------------
+tmp_manifest="$(mktemp)"
+trap 'rm -f "$tmp_manifest"' EXIT
+
+fetch_manifest() {
+  local i
+  for i in 1 2 3; do
+    curl -fsS --max-time 60 -H "Authorization: Bearer ${TOKEN}" \
+      "$HUB/client/manifest" -o "$tmp_manifest" && return 0
+    warn "manifeste indisponible (tentative $i/3)"; sleep $((i * 5))
+  done
+  return 1
+}
+
+if ! fetch_manifest; then
+  warn "hub injoignable ($HUB) — nouvelle tentative au run suivant"
+  exit 0
+fi
+
+manifest_rev="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["rev"])' \
+  "$tmp_manifest" 2>/dev/null)" \
+  || { warn "manifeste invalide (réponse du hub non conforme — le hub est-il à jour ?)"; exit 0; }
+
+# --- 2. déjà à jour ? -------------------------------------------------------------
+state_rev=""
+[[ -f "$STATE" ]] && state_rev="$(head -n1 "$STATE")"
+if [[ "$state_rev" == "$manifest_rev" ]]; then
+  log "client à jour (rev ${manifest_rev:0:12})"
+  exit 0
+fi
+
+# Hashs de l'état précédent : sha<TAB>relpath
+declare -A old_hash=()
+if [[ -f "$STATE" ]]; then
+  while IFS=$'\t' read -r h p; do
+    [[ -n "$h" && -n "$p" ]] && old_hash["$p"]="$h"
+  done < <(tail -n +2 "$STATE")
+fi
+
+# Manifeste -> TSV : relpath<TAB>sha<TAB>size<TAB>mode
+manifest_tsv="$(python3 - "$tmp_manifest" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+for rel, meta in sorted(d["files"].items()):
+    print("%s\t%s\t%s\t%s" % (rel, meta["sha256"], meta["size"], meta["mode"]))
+PY
+)" || { warn "parsing du manifeste impossible"; exit 0; }
+[[ -n "$manifest_tsv" ]] || { warn "manifeste vide du hub — rien à synchroniser"; exit 0; }
+
+# --- 3. staging des fichiers nouveaux/modifiés (change-only) ---------------------
+declare -A new_hash=()
+rm -rf "$STAGE"; mkdir -p "$STAGE"
+# résidu d'une installation interrompue (tmp + mv est atomique, mais si le
+# process est mort entre cp et mv, un .install.* orphelin reste)
+find "$CLIENT_DIR" -maxdepth 10 -name '.install.*' -delete 2>/dev/null || true
+n_down=0
+while IFS=$'\t' read -r rel sha size mode; do
+  [[ -z "$rel" ]] && continue
+  new_hash["$rel"]="$sha"
+  # inchangé par rapport à l'état précédent ET présent -> laissé en place
+  if [[ "${old_hash[$rel]:-}" == "$sha" && -f "$CLIENT_DIR/$rel" ]]; then
+    continue
+  fi
+  dest="$STAGE/$rel"
+  mkdir -p "$(dirname "$dest")"
+  ok=0
+  for i in 1 2 3; do
+    if curl -fsS --max-time 60 -G -H "Authorization: Bearer ${TOKEN}" \
+      --data-urlencode "path=$rel" "$HUB/client/file" -o "$dest" 2>/dev/null; then
+      got="$(sha256sum "$dest" | awk '{print $1}')"
+      [[ "$got" == "$sha" ]] && { ok=1; break; }
+      warn "hash inattendu pour $rel (tentative $i/3) — re-téléchargement"
+    else
+      warn "téléchargement de $rel impossible (tentative $i/3)"
+    fi
+    rm -f "$dest"; sleep $((i * 5))
+  done
+  if [[ "$ok" != "1" ]]; then
+    warn "abandon de la mise à jour : $rel introuvable au hash attendu (état précédent conservé)"
+    rm -rf "$STAGE"
+    exit 0
+  fi
+  n_down=$((n_down + 1))
+done <<< "$manifest_tsv"
+
+# --- 4. snapshot lastgood (arbre courant, pour rollback manuel) ------------------
+if [[ -d "$LASTGOOD" ]]; then rm -rf "$LASTGOOD"; fi
+mkdir -p "$LASTGOOD"
+cp -a "$CLIENT_DIR/." "$LASTGOOD" 2>/dev/null || warn "snapshot lastgood impossible (non bloquant)"
+
+# --- 5. installation atomique (tmp + rename sur le même fs) ---------------------
+n_applied=0
+collect_changed=0
+sync_self_changed=0
+while IFS=$'\t' read -r rel sha size mode; do
+  [[ -z "$rel" ]] && continue
+  [[ -f "$STAGE/$rel" ]] || continue
+  mkdir -p "$(dirname "$CLIENT_DIR/$rel")"
+  tmpf="$(mktemp "$CLIENT_DIR/.install.XXXXXX")"
+  cp -p "$STAGE/$rel" "$tmpf"
+  chmod "$mode" "$tmpf"
+  mv -f "$tmpf" "$CLIENT_DIR/$rel"
+  n_applied=$((n_applied + 1))
+  [[ "$rel" == "watchtower-collect.sh" ]] && collect_changed=1
+  [[ "$rel" == "watchtower-sync.sh" ]] && sync_self_changed=1
+done <<< "$manifest_tsv"
+
+# Fichiers sortis de l'arbre (présents dans l'ancien état, plus dans le manifeste)
+if [[ ${#old_hash[@]} -gt 0 ]]; then
+  while IFS= read -r rel; do
+    [[ -z "$rel" ]] && continue
+    [[ -n "${new_hash[$rel]:-}" ]] && continue
+    if rm -f "$CLIENT_DIR/$rel"; then
+      log "supprimé $rel (sorti de l'arbre client)"
+    fi
+  done < <(printf '%s\n' "${!old_hash[@]}")
+fi
+
+# --- 6. état de sync (UNIQUEMENT après un apply réussi) --------------------------
+{
+  echo "$manifest_rev"
+  while IFS=$'\t' read -r rel sha size mode; do
+    [[ -z "$rel" ]] && continue
+    printf '%s\t%s\n' "$sha" "$rel"
+  done <<< "$manifest_tsv"
+} > "$STATE.tmp" && mv "$STATE.tmp" "$STATE"
+
+# --- 7. redémarrage ciblé ---------------------------------------------------------
+# Le collecteur tourne depuis le timer watchtower-collect ; si son script a
+# changé, il repart avec la nouvelle version (le run en cours, lui, a déjà
+# chargé l'ancienne — un rename ne touche pas l'inode ouvert).
+if [[ "$collect_changed" == "1" ]] && command -v systemctl >/dev/null 2>&1; then
+  if systemctl list-unit-files 2>/dev/null | grep -q '^watchtower-collect\.service'; then
+    systemctl restart watchtower-collect 2>/dev/null \
+      && log "collecteur redémarré (script mis à jour)" \
+      || warn "impossible de redémarrer watchtower-collect (nouvelle version au prochain run)"
+  fi
+fi
+
+rm -rf "$STAGE"
+log "client mis à jour (${state_rev:0:12} -> ${manifest_rev:0:12} : $n_down téléchargé(s), $n_applied installé(s))"
+[[ "$sync_self_changed" == "1" ]] && log "watchtower-sync.sh lui-même mis à jour — nouvelle version active au run suivant"
+exit 0
+WTBOOT_SYNC_EOF
+
+cat > "${CLIENT_DIR}/watchtower-sync.service" <<'WTBOOT_SYNC_SVC_EOF'
+[Unit]
+Description=Watchtower cible — mise à jour auto du client depuis le hub (pull, hashes, swap atomique)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Le script TIRE l'arbre client du hub (GET /client/manifest + /client/file avec
+# son bearer token) : aucune connexion entrante sur la cible, le modèle push
+# (anti-propagation) reste intact. Il écrit uniquement sous /opt/watchtower/client
+# et /etc/watchtower (état de sync + lastgood). Une panne de sync est toujours
+# non fatale : le push de données (watchtower-collect) est un service séparé.
+# root : lecture de /etc/watchtower/agent.conf (mode 600) et écriture dans
+# /opt/watchtower/client.
+ExecStart=/opt/watchtower/client/watchtower-sync.sh
+User=root
+NoNewPrivileges=true
+ProtectHome=true
+TimeoutStartSec=300
+WTBOOT_SYNC_SVC_EOF
+
+cat > "${CLIENT_DIR}/watchtower-sync.timer" <<'WTBOOT_SYNC_TIMER_EOF'
+[Unit]
+Description=Watchtower cible — timer de sync client (toutes les 15 minutes)
+
+[Timer]
+# Premier run 5 min après le boot (après le premier push du collecteur),
+# puis toutes les 15 min. Un run est quasi gratuit : si l'empreinte (rev) de
+# l'arbre client n'a pas changé, aucun fichier n'est téléchargé.
+# Persistent=true : si la VM était éteinte, un rattrapage a lieu au démarrage.
+OnBootSec=5min
+OnUnitActiveSec=15min
+AccuracySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+WTBOOT_SYNC_TIMER_EOF
+
 cat > "${CLIENT_DIR}/alloy/watchtower-alloy.hcl" <<'WTBOOT_ALLOY_HCL_EOF'
 // Watchtower log shipper — Généré par watchtower-enroll.sh (ne pas éditer à la main).
 // Sources : systemd journal + fichiers sélectionnés + containers docker.
@@ -785,21 +1044,24 @@ ReadWritePaths=/var/log /var/lib/docker
 WantedBy=multi-user.target
 WTBOOT_ALLOY_SVC_EOF
 
-chmod +x "${CLIENT_DIR}/watchtower-enroll.sh" "${CLIENT_DIR}/watchtower-collect.sh"
+chmod +x "${CLIENT_DIR}/watchtower-enroll.sh" "${CLIENT_DIR}/watchtower-collect.sh" "${CLIENT_DIR}/watchtower-sync.sh"
 
 # Intégrité : un paste/transport corrompu rendrait les fichiers embarqués
 # inutilisables — vérifier les empreintes AVANT d'en faire quoi que ce soit.
 log "vérification d'intégrité des fichiers embarqués..."
 ( cd "${CLIENT_DIR}" && sha256sum --check --quiet - <<WTBOOT_CHECKSUMS
-2d97e37e3d430e3fb6be413f6cccbfb7787626e1db925d40b50783743dae2a3b  watchtower-enroll.sh
+c2c179716e2c34fb2fbd9575a6f0a9524114a0e880a2db1817bcbf373d9d5623  watchtower-enroll.sh
 fbe4c4869504d59f7101c4c4dd80afc308400349d0785155ddbcb3e80cefaec4  watchtower-collect.sh
 b9cc8189bf1704189624692ceb73f0be5cb2eade4222f84e20651ccd7bbfcf94  watchtower-collect.service
 742a43dcf538aa1dded72bf60549d8d52a08f13da1c12ae5f95402217ba73068  watchtower-collect.timer
+f533305f500aef0f6f5fb2abe8fbbd9d10790630f81c12084af2cde6ca7c9641  watchtower-sync.sh
+8085f6013a19afbf3b37ba2e239260722313909493569daa1ffcdb94e165b569  watchtower-sync.service
+65ba459116748baca5e3390f981555ada996b5938c0bb44993f4d836536c27e3  watchtower-sync.timer
 aad0681cbab5fe4a92d68cc7a108fb88950d10342663d62a4d5e6e4650af7123  alloy/watchtower-alloy.hcl
 6c52bc713f7bb2319b072d279a518a17f64a20c98030755c9b53570e63770a6a  alloy/watchtower-alloy.service
 WTBOOT_CHECKSUMS
 ) || die "fichier(s) embarqué(s) altéré(s) — le script a mal été copié/collé : recopier tout le contenu (bash -n ne suffit pas à le détecter)"
-log "client déployé dans ${CLIENT_DIR} (rev e637d06, intégrité OK)"
+log "client déployé dans ${CLIENT_DIR} (rev 936275e, intégrité OK)"
 
 # ------------------ 2. enrollment (non-interactif) --------------------------
 if [[ "${INSTALL_ALLOY}" == "1" ]] && ! command -v python3 >/dev/null 2>&1; then
@@ -826,6 +1088,12 @@ bash "${CLIENT_DIR}/watchtower-enroll.sh"
 # initial — supervision morte).
 systemctl is-active --quiet watchtower-collect.timer || die "timer du collecteur non actif — journalctl -u watchtower-collect.timer"
 
+# ------------------ 4. sync client (installé par enroll.sh) ------------------
+# Idem : si le timer de sync n'est pas actif, la cible dérivera du client du
+# hub (le problème que la mise à jour auto est censée supprimer) — donc
+# échouer franchement, pas dériver silencieusement.
+systemctl is-active --quiet watchtower-sync.timer || die "timer de sync non actif — journalctl -u watchtower-sync.timer"
+
 # ------------------ smoke : premier push immédiat ---------------------------
 "${CLIENT_DIR}/watchtower-collect.sh"
 log "premier push OK (token accepté par le hub)"
@@ -833,6 +1101,7 @@ log "premier push OK (token accepté par le hub)"
 # ------------------ récap ----------------------------------------------------
 log "CIBLE $(hostname) opérationnelle vers ${WATCHTOWER_HUB}"
 log "  collecteur : systemd timer watchtower-collect (toutes les 15 min — état + inventaire paquets)"
+log "  sync client : systemd timer watchtower-sync (toutes les 15 min — mise à jour auto du client depuis le hub)"
 if [[ "${INSTALL_ALLOY}" == "1" ]]; then
   if systemctl is-active --quiet watchtower-alloy.service 2>/dev/null; then
     log "  alloy (logs → Loki) : actif"

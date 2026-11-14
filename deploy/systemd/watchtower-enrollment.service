@@ -15,6 +15,11 @@ UMask=027
 WorkingDirectory=/opt/watchtower/hub/enrollment
 Environment=WATCHTOWER_DB=/opt/watchtower/hub/data/watchtower.db
 Environment=WATCHTOWER_DATA_DIR=/opt/watchtower/hub/data
+# Arbre client servi en pull aux cibles approuvées (GET /client/manifest,
+# /client/file) — le client se met à jour tout seul depuis le hub, sans
+# script jetable par cible (le hub reste push-only : aucune connexion
+# entrante sur les cibles).
+Environment=WATCHTOWER_CLIENT_DIR=/opt/watchtower/client
 ExecStart=/opt/watchtower/hub/enrollment/.venv/bin/uvicorn enroll:app --host 0.0.0.0 --port 8790
 Restart=always
 RestartSec=5

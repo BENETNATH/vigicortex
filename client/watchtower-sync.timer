@@ -1,0 +1,15 @@
+[Unit]
+Description=Watchtower cible — timer de sync client (toutes les 15 minutes)
+
+[Timer]
+# Premier run 5 min après le boot (après le premier push du collecteur),
+# puis toutes les 15 min. Un run est quasi gratuit : si l'empreinte (rev) de
+# l'arbre client n'a pas changé, aucun fichier n'est téléchargé.
+# Persistent=true : si la VM était éteinte, un rattrapage a lieu au démarrage.
+OnBootSec=5min
+OnUnitActiveSec=15min
+AccuracySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

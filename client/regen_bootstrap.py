@@ -29,6 +29,9 @@ EMBEDDED = [
     ("watchtower-collect.sh", "{{COLLECT_EMBED}}"),
     ("watchtower-collect.service", "{{COLLECT_SVC_EMBED}}"),
     ("watchtower-collect.timer", "{{COLLECT_TIMER_EMBED}}"),
+    ("watchtower-sync.sh", "{{SYNC_EMBED}}"),
+    ("watchtower-sync.service", "{{SYNC_SVC_EMBED}}"),
+    ("watchtower-sync.timer", "{{SYNC_TIMER_EMBED}}"),
     ("alloy/watchtower-alloy.hcl", "{{ALLOY_HCL_EMBED}}"),
     ("alloy/watchtower-alloy.service", "{{ALLOY_SVC_EMBED}}"),
 ]
@@ -66,7 +69,7 @@ TEMPLATE = r"""#!/usr/bin/env bash
 #   1. déploie le client dans /opt/watchtower/client (fichiers embarqués)
 #   2. enrollment NON-INTERACTIF (tout ce qui est détecté est reporté)
 #   3. installe le shipper de logs Alloy (opt-out en env)
-#   4. timer systemd du collecteur (15 min) + premier push (smoke)
+#   4. timers systemd du collecteur ET du sync client (15 min) + premier push (smoke)
 # Le script bloque sur « waiting for operator approval » tant que le hub
 # n'a pas approuvé la demande ; le token est ensuite délivré et persisté.
 set -euo pipefail
@@ -223,6 +226,18 @@ cat > "${CLIENT_DIR}/watchtower-collect.timer" <<'WTBOOT_COLLECT_TIMER_EOF'
 {{COLLECT_TIMER_EMBED}}
 WTBOOT_COLLECT_TIMER_EOF
 
+cat > "${CLIENT_DIR}/watchtower-sync.sh" <<'WTBOOT_SYNC_EOF'
+{{SYNC_EMBED}}
+WTBOOT_SYNC_EOF
+
+cat > "${CLIENT_DIR}/watchtower-sync.service" <<'WTBOOT_SYNC_SVC_EOF'
+{{SYNC_SVC_EMBED}}
+WTBOOT_SYNC_SVC_EOF
+
+cat > "${CLIENT_DIR}/watchtower-sync.timer" <<'WTBOOT_SYNC_TIMER_EOF'
+{{SYNC_TIMER_EMBED}}
+WTBOOT_SYNC_TIMER_EOF
+
 cat > "${CLIENT_DIR}/alloy/watchtower-alloy.hcl" <<'WTBOOT_ALLOY_HCL_EOF'
 {{ALLOY_HCL_EMBED}}
 WTBOOT_ALLOY_HCL_EOF
@@ -231,7 +246,7 @@ cat > "${CLIENT_DIR}/alloy/watchtower-alloy.service" <<'WTBOOT_ALLOY_SVC_EOF'
 {{ALLOY_SVC_EMBED}}
 WTBOOT_ALLOY_SVC_EOF
 
-chmod +x "${CLIENT_DIR}/watchtower-enroll.sh" "${CLIENT_DIR}/watchtower-collect.sh"
+chmod +x "${CLIENT_DIR}/watchtower-enroll.sh" "${CLIENT_DIR}/watchtower-collect.sh" "${CLIENT_DIR}/watchtower-sync.sh"
 
 # Intégrité : un paste/transport corrompu rendrait les fichiers embarqués
 # inutilisables — vérifier les empreintes AVANT d'en faire quoi que ce soit.
@@ -267,6 +282,12 @@ bash "${CLIENT_DIR}/watchtower-enroll.sh"
 # initial — supervision morte).
 systemctl is-active --quiet watchtower-collect.timer || die "timer du collecteur non actif — journalctl -u watchtower-collect.timer"
 
+# ------------------ 4. sync client (installé par enroll.sh) ------------------
+# Idem : si le timer de sync n'est pas actif, la cible dérivera du client du
+# hub (le problème que la mise à jour auto est censée supprimer) — donc
+# échouer franchement, pas dériver silencieusement.
+systemctl is-active --quiet watchtower-sync.timer || die "timer de sync non actif — journalctl -u watchtower-sync.timer"
+
 # ------------------ smoke : premier push immédiat ---------------------------
 "${CLIENT_DIR}/watchtower-collect.sh"
 log "premier push OK (token accepté par le hub)"
@@ -274,6 +295,7 @@ log "premier push OK (token accepté par le hub)"
 # ------------------ récap ----------------------------------------------------
 log "CIBLE $(hostname) opérationnelle vers ${WATCHTOWER_HUB}"
 log "  collecteur : systemd timer watchtower-collect (toutes les 15 min — état + inventaire paquets)"
+log "  sync client : systemd timer watchtower-sync (toutes les 15 min — mise à jour auto du client depuis le hub)"
 if [[ "${INSTALL_ALLOY}" == "1" ]]; then
   if systemctl is-active --quiet watchtower-alloy.service 2>/dev/null; then
     log "  alloy (logs → Loki) : actif"
@@ -315,6 +337,7 @@ def main() -> int:
     text = text.replace("{{REV}}", git_rev())
     leftovers = [tok for tok in ("{{ENROLL_EMBED}}", "{{COLLECT_EMBED}}",
                                  "{{COLLECT_SVC_EMBED}}", "{{COLLECT_TIMER_EMBED}}",
+                                 "{{SYNC_EMBED}}", "{{SYNC_SVC_EMBED}}", "{{SYNC_TIMER_EMBED}}",
                                  "{{ALLOY_HCL_EMBED}}", "{{ALLOY_SVC_EMBED}}",
                                  "{{CHECKSUMS}}", "{{REV}}") if tok in text]
     if leftovers:

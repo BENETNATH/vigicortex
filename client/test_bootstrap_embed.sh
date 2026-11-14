@@ -28,8 +28,11 @@ extract "WTBOOT_ENROLL_EOF" "$TMP/section";     check "enroll embarqué"   "watc
 extract "WTBOOT_COLLECT_EOF" "$TMP/section";    check "collect embarqué"  "watchtower-collect.sh"  "$DIR/watchtower-collect.sh"
 extract "WTBOOT_ALLOY_HCL_EOF" "$TMP/section";  check "alloy hcl embarqué" "alloy/watchtower-alloy.hcl" "$DIR/alloy/watchtower-alloy.hcl"
 extract "WTBOOT_ALLOY_SVC_EOF" "$TMP/section";    check "alloy svc embarqué" "alloy/watchtower-alloy.service" "$DIR/alloy/watchtower-alloy.service"
-extract "WTBOOT_COLLECT_SVC_EOF" "$TMP/section";  check "collect svc embarqué" "watchtower-collect.service" "$DIR/watchtower-collect.service"
+extract "WTBOOT_COLLECT_SVC_EOF" "$TMP/section";    check "collect svc embarqué" "watchtower-collect.service" "$DIR/watchtower-collect.service"
 extract "WTBOOT_COLLECT_TIMER_EOF" "$TMP/section"; check "collect timer embarqué" "watchtower-collect.timer" "$DIR/watchtower-collect.timer"
+extract "WTBOOT_SYNC_EOF" "$TMP/section";          check "sync embarqué"          "watchtower-sync.sh"     "$DIR/watchtower-sync.sh"
+extract "WTBOOT_SYNC_SVC_EOF" "$TMP/section";      check "sync svc embarqué"      "watchtower-sync.service" "$DIR/watchtower-sync.service"
+extract "WTBOOT_SYNC_TIMER_EOF" "$TMP/section";    check "sync timer embarqué"    "watchtower-sync.timer"   "$DIR/watchtower-sync.timer"
 
 echo "==== test_bootstrap_embed: $pass passed, $fail failed ===="
 [[ "$fail" -eq 0 ]]

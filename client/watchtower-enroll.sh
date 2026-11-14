@@ -284,6 +284,33 @@ install_collect_timer() {
   fi
 }
 
+# ---------- mise à jour auto du client (timer systemd) ---------------------
+# Le client se met à jour seul : à chaque run, la cible tire l'empreinte du
+# client du hub (GET /client/manifest, token), et ne télécharge QUE les
+# fichiers changés (hashes vérifiés, swap atomique, lastgood conservé).
+# Un run sans changement est quasi gratuit (un manifeste de ~2 Ko).
+install_sync_timer() {
+  local src_dir
+  src_dir="$(dirname "$(readlink -f "$0")")"
+  command -v systemctl >/dev/null 2>&1 || {
+    warn "systemd absent sur cette cible — planifier le sync manuellement (cron */15 : $src_dir/watchtower-sync.sh)"
+    return 0
+  }
+  if [[ "$EUID" != "0" ]]; then
+    warn "timer de sync non installé (root requis) : sudo install -m 644 ${src_dir}/watchtower-sync.{service,timer} /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now watchtower-sync.timer"
+    return 0
+  fi
+  install -m 644 "$src_dir/watchtower-sync.service" /etc/systemd/system/watchtower-sync.service
+  install -m 644 "$src_dir/watchtower-sync.timer" /etc/systemd/system/watchtower-sync.timer
+  systemctl daemon-reload
+  systemctl enable --now watchtower-sync.timer
+  if systemctl is-active --quiet watchtower-sync.timer; then
+    log "sync client planifié : watchtower-sync.timer (toutes les 15 min — mise à jour auto du client)"
+  else
+    warn "timer de sync pas actif : $(systemctl status watchtower-sync.timer --no-pager -l | tail -n2)"
+  fi
+}
+
 # ---------- main ----------
 main() {
   log "Enrolling host '$HOSTNAME_VAL' to $HUB"
@@ -358,6 +385,9 @@ EOF
 
   # 6. collecteur périodique (état + paquets + disques → hub, toutes les 15 min)
   install_collect_timer
+
+  # 7. mise à jour auto du client depuis le hub (toutes les 15 min, pull)
+  install_sync_timer
 
   log "Done. This host now reports to $HUB."
 }
