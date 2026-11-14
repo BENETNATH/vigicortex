@@ -278,8 +278,9 @@ le répertoire de données restait vide (4 Ko).
 - `[vuls2] path = "/vuls/vuls.db"` : DB explicitement sur /data (le défaut
   de la bibliothèque vuls2 est le cache utilisateur du conteneur, perdu au
   re-create).
-- Image **pinnée `vuls/vuls:0.42.0`** : le tag `:latest` + `compose pull`
-  à chaque deploy recréait le conteneur dès qu'une nouvelle version sortait
+- Image **pinnée `vuls/vuls:v0.42.0`** (attention au préfixe `v` du tag
+  Docker) : le tag `:latest` + `compose pull` à chaque deploy recréait le
+  conteneur dès qu'une nouvelle version sortait
   → téléchargement DB interrompu et reparti de zéro.
 
 ---

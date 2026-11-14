@@ -42,8 +42,9 @@ services:
     # Image PINNÉE : le tag :latest + `compose pull` à chaque hub-deploy
     # recréait le conteneur dès qu'un nouveau vuls sortait → le téléchargement
     # de la DB CVE (~15 Go) repartait de zéro à chaque déploiement.
+    # Attention : les tags Docker ont un préfixe `v` (v0.42.0, pas 0.42.0).
     # Pour monter de version : changer ici + relire les breaking changes.
-    image: vuls/vuls:0.42.0
+    image: vuls/vuls:v0.42.0
     container_name: wt-vuls
     command: server -listen 0.0.0.0:8791 -to-localfile -results-dir /vuls/results
     volumes:
