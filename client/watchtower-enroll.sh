@@ -210,65 +210,36 @@ install_alloy() {
   rm -rf "$tmp"
   log "alloy installé : $(alloy --version 2>/dev/null | head -n1 || echo ok)"
 
-  # Config générée depuis la sélection (sel_logs : journal, /var/log/..., docker:<nom>.log)
-  local log_files="" log_dockers=""
-  local entry
-  while IFS= read -r entry; do
-    [[ -z "$entry" ]] && continue
-    case "$entry" in
-      journal) : ;;
-      docker:*)
-        # nom de container brut (le suffixe .log est un marqueur de détection ;
-        # l'alloy attend le nom de container, sans .log)
-        dn="${entry#docker:}"
-        log_dockers+="${dn%.log}"$'\n'
-        ;;
-      *)
-        log_files+="$entry"$'\n'
-        ;;
-    esac
-  done <<<"$sel_logs"
-
-  # Le dossier de config n'existe pas avant l'approbation (l'agent.conf est
-  # écrit plus tard) : le créer ici, sinon la génération de config échoue.
+  # Instruction : log-sources.conf (une source par ligne, éditable à la main).
+  # Formats : journal | /chemin (GLOB ok) | app:/chemin | docker:<conteneur>
+  # C'est le fichier à éditer pour ajouter des répertoires de logs ; le module
+  # gen_alloy.py (même dossier que ce script) en régénère alloy.hcl.
+  local src_dir
+  src_dir="$(dirname "$(readlink -f "$0")")"
   mkdir -p "$CONF_DIR"
-  WT_HOST="$HOSTNAME_VAL" WT_LOKI_URL="$LOKI_URL" WT_LOKI_USER="$LOKI_USER" WT_LOKI_PASS="$LOKI_PASS" \
-  WT_LOG_FILES="$log_files" WT_LOG_DOCKERS="$log_dockers" \
-  python3 - "$(dirname "$(readlink -f "$0")")/alloy/watchtower-alloy.hcl" "$CONF_DIR/alloy.hcl" <<'PY'
-import os, sys
-tpl, out = sys.argv[1], sys.argv[2]
-host = os.environ["WT_HOST"]; loki = os.environ["WT_LOKI_URL"]
-lu = os.environ.get("WT_LOKI_USER", ""); lp = os.environ.get("WT_LOKI_PASS", "")
-files = [l for l in os.environ.get("WT_LOG_FILES", "").splitlines() if l.strip()]
-dockers = [l for l in os.environ.get("WT_LOG_DOCKERS", "").splitlines() if l.strip()]
-file_block = ""
-if files:
-    entries = "\n".join(f'    {{__path__ = "{f}"}},' for f in files)
-    file_block = (
-        'loki.source.file "files" {\n'
-        "  targets = [\n" + entries + "\n  ]\n"
-        "  forward_to = [loki.write.hub.receiver]\n}\n"
-    )
-docker_block = ""
-if dockers:
-    # v1.22 : targets = liste d'OBJETS { name = "conteneur" } (pas de strings)
-    targets = ", ".join(f'{{ name = "{d}" }}' for d in dockers)
-    docker_block = (
-        'loki.source.docker "containers" {\n'
-        '  host = "unix:///var/run/docker.sock"\n'
-        f'  labels = {{ host = "{host}" }}\n'
-        f"  targets = [{targets}]\n"
-        "  forward_to = [loki.write.hub.receiver]\n}\n"
-    )
-text = open(tpl).read()
-text = text.replace("{{HOST}}\n", host + "\n").replace("{{HOST}}", host)
-text = text.replace("{{LOKI_URL}}", loki)
-text = text.replace("{{LOKI_USER}}", lu).replace("{{LOKI_PASS}}", lp)
-text = text.replace("{{FILE_BLOCK}}\n", file_block).replace("{{FILE_BLOCK}}", file_block)
-text = text.replace("{{DOCKER_BLOCK}}\n", docker_block).replace("{{DOCKER_BLOCK}}", docker_block)
-open(out, "w").write(text)
-PY
-  log "config alloy générée ($CONF_DIR/alloy.hcl)"
+  {
+    echo "# Watchtower — sources de logs à surveiller (une par ligne ; # = commentaire)"
+    echo "#   journal            -> journal systemd"
+    echo "#   /chemin            -> fichier de log (GLOB ok : /var/log/app/*.log)"
+    echo "#   app:/chemin        -> idem + label Loki app=\"app\""
+    echo "#   docker:<conteneur> -> logs d'un conteneur docker"
+    local entry dn
+    while IFS= read -r entry; do
+      [[ -z "$entry" ]] && continue
+      case "$entry" in
+        journal)  echo "journal" ;;
+        docker:*) dn="${entry#docker:}"; echo "docker:${dn%.log}" ;;
+        *)        echo "$entry" ;;
+      esac
+    done <<<"$sel_logs"
+  } > "$CONF_DIR/log-sources.conf"
+  chmod 644 "$CONF_DIR/log-sources.conf"
+
+  # Génère alloy.hcl depuis l'instruction (module gen_alloy.py)
+  python3 "$src_dir/alloy/gen_alloy.py" generate "$CONF_DIR/log-sources.conf" \
+    --host "$HOSTNAME_VAL" --loki-url "$LOKI_URL" --loki-user "$LOKI_USER" --loki-pass "$LOKI_PASS" \
+    > "$CONF_DIR/alloy.hcl"
+  log "log-sources.conf + alloy.hcl générés ($CONF_DIR/)"
 
   # systemd (root requis pour journal + socket docker)
   if [[ "$EUID" != "0" ]]; then
