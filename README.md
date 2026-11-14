@@ -263,6 +263,25 @@ grosses quantités. Trois règles :
   sinon, le groupe RC reste des faits/alertes. CLI pour l'inspection manuelle :
   `push_stats.py --data-dir <dir> [--window 3600] [--json]`.
 
+### D17 — Vuls server : config requise + image pinnée (trouvé 14 nov. 2026)
+Symptôme vécu : « la DB est en train de télécharger » depuis des jours —
+en réalité le conteneur était en **crash loop depuis le 1ᵉʳ deploy** :
+`vuls server` quitte immédiatement sans `config.toml` lisible
+(`config.Load` error → `ExitUsageError`, vérifié dans la source
+future-architect/vuls), et `restart: unless-stopped` le relançait en
+backoff. La DB CVE (~15 Go) est téléversée par le serveur **au premier
+scan** (job `detect.py`), pas au boot — serveur mort = aucun download,
+le répertoire de données restait vide (4 Ko).
+- La config requise vit dans le repo : `hub/vulns/config.toml`, installée
+  par le deploy sur `/data/watchtower/vuls-data/config.toml` (bind mount →
+  `/vuls/config.toml`), re-copy idempotente à chaque run.
+- `[vuls2] path = "/vuls/vuls.db"` : DB explicitement sur /data (le défaut
+  de la bibliothèque vuls2 est le cache utilisateur du conteneur, perdu au
+  re-create).
+- Image **pinnée `vuls/vuls:0.42.0`** : le tag `:latest` + `compose pull`
+  à chaque deploy recréait le conteneur dès qu'une nouvelle version sortait
+  → téléchargement DB interrompu et reparti de zéro.
+
 ---
 
 ## Arborescence du repo
@@ -292,7 +311,7 @@ watchtower/
 │   ├── enrollment/            ← service (FastAPI) + rétention.py + tests
 │   ├── digest/                ← digest.py + tests
 │   ├── report/                ← actor.py (rapport FR) + push_stats.py (bande passante) + tests
-│   ├── vulns/                 ← detect.py (ScanResult → Vuls) + tests
+│   ├── vulns/                 ← detect.py (ScanResult → Vuls) + config.toml (requis par le serveur) + tests
 │   └── sensors/               ← kuma-init.py + tests
 └── docs/                      ← spécification et revues de conception
                                 (historique, traçabilité des décisions)

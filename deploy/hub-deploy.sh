@@ -169,6 +169,10 @@ log "secrets consolidés dans $SECRETS_FILE (mode 600)"
 # le download échoue en "no space left on device" sur / (6,7 Go).
 if [[ "$IS_ROOT" == "1" ]]; then
   mkdir -p /data/watchtower/vuls-data
+  # config.toml REQUIS par `vuls server` (sinon crash loop au démarrage —
+  # config.Load error → ExitUsageError). Idempotent : le repo est la source
+  # de vérité, re-copy à chaque run.
+  cp -f "$WT_HOME/hub/vulns/config.toml" /data/watchtower/vuls-data/config.toml
 fi
 docker compose pull
 docker compose up -d
@@ -178,7 +182,9 @@ docker compose up -d
 docker compose restart gateway
 log "capteurs lancés : loki(8794 local), kuma(8793 local), vuls(8791 local), gateway(8792 réseau)"
 
-# attente santé Vuls (le 1er run peut télécharger la DB CVE ~15 Go en arrière-plan)
+# attente santé Vuls : /health répond dès que le serveur est up — le
+# téléchargement de la DB CVE (~15 Go) n'a lieu qu'au PREMIER SCAN
+# (job detect.py), pas au boot.
 for _ in $(seq 1 60); do
   curl -fsS http://127.0.0.1:8791/health >/dev/null 2>&1 && break
   sleep 1
@@ -186,7 +192,7 @@ done
 if curl -fsS http://127.0.0.1:8791/health >/dev/null 2>&1; then
   log "Vuls server healthy"
 else
-  log "ATTENTION: Vuls pas encore healthy (1er run : téléchargement DB ~15 Go en cours, réessayer plus tard)"
+  log "ATTENTION: Vuls pas healthy — voir: sudo docker logs --tail 20 wt-vuls (config.toml manquant = cause historique)"
 fi
 # attente santé Loki (1er boot lent : init tsdb + volumes)
 for _ in $(seq 1 120); do

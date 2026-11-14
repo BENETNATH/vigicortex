@@ -258,6 +258,14 @@ systemctl start watchtower-vulns-detect && journalctl -u watchtower-vulns-detect
 # Moniteurs DOWN Kuma (l'acteur le fait déjà ; en direct)
 # → actor.py lit /metrics Kuma (Basic auth avec la clé API, user vide)
 
+# Vuls server : état (crash loop = config.toml manquant, cause historique)
+sudo docker logs --tail 20 wt-vuls          # "Listening on 0.0.0.0:8791" attendu
+curl -s http://127.0.0.1:8791/health       # "ok"
+# DB CVE (~15 Go, dézippée) : téléchargée au PREMIER SCAN par le serveur
+# (pas au boot), déposée sur /data, auto-refresh si > 1 h d'ancienneté
+sudo du -sh /data/watchtower/vuls-data/
+sudo ls -lah /data/watchtower/vuls-data/vuls.db 2>/dev/null
+
 # Logs d'une cible dans Loki (via l'API locale 8794, timestamps ns absolus)
 curl -s -G http://127.0.0.1:8794/loki/api/v1/query_range \
   --data-urlencode 'query={host="nom-de-la-cible"}' \

@@ -1,3 +1,0 @@
-# Vuls server config (minimal — le serveur n'a besoin de rien ici).
-# La DB vuls2 (~15 Go) et les résultats results/ sont créés ici par le
-# conteneur au premier run (bind mount host, jamais dans git).
