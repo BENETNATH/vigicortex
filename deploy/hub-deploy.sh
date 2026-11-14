@@ -229,6 +229,11 @@ if [[ "$IS_ROOT" == "1" ]]; then
   systemctl enable --now watchtower-digest.timer
   systemctl enable --now watchtower-vulns-detect.timer
   systemctl enable --now watchtower-retention.timer
+  # enable --now ne fait RIEN si le service tourne déjà : un deploy qui
+  # change le code (hub/) ou une unité doit donc redémarrer les unités, sinon
+  # l'ancien code reste en mémoire et le repo diverge du live.
+  systemctl restart watchtower-enrollment.service
+  systemctl restart watchtower-digest.timer watchtower-vulns-detect.timer watchtower-retention.timer
   sleep 2
 else
   log "mode non-root : unités systemd non installées (enrollment/digest/vulns-detect/retention)"
