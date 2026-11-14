@@ -39,7 +39,11 @@ services:
   # La DB (~15 Go) vit sur /data (LV dédié 39 Go), JAMAIS sur / (LV root 6,7 Go) :
   # le download échoue en "no space left on device" sur le LV root.
   vuls:
-    image: vuls/vuls:latest
+    # Image PINNÉE : le tag :latest + `compose pull` à chaque hub-deploy
+    # recréait le conteneur dès qu'un nouveau vuls sortait → le téléchargement
+    # de la DB CVE (~15 Go) repartait de zéro à chaque déploiement.
+    # Pour monter de version : changer ici + relire les breaking changes.
+    image: vuls/vuls:0.42.0
     container_name: wt-vuls
     command: server -listen 0.0.0.0:8791 -to-localfile -results-dir /vuls/results
     volumes:
