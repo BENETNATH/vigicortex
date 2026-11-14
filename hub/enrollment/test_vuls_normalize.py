@@ -189,3 +189,43 @@ def test_real_shaped_ubuntu():
         "fixed": None,
         "fixedState": "deferred",
     }
+
+
+def test_vuls2_debian_fixed_in():
+    """Contrat vuls2 réel (DB 15 Go) : affectedPackages = [{name, fixedIn}],
+    sans fixState/notFixedYet. fixedIn alimente « fixed » ; un paquet VULNÉRABLE
+    avec une fix connue → fixedState « fixed » (fix disponible, à appliquer),
+    sans fix connue → « unfixed » (plus d'erreur sémantique : le paquet est
+    vulnérable, « unfixed » ne veut plus dire « déjà corrigé »)."""
+    scan = _scan(
+        cves={
+            "CVE-2023-5363": {
+                "cveContents": {
+                    "euvd": [{"cvss3Score": 7.5, "cvss3Severity": "High"}],
+                    "debian_security_tracker": [{"cvss3Score": 0}],
+                },
+                "affectedPackages": [
+                    {"name": "openssl", "fixedIn": "3.0.11-1~deb12u2"},
+                    {"name": "libssl3", "fixedIn": "3.0.11-1~deb12u2"},
+                ],
+            },
+            "CVE-2023-9999": {
+                "cveContents": {},
+                "affectedPackages": [{"name": "ghost-pkg"}],
+            },
+        },
+        packages={
+            "openssl": {"name": "openssl", "version": "3.0.11-1~deb12u1"},
+            "libssl3": {"name": "libssl3", "version": "3.0.11-1~deb12u1"},
+            "ghost-pkg": {"name": "ghost-pkg", "version": "1.0"},
+        },
+    )
+    out = normalize_vuls_scan(scan)
+    by_pkg = {v["package"]: v for v in out["vulns"]}
+    assert by_pkg["openssl"]["fixed"] == "3.0.11-1~deb12u2"
+    assert by_pkg["openssl"]["fixedState"] == "fixed"      # fix disponible
+    assert by_pkg["openssl"]["severity"] == "high"
+    assert by_pkg["libssl3"]["fixed"] == "3.0.11-1~deb12u2"
+    # aucun fixedIn → aucune fix connue dans la DB
+    assert by_pkg["ghost-pkg"]["fixed"] is None
+    assert by_pkg["ghost-pkg"]["fixedState"] == "unfixed"

@@ -10,7 +10,11 @@ Schéma cible (par vuln, 1 entrée = 1 CVE × 1 package) :
   {id, cvss, severity, package, installed, fixed, fixedState}
 - severity : minuscules (critical/high/medium/low/unknown) ; None si aucune
   source ne la fournit → le digest la dérive du score CVSS.
-- fixed : None — le moteur vuls2 ne fournit pas la version corrigée ici.
+- fixed : version corrigée (champ `fixedIn` du moteur vuls2, ex.
+  « 3.0.11-1~deb12u2 ») ; None si aucune fix connue dans la DB.
+- fixedState : « fixed » = une fix existe dans la DB (le paquet installé
+  est vulnérable et doit être mis à jour) ; « unfixed » = aucune fix
+  connue ; une fixState explicite du scan l'emporte.
 """
 
 # Priorité des sources cveContents : NVD d'abord (référence), puis les
@@ -104,8 +108,16 @@ def normalize_vuls_scan(scan):
                         "severity": severity,
                         "package": name,
                         "installed": installed,
-                        "fixed": None,
-                        "fixedState": ap.get("fixState") or ("unfixed" if ap.get("notFixedYet") else "fixed"),
+                        # vuls2 : la fix est dans « fixedIn » (champ absent
+                        # ou vide = aucune fix connue dans la DB).
+                        "fixed": ap.get("fixedIn") or None,
+                        # « fixed » = fix disponible (paquet vulnérable à
+                        # mettre à jour) ; « unfixed » = aucune fix connue.
+                        # (Le scan est là parce que le paquet installé est
+                        # vulnérable : l'ancien « fixed » par défaut était
+                        # une erreur sémantique.)
+                        "fixedState": ap.get("fixState")
+                        or ("fixed" if ap.get("fixedIn") else "unfixed"),
                     }
                 )
     return {"host": host, "vulns": vulns}

@@ -74,15 +74,26 @@ echo "pushed state for $n service(s) -> $HUB"
 # enrichi (vuls.latest.json) que le digest consomme.
 if command -v dpkg >/dev/null 2>&1; then
   pkgs=""; n=0
-  # dpkg -l : champ 1 = wish+status («ii»), champ 2 = nom, champ 3 = version.
-  # (parse par CHAMPS, pas par préfixe : le format a un double espace après
-  # le statut et les en-têtes sont localisés.)
-  while IFS=$'\t' read -r name ver; do
+  # dpkg-query (un seul passage), même requête que le scanner Debian de Vuls :
+  #   binary:Package (peut porter :arch), Status-Abbrev (« ii »), Version,
+  #   source:Package (« nom (version) »), source:Version.
+  # Le mapping binaire→paquet SOURCE est obligatoire pour la détection CVE :
+  # les données Debian de Vuls sont keyées par paquet source — sans lui, la
+  # détection renvoie TOUJOURS 0 CVE (silence factice).
+  # Quand source est vide, dpkg l'a omis car source == binaire → par défaut
+  # on le prend au nom du binaire (comportement du scanner Vuls).
+  while IFS=',' read -r name st ver src srcver; do
+    st="${st//[[:space:]]/}"           # Status-Abbrev est padé (« ii » → « ii␣ »)
+    [ "${st:1}" = "i" ] || continue    # 2e caractère du status = installé
     [ -n "$name" ] || continue
+    name="${name%%:*}"                  # retire :amd64 / :i386
+    src="${src%% *}"                    # « linux-signed-amd64 (6.12.111+1) » → nom seul
+    [ -n "$src" ] || src="$name"
+    [ -n "$srcver" ] || srcver="$ver"
     [ "$n" -gt 0 ] && pkgs="$pkgs,"
-    pkgs="$pkgs{\"name\":\"$(json_escape "$name")\",\"version\":\"$(json_escape "$ver")\"}"
+    pkgs="$pkgs{\"name\":\"$(json_escape "$name")\",\"version\":\"$(json_escape "$ver")\",\"source\":\"$(json_escape "$src")\",\"srcversion\":\"$(json_escape "$srcver")\"}"
     n=$((n + 1))
-  done < <(dpkg -l 2>/dev/null | awk '$1 == "ii" {print $2 "\t" $3}')
+  done < <(dpkg-query -W -f '${binary:Package},${db:Status-Abbrev},${Version},${source:Package},${source:Version}\n' 2>/dev/null)
   os_pretty="unknown"; os_id="unknown"; os_ver=""; os_id_like=""
   if [ -r /etc/os-release ]; then
     . /etc/os-release

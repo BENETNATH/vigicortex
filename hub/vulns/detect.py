@@ -2,10 +2,13 @@
 
 Remplace l'ancien scanner vuls côté cible. La cible ne porte AUCUN scanner,
 AUCUNE clé SSH : elle pousse son inventaire de paquets (type=packages,
-lecture seule). Ce job (côté hub, 100 % propriétaire) fait :
+lecture seule, AVEC le mapping binaire→paquet source dpkg). Ce job (côté
+hub, 100 % propriétaire) fait :
 
   1. lit data/<host>/packages.latest.json
-  2. construit le ScanResult Vuls (family, release, kernel, packages)
+  2. construit le ScanResult Vuls (family, release, kernel, packages +
+     srcPackages — sans ce dernier, les détections Debian/Ubuntu sont
+     TOUJOURS 0 car les données y sont keyées par paquet source)
   3. le POSTe au serveur Vuls LOCAL (127.0.0.1, DB CVE ~15 Go) —
      la gateway n'expose plus Vuls aux cibles
   4. normalise le résultat enrichi (vuls_normalize.normalize_vuls_scan)
@@ -68,13 +71,90 @@ def resolve_family(os_id: str | None, id_like: str | None) -> str | None:
     return None
 
 
+# --- Filtrage noyau (comportement du scanner Debian de Vuls) ---------------
+# Les données CVE des noyaux Debian sont keyées par le noyau EN COURS.
+# Un vieux kernel installé (mais pas chargé) inonderait le rapport de CVEs
+# sans incidence réelle : pour le PAQUET SOURCE du kernel, on ne garde que
+# les binaires du kernel courant (linux-image-<rel>, linux-headers-<rel>).
+# (Règle du scanner vuls : scanner/debian.go, runningKernelSrcPacks.)
+
+_UBUNTU_KERNEL_FLAVORS = {
+    "armadaxp", "mako", "manta", "flo", "goldfish", "joule", "raspi", "raspi2",
+    "snapdragon", "allwinner", "aws", "azure", "bluefield", "dell300x", "gcp",
+    "gke", "gkeop", "ibm", "iot", "laptop", "lowlatency", "kvm", "nvidia",
+    "oem", "oracle", "euclid", "hwe", "riscv", "starfive", "realtime", "mtk",
+}
+
+
+def _rename_kernel_source(family: str, name: str) -> str:
+    """Nom « normalisé » d'une source kernel (linux-signed → linux, -amd64 → …)."""
+    if not name.startswith("linux-"):
+        return name
+    if family in ("debian", "raspbian"):
+        return (name.replace("linux-signed", "linux").replace("linux-latest", "linux")
+                .replace("-amd64", "").replace("-arm64", "").replace("-i386", ""))
+    if family == "ubuntu":
+        return name.replace("linux-signed", "linux").replace("linux-meta", "linux")
+    return name
+
+
+def _is_kernel_source(family: str, name: str) -> bool:
+    """True si le paquet SOURCE est un noyau (règle models.IsKernelSourcePackage)."""
+    if family not in ("debian", "raspbian", "ubuntu"):
+        return False
+    ss = _rename_kernel_source(family, name).split("-")
+    if len(ss) == 1:
+        return ss[0] == "linux"
+    if len(ss) >= 2 and ss[0] == "linux":
+        if family != "ubuntu" and ss[1] == "grsec":
+            return True
+        try:
+            float(ss[1])
+            return True
+        except ValueError:
+            return family == "ubuntu" and ss[1] in _UBUNTU_KERNEL_FLAVORS
+    return False
+
+
+def _kernel_filter(family: str, kernel: str, packages: dict, src_pkgs: dict) -> None:
+    """In place : ne garde que les binaires du kernel courant pour la source
+    kernel (les autres binaires kernel sortent aussi de `packages`, comme
+    dans le scanner Vuls où Packages est dérivé de SrcPackages)."""
+    if not kernel or not src_pkgs:
+        return
+    for src_name in list(src_pkgs):
+        if not _is_kernel_source(family, src_name):
+            continue
+        keep = {f"linux-image-{kernel}", f"linux-headers-{kernel}"}
+        kept = [bn for bn in src_pkgs[src_name]["binaryNames"] if bn in keep]
+        for bn in src_pkgs[src_name]["binaryNames"]:
+            if bn not in kept:
+                packages.pop(bn, None)
+        if kept:
+            src_pkgs[src_name]["binaryNames"] = kept
+        else:
+            del src_pkgs[src_name]
+
+
 def build_scan_result(host: str, payload: dict) -> dict | None:
-    """Inventaire poussé → ScanResult Vuls. None si OS non supporté."""
+    """Inventaire poussé → ScanResult Vuls. None si OS non supporté.
+
+    Contrat serveur (vérifié contre vuls master + DB 15 Go en prod) :
+    - `packages` : binaires installés {name, version} ;
+    - `srcPackages` : mapping source → binaires {name, version, binaryNames}.
+      OBLIGATOIRE pour debian/ubuntu : les données CVE Debian/Ubuntu sont
+      keyées par paquet SOURCE — sans ce champ, la détection renvoie
+      toujours 0 CVE (silence factice, même sur une machine vulnérable).
+    - Filtre noyau : la source kernel ne porte que les binaires du kernel
+      courant (règle du scanner Vuls) — les vieux kernels installés ne
+      polluent pas le rapport.
+    """
     osi = payload.get("os") or {}
     fam = resolve_family(osi.get("id"), osi.get("id_like"))
     if not fam:
         return None
     packages: dict[str, dict] = {}
+    src_pkgs: dict[str, dict] = {}
     for p in payload.get("packages") or []:
         if not isinstance(p, dict):
             continue
@@ -89,8 +169,23 @@ def build_scan_result(host: str, payload: dict) -> dict | None:
             "release": "",
             "arch": "",
         }
+        src_name = p.get("source") or ""
+        src_ver = p.get("srcversion") or p.get("version") or ""
+        if src_name:
+            entry = src_pkgs.setdefault(
+                src_name,
+                {"name": src_name, "version": src_ver, "arch": "", "binaryNames": []},
+            )
+            if name not in entry["binaryNames"]:
+                entry["binaryNames"].append(name)
     kernel = osi.get("kernel") or ""
-    return {
+    # Sécurité contrat : binaryNames ne doit contenir QUE des binaires
+    # installés (présents dans `packages`) — un nom absent ferait échouer le
+    # scan entier côté serveur (vuls2 refuse un OSPackage sans name).
+    for entry in src_pkgs.values():
+        entry["binaryNames"] = [bn for bn in entry["binaryNames"] if bn in packages]
+    _kernel_filter(fam, kernel, packages, src_pkgs)
+    scan = {
         "jsonVersion": 4,
         "lang": "en",
         "serverName": host,
@@ -106,6 +201,9 @@ def build_scan_result(host: str, payload: dict) -> dict | None:
         "runningKernel": {"release": kernel, "version": kernel, "rebootRequired": False},
         "packages": packages,
     }
+    if src_pkgs:
+        scan["srcPackages"] = src_pkgs
+    return scan
 
 
 def post_scan(vuls_url: str, scan: dict, timeout_s: int) -> dict:

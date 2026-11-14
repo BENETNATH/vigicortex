@@ -34,6 +34,14 @@ Chaque cible pousse son état ; l'ingestion est authentifiée par un token
 délivré à l'approbation. La gateway (SEUL point d'entrée réseau) est
 protégée par HTTP basic (1 seul jeu de credentials, généré au déploiement).
 
+**Contrat inventaire paquets (important)** : le collecteur pousse, pour
+chaque paquet installé, le **mapping binaire→paquet source** (`source` +
+`srcversion`, via `dpkg-query`). Ce champ est **obligatoire** pour la
+détection Debian/Ubuntu : les données CVE du moteur vuls2 sont keyées par
+paquet source — un inventaire sans source donne des scans **toujours 0 CVE**
+(silence factice, même sur une machine vulnérable). Voir la décision **D18**
+du README racine pour le détail (sécurité contrat, filtre noyau, preuve).
+
 ## Ports
 
 | Port  | Service                | Exposition                     |

@@ -66,8 +66,19 @@ def _inventory(os_id="debian", id_like=""):
                "id_like": id_like, "version": "12",
                "kernel": "6.1.0-37-amd64", "arch": "x86_64"},
         "packages": [
-            {"name": "bash", "version": "5.2-2+deb12u1"},
-            {"name": "coreutils", "version": "9.1-1"},
+            # source == binaire (cas courant)
+            {"name": "bash", "version": "5.2-2+deb12u1",
+             "source": "bash", "srcversion": "5.2-2+deb12u1"},
+            {"name": "coreutils", "version": "9.1-1",
+             "source": "coreutils", "srcversion": "9.1-1"},
+            # source multi-binaires (openssl → openssl + libssl3)
+            {"name": "openssl", "version": "3.0.15-1~deb12u2",
+             "source": "openssl", "srcversion": "3.0.15-1~deb12u2"},
+            {"name": "libssl3", "version": "3.0.15-1~deb12u2",
+             "source": "openssl", "srcversion": "3.0.15-1~deb12u2"},
+            # epoch dans la version (zlib)
+            {"name": "zlib1g", "version": "1:1.3.dfsg-1",
+             "source": "zlib", "srcversion": "1:1.3.dfsg-1"},
         ],
     }
 
@@ -90,13 +101,87 @@ def test_build_scan_result_shape():
     assert scan["serverName"] == "host-a"
     assert scan["runningKernel"]["release"] == "6.1.0-37-amd64"
     assert scan["packages"]["bash"]["version"] == "5.2-2+deb12u1"
-    assert set(scan["packages"]) == {"bash", "coreutils"}
+    assert set(scan["packages"]) == {"bash", "coreutils", "openssl", "libssl3", "zlib1g"}
     assert scan["packages"]["bash"]["release"] == ""  # debian : version incl. révision
     assert scan["scannedCves"] == {}
+    # srcPackages : le mapping binaire→source EST le contrat de détection
+    # Debian/Ubuntu (données keyées par paquet source — sans lui, 0 CVE
+    # toujours). openssl regroupe ses deux binaires.
+    src = scan["srcPackages"]
+    assert set(src) == {"bash", "coreutils", "openssl", "zlib"}
+    assert src["openssl"]["binaryNames"] == ["openssl", "libssl3"]
+    assert src["openssl"]["version"] == "3.0.15-1~deb12u2"
+    assert src["zlib"]["binaryNames"] == ["zlib1g"]
+    # contrat sécurité : tout binaryNames est un binaire installé
+    for entry in src.values():
+        for bn in entry["binaryNames"]:
+            assert bn in scan["packages"]
+
+
+def test_build_scan_result_legacy_payload_no_sources():
+    """Payload ancien (sans source/srcversion) : scan valide, pas de
+    srcPackages (détection Debian dégradée — le collector mis à jour
+    résout le problème au prochain push)."""
+    inv = _inventory()
+    for p in inv["packages"]:
+        p.pop("source", None)
+        p.pop("srcversion", None)
+    scan = detect.build_scan_result("host-a", inv)
+    assert scan is not None
+    assert "srcPackages" not in scan
+    assert len(scan["packages"]) == 5
 
 
 def test_build_scan_result_unsupported_os():
     assert detect.build_scan_result("h", _inventory(os_id="plan9")) is None
+
+
+def test_is_kernel_source():
+    assert detect._is_kernel_source("debian", "linux")
+    assert detect._is_kernel_source("debian", "linux-signed-amd64")
+    assert detect._is_kernel_source("debian", "linux-6.1")
+    assert not detect._is_kernel_source("debian", "linux-kernel-headers")
+    assert not detect._is_kernel_source("debian", "linuxcve2")
+    assert detect._is_kernel_source("ubuntu", "linux")
+    assert detect._is_kernel_source("ubuntu", "linux-nvidia")
+    assert detect._is_kernel_source("ubuntu", "linux-hwe-24.04")
+    assert not detect._is_kernel_source("ubuntu", "linux-cve")
+    assert not detect._is_kernel_source("redhat", "linux")
+
+
+def test_kernel_filter_running_only():
+    """Filtre noyau (règle Vuls) : la source kernel ne garde que les
+    binaires du kernel courant ; les anciens kernels installés sortent du
+    scan (ni dans srcPackages, ni dans packages)."""
+    inv = _inventory()
+    inv["os"]["kernel"] = "6.1.0-37-amd64"
+    inv["packages"] += [
+        {"name": "linux-image-6.1.0-37-amd64", "version": "6.1.0-37",
+         "source": "linux", "srcversion": "6.1.92-1"},
+        {"name": "linux-headers-6.1.0-37-amd64", "version": "6.1.0-37",
+         "source": "linux", "srcversion": "6.1.92-1"},
+        {"name": "linux-image-6.1.0-15-amd64", "version": "6.1.0-15",
+         "source": "linux", "srcversion": "6.1.21-1"},
+        {"name": "linux-modules-6.1.0-37-amd64", "version": "6.1.0-37",
+         "source": "linux", "srcversion": "6.1.92-1"},
+    ]
+    scan = detect.build_scan_result("host-a", inv)
+    src = scan["srcPackages"]["linux"]
+    assert src["binaryNames"] == ["linux-image-6.1.0-37-amd64", "linux-headers-6.1.0-37-amd64"]
+    # ancien kernel + modules : absents de srcPackages ET de packages
+    assert "linux-image-6.1.0-15-amd64" not in scan["packages"]
+    assert "linux-modules-6.1.0-37-amd64" not in scan["packages"]
+    assert "linux-image-6.1.0-15-amd64" not in str(src)
+    # source kernel sans binaire du kernel courant → retirée entièrement
+    inv2 = _inventory()
+    inv2["os"]["kernel"] = "6.9.0-999-custom"
+    inv2["packages"] += [
+        {"name": "linux-image-6.1.0-37-amd64", "version": "6.1.0-37",
+         "source": "linux", "srcversion": "6.1.92-1"},
+    ]
+    scan2 = detect.build_scan_result("host-a", inv2)
+    assert "linux" not in scan2["srcPackages"]
+    assert "linux-image-6.1.0-37-amd64" not in scan2["packages"]
 
 
 def test_detect_host_end_to_end(tmp_path):

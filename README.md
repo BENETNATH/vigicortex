@@ -85,7 +85,7 @@ a été fait**.
 |---|---|---|---|---|
 | `os` | enrollment (inventaire initial) | 1× à l'approbation | `os.latest.json` | digest (baseline) |
 | `state` | collecteur cible | 15 min | `state.latest.json` | digest |
-| `packages` | collecteur cible (dpkg) | 15 min (**push seulement si l'inventaire a changé**) | `packages.latest.json` | detect.py → Vuls |
+| `packages` | collecteur cible (dpkg-query) | 15 min (**push seulement si l'inventaire a changé**) | `packages.latest.json` | detect.py → Vuls |
 | `disk` | collecteur cible (df) | 15 min | `disk.latest.json` | digest (seuils) |
 | `vuls` | detect.py (résultat Vuls) | 15 min | `vuls.latest.json` (+ horodaté si changé) | digest |
 | logs | Alloy | continu | Loki (rétention 7 j) | requêtes manuelles / futur |
@@ -282,6 +282,34 @@ le répertoire de données restait vide (4 Ko).
   Docker) : le tag `:latest` + `compose pull` à chaque deploy recréait le
   conteneur dès qu'une nouvelle version sortait
   → téléchargement DB interrompu et reparti de zéro.
+
+### D18 — Contrat ScanResult : le mapping binaire→source est OBLIGATOIRE (trouvé 14 nov. 2026)
+Symptôme vécu : scans « 0 CVEs detected » sur une cible Debian 12 saine
+(617 paquets, nginx, sssd…) — **silence factice**, pas une machine saine.
+Cause (vérifiée contre le serveur réel + DB 15 Go) : les données CVE
+Debian/Ubuntu du moteur vuls2 sont **keyées par paquet SOURCE**
+(`convertVCQueryPackage`, pkg/detect/ospkg/base de MaineK00n/vuls2 : sans
+`SrcName`/`SrcVersion`, aucun critère source n'est formé). Le ScanResult
+attend donc, outre `packages`, un champ **`srcPackages`** :
+`{source: {name, version, binaryNames: [binaires installés]}}`.
+- **Collecteur** : même requête que le scanner Debian de Vuls
+  (`dpkg-query -W -f '${binary:Package},${db:Status-Abbrev},${Version},${source:Package},${source:Version}'`) ;
+  source vide = dpkg l'a omis (source == binaire) → défaut au nom du
+  binaire ; le nom source « `name (version)` » est tronqué au premier
+  espace ; `Status-Abbrev` est padé (trim requis).
+- **Sécurité contrat** : `binaryNames` ne doit contenir QUE des binaires
+  installés — un nom absent crée un OSPackage sans nom côté serveur et
+  fait **échouer tout le scan** (refus terminal de vuls2).
+- **Filtre noyau** (règle du scanner Vuls) : pour la source kernel, seuls
+  les binaires du kernel courant (linux-image/-headers-<rel>) sont
+  conservés ; les anciens kernels installés ne polluent pas le rapport.
+- **Preuve** : après correctif, un scan réel de l'hôte (572 paquets,
+  Debian 13) contre le serveur prod : **941 CVEs / 3155 entrées** —
+  avant, le même contrat sans `srcPackages` donnait 0.
+- Conséquence normalisation : le moteur vuls2 fournit la version corrigée
+  dans `affectedPackages[].fixedIn` → alimente `fixed` du schéma digest
+  (affiché « fix : … » dans le rapport RC) ; `fixedState` = « fixed »
+  (fix connue) / « unfixed » (aucune fix dans la DB).
 
 ---
 

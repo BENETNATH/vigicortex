@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Watchtower — bootstrap one-shot d'une CIBLE (modèle push, sans scanner).
-# Revision client embarquée : 6013494 (repo BENETNATH/watchtower)
+# Revision client embarquée : 0446a7d (repo BENETNATH/watchtower)
 #
 # AUCUN GitHub / AUCUN OAuth sur la cible : le script embarque les fichiers
 # client (enroll, collect, alloy) et ne télécharge que le binaire PUBLIC
@@ -646,15 +646,26 @@ echo "pushed state for $n service(s) -> $HUB"
 # enrichi (vuls.latest.json) que le digest consomme.
 if command -v dpkg >/dev/null 2>&1; then
   pkgs=""; n=0
-  # dpkg -l : champ 1 = wish+status («ii»), champ 2 = nom, champ 3 = version.
-  # (parse par CHAMPS, pas par préfixe : le format a un double espace après
-  # le statut et les en-têtes sont localisés.)
-  while IFS=$'\t' read -r name ver; do
+  # dpkg-query (un seul passage), même requête que le scanner Debian de Vuls :
+  #   binary:Package (peut porter :arch), Status-Abbrev (« ii »), Version,
+  #   source:Package (« nom (version) »), source:Version.
+  # Le mapping binaire→paquet SOURCE est obligatoire pour la détection CVE :
+  # les données Debian de Vuls sont keyées par paquet source — sans lui, la
+  # détection renvoie TOUJOURS 0 CVE (silence factice).
+  # Quand source est vide, dpkg l'a omis car source == binaire → par défaut
+  # on le prend au nom du binaire (comportement du scanner Vuls).
+  while IFS=',' read -r name st ver src srcver; do
+    st="${st//[[:space:]]/}"           # Status-Abbrev est padé (« ii » → « ii␣ »)
+    [ "${st:1}" = "i" ] || continue    # 2e caractère du status = installé
     [ -n "$name" ] || continue
+    name="${name%%:*}"                  # retire :amd64 / :i386
+    src="${src%% *}"                    # « linux-signed-amd64 (6.12.111+1) » → nom seul
+    [ -n "$src" ] || src="$name"
+    [ -n "$srcver" ] || srcver="$ver"
     [ "$n" -gt 0 ] && pkgs="$pkgs,"
-    pkgs="$pkgs{\"name\":\"$(json_escape "$name")\",\"version\":\"$(json_escape "$ver")\"}"
+    pkgs="$pkgs{\"name\":\"$(json_escape "$name")\",\"version\":\"$(json_escape "$ver")\",\"source\":\"$(json_escape "$src")\",\"srcversion\":\"$(json_escape "$srcver")\"}"
     n=$((n + 1))
-  done < <(dpkg -l 2>/dev/null | awk '$1 == "ii" {print $2 "\t" $3}')
+  done < <(dpkg-query -W -f '${binary:Package},${db:Status-Abbrev},${Version},${source:Package},${source:Version}\n' 2>/dev/null)
   os_pretty="unknown"; os_id="unknown"; os_ver=""; os_id_like=""
   if [ -r /etc/os-release ]; then
     . /etc/os-release
@@ -810,14 +821,14 @@ chmod +x "${CLIENT_DIR}/watchtower-enroll.sh" "${CLIENT_DIR}/watchtower-collect.
 log "vérification d'intégrité des fichiers embarqués..."
 ( cd "${CLIENT_DIR}" && sha256sum --check --quiet - <<WTBOOT_CHECKSUMS
 58863bd1b74ad88ea6c57b9547e280289e580ede3de68665456cb7281291a6c1  watchtower-enroll.sh
-f2587c7e47809651a376f37f9ccd5730c3239507af1bdf9a02112f4a8be63b89  watchtower-collect.sh
+fbe4c4869504d59f7101c4c4dd80afc308400349d0785155ddbcb3e80cefaec4  watchtower-collect.sh
 b9cc8189bf1704189624692ceb73f0be5cb2eade4222f84e20651ccd7bbfcf94  watchtower-collect.service
 742a43dcf538aa1dded72bf60549d8d52a08f13da1c12ae5f95402217ba73068  watchtower-collect.timer
 aad0681cbab5fe4a92d68cc7a108fb88950d10342663d62a4d5e6e4650af7123  alloy/watchtower-alloy.hcl
 6c52bc713f7bb2319b072d279a518a17f64a20c98030755c9b53570e63770a6a  alloy/watchtower-alloy.service
 WTBOOT_CHECKSUMS
 ) || die "fichier(s) embarqué(s) altéré(s) — le script a mal été copié/collé : recopier tout le contenu (bash -n ne suffit pas à le détecter)"
-log "client déployé dans ${CLIENT_DIR} (rev 6013494, intégrité OK)"
+log "client déployé dans ${CLIENT_DIR} (rev 0446a7d, intégrité OK)"
 
 # ------------------ 2. enrollment (non-interactif) --------------------------
 if [[ "${INSTALL_ALLOY}" == "1" ]] && ! command -v python3 >/dev/null 2>&1; then
