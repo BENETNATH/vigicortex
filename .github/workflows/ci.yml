@@ -1,0 +1,41 @@
+name: ci
+
+# Rien ne part vers le hub si la suite est rouge : les tests unitaires du hub
+# (enrollment/digest/report) + tous les tests flow du client (bootstrap,
+# enroll, collect, log-sources, sync auto, pont final) tournent sur chaque
+# push et chaque PR.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # venv au chemin attendu par les tests flow ($HUB_DIR/.venv) :
+      # ils y cherchent bin/uvicorn pour lever le hub de test.
+      - name: venv hub (tests + flows)
+        run: |
+          python -m venv hub/enrollment/.venv
+          hub/enrollment/.venv/bin/pip install --upgrade pip
+          hub/enrollment/.venv/bin/pip install -r hub/enrollment/requirements.txt
+
+      - name: "unit tests (hub: digest, report, enrollment)"
+        run: hub/enrollment/.venv/bin/python -m pytest hub/digest hub/report hub/enrollment -q
+
+      - name: client flows
+        run: |
+          bash client/test_bootstrap_embed.sh
+          bash client/test_bootstrap_interactive.sh
+          bash client/test_collect_flow.sh
+          bash client/test_enroll_flow.sh
+          bash client/test_log_sources_flow.sh
+          bash client/test_client_sync_flow.sh
+          bash client/test_update_rc1_final_sandbox.sh
