@@ -298,8 +298,45 @@ cat /root/watchtower-hub-secrets.env
 
 ## Mise à jour
 
+**Hub** (action utilisateur) :
+
 ```bash
-sudo bash deploy/hub-deploy.sh     # git pull + compose up + enable
+cd /opt/watchtower && sudo git pull && sudo bash deploy/hub-deploy.sh
+```
+
+Le deploy est idempotent : compose (images pinnées), venv, init Kuma,
+installation des unités **+ redémarrage** d'enrollment et des 3 timers —
+sans ce redémarrage, un pull qui change `hub/` laisserait l'ancien code en
+mémoire et le live divergerait du repo (fix `d1e984e`).
+
+**Cibles** : **rien à faire** — chaque cible tire son client du hub toutes
+les 15 min (`watchtower-sync.timer` : `GET /client/manifest` puis, seulement
+si l'empreinte (rev) a changé, téléchargement change-only des fichiers,
+vérification sha256, swap atomique, suppression des fichiers sortis de
+l'arbre, `/etc/watchtower/client-lastgood` conservé). Une évolution du
+`client/` du repo est donc effective sur les cibles en ≤ 15 min, sans aucun
+script jetable (le push-only reste intact : la cible ne fait que des GET
+sortants avec son token).
+
+Diagnostic et rollback :
+
+```bash
+# cible : timer actif + état de sync (ligne 1 = rev appliqué)
+systemctl is-active watchtower-sync.timer
+sudo head -1 /etc/watchtower/client-sync.state
+
+# cible : run manuel — « client à jour (rev … ) » si rien n'a changé ;
+# sinon journalise téléchargements/installations/suppressions
+sudo bash /opt/watchtower/client/watchtower-sync.sh
+
+# hub : rev de l'arbre servi (token d'une cible approuvée requis)
+curl -s -H "Authorization: Bearer ${TOKEN}" \
+  http://127.0.0.1:8790/client/manifest \
+  | python3 -c 'import sys,json; print(json.load(sys.stdin)["rev"])'
+
+# rollback manuel : restaure l'arbre client précédent (avant le dernier sync
+# qui a changé quelque chose) ; le timer reprendra ensuite la main
+sudo cp -a /etc/watchtower/client-lastgood/. /opt/watchtower/client/
 ```
 
 Les données (DB Kuma, stockage Loki, DB Vuls, inventaires) sont en volumes

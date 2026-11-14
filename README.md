@@ -311,6 +311,41 @@ attend donc, outre `packages`, un champ **`srcPackages`** :
   (affiché « fix : … » dans le rapport RC) ; `fixedState` = « fixed »
   (fix connue) / « unfixed » (aucune fix dans la DB).
 
+### D19 — Mise à jour auto du client : la cible tire son client du hub (14 nov. 2026)
+Contexte : avec le push-only (D1), chaque évolution du client coûtait un
+script jetable par cible (réparations, ponts) — fatigue opérateur et dérive
+entre le repo et les cibles.
+Décision : la cible **tire** (pull) son client depuis le hub :
+- **Hub** : l'enrollment (8790) sert l'arbre `client/` du repo via
+  `GET /client/manifest` (rev = hash du contenu de l'arbre + sha256/size/mode
+  par fichier) et `GET /client/file?path=…` (octets, fichier borné à 2 Mo).
+  Les deux exigent le **bearer token d'une cible approuvée** ; anti-traversal
+  (regex + containment realpath), symlinks exclus du manifeste et refusés au
+  fetch, fichiers `test_*` non déployés. Aucun secret dans l'arbre client
+  (les credentials par cible restent dans `agent.conf`, côté cible).
+- **Cible** : `watchtower-sync.timer` (root, 15 min, Persistent) exécute
+  `watchtower-sync.sh` : si le rev local == rev du hub, **aucun
+  téléchargement** ; sinon téléchargement change-only, vérification sha256
+  fichier par fichier, snapshot de l'arbre précédent dans
+  `/etc/watchtower/client-lastgood` (rollback manuel), installation
+  **atomique** (tmp + mv — le script en cours d'exécution garde son propre
+  inode), suppression des fichiers sortis de l'arbre, état de sync
+  (`/etc/watchtower/client-sync.state`) écrit **uniquement après succès**.
+  Une panne (hub injoignable, hash inattendu, fichier indisponible) est
+  **jamais fatale** : avertissement + nouvel essai au run suivant ; le push
+  de données (`watchtower-collect`) est une unité séparée et n'est jamais
+  bloqué par la sync.
+- Le modèle push (D1) reste intact : aucune connexion entrante sur la cible,
+  uniquement des GET sortants avec son token.
+- Bande passante (D16) : un manifeste de quelques Ko par cible et par run ;
+  les fichiers ne partent que s'ils ont changé.
+- Cible nouvelle : le bootstrap installe déjà le timer (via enroll.sh) —
+  l'auto-update est actif dès l'enrôlement ; le dernier pont manuel
+  (`update-rc1-final.sh`, cible 1) a été retiré du repo après migration.
+- **CI** (`.github/workflows/ci.yml`) : tests unitaires hub (digest, report,
+  enrollment — 78) + tous les flows client à chaque push/PR ; rien ne part
+  vers le hub si la suite est rouge.
+
 ---
 
 ## Arborescence du repo
@@ -326,12 +361,15 @@ watchtower/
 │                                 retention)
 ├── client/
 │   ├── watchtower-bootstrap.sh← one-shot auto-portant (régénéré, révisé)
-│   ├── watchtower-enroll.sh   ← enrollment + config + timer collecteur
+│   ├── watchtower-enroll.sh   ← enrollment + config + timers collecteur/sync
 │   ├── watchtower-collect.sh  ← collecteur cible (état + dpkg + disques)
 │   ├── watchtower-collect.{service,timer}
-│   ├── alloy/                 ← watchtower-alloy.{hcl,service}
+│   ├── watchtower-sync.sh     ← mise à jour auto : tire le client du hub
+│   │                            (change-only, hashes, swap atomique, lastgood)
+│   ├── watchtower-sync.{service,timer}
+│   ├── wt-genlogs             ← régénère alloy.hcl depuis log-sources.conf
+│   ├── alloy/                 ← watchtower-alloy.{hcl,service} + gen_alloy.py
 │   ├── regen_bootstrap.py     ← régénérateur du bootstrap (embed + sha256)
-│   ├── repair-rc1-vuls-removal.sh ← migration cible 1 (nettoyage + timer)
 │   └── test_*.sh              ← tests bootstrap + flux client
 ├── hub/
 │   ├── docker-compose.yml     ← loki, kuma, vuls, gateway (bind /data)
@@ -350,12 +388,14 @@ watchtower/
 
 | Test | Où | Preuve |
 |---|---|---|
-| `pytest hub/digest hub/report hub/vulns` | poste dev | digest, acteur, détection (66 tests) |
-| `pytest hub/enrollment` | poste dev | enrollment, rétention, normalisation Vuls |
-| `client/test_bootstrap_embed.sh` | poste dev | les 6 fichiers embarqués = sources (anti-dérive) |
-| `client/test_bootstrap_interactive.sh` | poste dev | 5 scénarios : validation gateway, saisie masquée, terminal absent, guard re-run |
-| `client/test_enroll_flow.sh` | poste dev | enroll → approbation → push → 401 sur token falsifié |
-| `client/test_collect_flow.sh` | poste dev | collecteur réel → état + 572 paquets + 7 partitions → alerte disque au diff, pas de rebram |
+| `pytest hub/digest hub/report hub/enrollment` | poste dev + **CI** | digest, acteur, push stats, enrollment, rétention, normalisation Vuls, client sync (78 tests) |
+| `pytest hub/vulns` | poste dev | détection ScanResult → Vuls |
+| `client/test_bootstrap_embed.sh` | poste dev + **CI** | les 9 fichiers embarqués = sources (anti-dérive) |
+| `client/test_bootstrap_interactive.sh` | poste dev + **CI** | 5 scénarios : validation gateway, saisie masquée, terminal absent, guard re-run |
+| `client/test_enroll_flow.sh` | poste dev + **CI** | enroll → approbation → push → 401 sur token falsifié |
+| `client/test_collect_flow.sh` | poste dev + **CI** | collecteur réel → état + 572 paquets + 7 partitions → alerte disque au diff, pas de rebram |
+| `client/test_log_sources_flow.sh` | poste dev + **CI** | wt-genlogs + gen_alloy.py (parse/generate HCL) |
+| `client/test_client_sync_flow.sh` | poste dev + **CI** | hub réel (uvicorn) + vrai script sync : premier run, no-op, modif/ajout/suppression, token invalide non fatal, lastgood |
 | `hub/digest/test_digest_flow.sh` | poste dev | digest baseline → changement → diff (état down, nouveau risque) |
 | `client/test_alloy_flow.sh` | **sur le hub** | binaire Alloy réel → gateway (auth) → Loki → query |
 | `hub/sensors/test_sensors_flow.sh` | **sur le hub** | Loki push/query + Kuma (clé API, moniteur, heartbeat, /metrics) |
@@ -381,6 +421,12 @@ curl -s -X POST http://127.0.0.1:8790/enroll/<id>/revoke
 # cible : état du collecteur + logs
 systemctl is-active watchtower-collect.timer watchtower-alloy.service
 journalctl -u watchtower-collect --no-pager | tail
+
+# cible : état de la sync client (ligne 1 = rev appliqué, comparer au rev du
+# manifeste hub) + run manuel (« client à jour » si rien n'a changé)
+systemctl is-active watchtower-sync.timer
+sudo bash /opt/watchtower/client/watchtower-sync.sh
+sudo head -1 /etc/watchtower/client-sync.state
 ```
 
 Le reste (déploiement du hub, préparation du disque, secrets, rétention,

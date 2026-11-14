@@ -38,4 +38,3 @@ jobs:
           bash client/test_enroll_flow.sh
           bash client/test_log_sources_flow.sh
           bash client/test_client_sync_flow.sh
-          bash client/test_update_rc1_final_sandbox.sh
