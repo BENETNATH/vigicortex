@@ -9,6 +9,16 @@
 set -euo pipefail
 
 HUB_DIR="${WATCHTOWER_HUB_DIR:-/opt/watchtower/hub}"
+# Garde : ce test redémarre les conteneurs loki+gateway de PRODUCTION →
+# il ne doit tourner que sur le hub (docker dispo). Sinon SKIP propre.
+if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
+  echo "SKIP: test_alloy_flow — docker indisponible (à exécuter SUR LE HUB en root)"
+  exit 0
+fi
+if [[ "$(id -u)" != "0" ]]; then
+  echo "SKIP: test_alloy_flow — docker compose nécessite root sur le hub"
+  exit 0
+fi
 LOKI_LOCAL="http://127.0.0.1:8794"      # hub-local (queries)
 GW="http://127.0.0.1:8792"              # gateway cibles (push, auth basic)
 GW_PASSWD="$HUB_DIR/gateway/htpasswd"

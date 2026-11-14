@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 # Watchtower client collector — gathers service state + installed package
-# inventory (dpkg) and pushes it to the hub. Run on demand, or schedule via
-# cron / a systemd timer (it is idempotent: each run pushes the current
-# snapshot). CVE detection happens on the HUB, never on this host.
+# inventory (dpkg) + disk usage and pushes it to the hub (systemd timer,
+# 15 min). Bande passante maîtrisée :
+#   - state/disk (quelques centaines de Ko au pire) : poussés chaque run ;
+#   - packages (~25 Ko, quasi statiques) : poussés UNIQUEMENT si l'inventaire
+#     a changé (empreinte locale $CONF_DIR/packages.fingerprint).
+# Chaque section est tolérante à la panne : un échec de push n'empêche pas les
+# autres (nouvelle tentative au run suivant). CVE detection: on the HUB,
+# never on this host.
 #
 # Push model: this host authenticates with its bearer token and POSTs; the hub
 # never reaches in. Without a valid token the hub rejects the push (401).
@@ -57,7 +62,8 @@ try:
 except Exception:
     pass' "${SERVICES_JSON:-[]}")
 
-push "state" "$(printf '{"host":"%s","services":[%s]}' "$(json_escape "$HOSTNAME")" "$state_entries")"
+push "state" "$(printf '{"host":"%s","services":[%s]}' "$(json_escape "$HOSTNAME")" "$state_entries")" \
+  || echo "warn: push state échoué — nouvelle tentative au prochain run" >&2
 echo "pushed state for $n service(s) -> $HUB"
 
 # --- vulns : push de l'inventaire de paquets (détection CVE côté hub) --------
@@ -83,11 +89,31 @@ if command -v dpkg >/dev/null 2>&1; then
     os_pretty="${PRETTY_NAME:-unknown}"; os_id="${ID:-unknown}"; os_ver="${VERSION_ID:-}"
     os_id_like="${ID_LIKE:-}"
   fi
-  push "packages" "$(printf '{"host":"%s","os":{"name":"%s","id":"%s","id_like":"%s","version":"%s","kernel":"%s","arch":"%s"},"packages":[%s]}' \
+  PKG_JSON="$(printf '{"host":"%s","os":{"name":"%s","id":"%s","id_like":"%s","version":"%s","kernel":"%s","arch":"%s"},"packages":[%s]}' \
     "$(json_escape "$HOSTNAME")" "$(json_escape "$os_pretty")" "$(json_escape "$os_id")" \
     "$(json_escape "$os_id_like")" "$(json_escape "$os_ver")" "$(json_escape "$(uname -r 2>/dev/null || echo unknown)")" \
     "$(json_escape "$(uname -m 2>/dev/null || echo unknown)")" "$pkgs")"
-  echo "pushed package inventory ($n package(s)) -> $HUB"
+  # PUSH ONLY ON CHANGE : l'inventaire (config/lib/dépendances) est quasi
+  # statique — on ne le re-pousse QUE s'il a vraiment changé (installe,
+  # upgrade, purge, changement de kernel/OS). Empreinte SHA-256 du payload,
+  # conservée locale ($CONF_DIR) et mise à jour UNIQUEMENT après un push
+  # réussi (sinon le prochain run réessaie). C'est ça qui protège le réseau
+  # labo : ~25 Ko × cibles × 15 min deviennent quasi nul en régime stable.
+  FP_FILE="$CONF_DIR/packages.fingerprint"
+  fp="$("$PY" -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' <<<"$PKG_JSON")"
+  if [[ -f "$FP_FILE" ]] && [[ "$(cat "$FP_FILE" 2>/dev/null)" == "$fp" ]]; then
+    echo "packages: inventaire inchangé — pas de push (change-only, $n paquets)"
+  else
+    tmp="$(mktemp)"
+    printf '%s' "$PKG_JSON" >"$tmp"
+    if push_file "packages" "$tmp"; then
+      printf '%s\n' "$fp" >"$FP_FILE" 2>/dev/null || echo "warn: empreinte non sauvegardée ($FP_FILE non writable) — prochain push redoublé" >&2
+      echo "pushed package inventory ($n package(s), CHANGÉ) -> $HUB"
+    else
+      echo "warn: push packages échoué — nouvelle tentative au prochain run" >&2
+    fi
+    rm -f "$tmp"
+  fi
 elif command -v rpm >/dev/null 2>&1; then
   echo "rpm détecté : inventaire paquets non supporté pour l'instant (dpkg attendu) — vulns non poussées"
 else

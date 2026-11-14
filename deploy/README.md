@@ -180,6 +180,41 @@ cible, 15 min) pousse ensuite **état + inventaire de paquets dpkg** ;
 Alloy pousse les logs. La détection CVE de cet inventaire se fait côté hub
 (job `vulns/detect.py`, timer 15 min) — jamais sur la cible.
 
+### Quelles sources de logs, et comment les lister sur chaque VM
+
+Le bootstrap **détecte et fait choisir** les sources de logs à l'enrollment
+(une liste numérotée, `a`=tout / `n`=rien / `1,3,5`=sélection). Trois
+familles, une source Alloy chacune :
+
+| Famille | Détection (cible) | Source Alloy | Où c'est pertinent |
+|---|---|---|---|
+| Services systemd (journald) | toujours présent | `loki.source.journal` | app en **service** systemd, syslog, boot, sshd, docker daemon |
+| Fichiers `/var/log/*.log` | `ls /var/log/*.log` | `loki.source.file` (1 cible/`__path__`) | app qui écrit son propre fichier de log |
+| Conteneurs docker | `docker ps` | `loki.source.docker` (1 cible/nom) | app en **conteneur** |
+
+Pour **re-lister** les sources disponibles sur une VM à tout moment
+(commandes locales, sans rien installer) :
+
+```bash
+# 1) services systemd → journald (une source unique couvre tous les units)
+systemctl list-units --type=service --state=running --no-legend
+#    (tout ce qui loggue dans le journal est capturé par l'unique source journal)
+
+# 2) fichiers de log applicatifs
+ls -1 /var/log/*.log 2>/dev/null
+
+# 3) conteneurs docker actifs
+docker ps --format '{{.Names}}' 2>/dev/null
+```
+
+Chaque famille envoyée est un **tail incrémental** (`tail_from_end=true` +
+offset file dans `storage_path`) : au restart d'Alloy il reprend à l'offset,
+un backfill one-shot n'arrive que si une source est ajoutée pour la
+première fois — les logs déjà lus ne sont jamais re-poussés. Pour ajouter
+une source sur une cible déjà enrollée, on re-génère la config Alloy
+(même sélection que l'enrollment) — voir `client/watchtower-bootstrap.sh`
+fonction `install_alloy` / template `client/alloy/watchtower-alloy.hcl`.
+
 ## Rapports & alertes (Hermes)
 
 L'acteur croise digest + Kuma et produit un rapport **FR** :
@@ -231,6 +266,15 @@ curl -s -G http://127.0.0.1:8794/loki/api/v1/query_range \
 
 # Cibles connues (tokens jamais exposés ici)
 curl -s http://127.0.0.1:8790/inventory
+
+# Bande passante : volume push récent par cible (anti-saturation)
+# Les cibles ne re-poussent l'inventaire paquets QUE s'il a changé
+# (empreinte locale) ; state/disk (petits) partent à chaque run de 15 min.
+/opt/watchtower/hub/enrollment/.venv/bin/python /opt/watchtower/hub/report/push_stats.py \
+  --data-dir /opt/watchtower/hub/data --window 3600
+#   --json pour l'analyse ; sortie lisible + ⚠ si un host dépasse le seuil
+#   (WATCHTOWER_PUSH_THRESHOLD_MB, défaut 10 Mo/1 h ; au-delà, l'acteur
+#    ajoute une ligne « bande passante » au rapport RC)
 
 # Revoyer un secret cible (jamais dans les logs/bot : fichier 600)
 cat /root/watchtower-hub-secrets.env

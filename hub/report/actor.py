@@ -6,7 +6,9 @@ Kuma (optionnel, /metrics), et produit un rapport lisible EN FRANÇAIS,
 prêt à être envoyé tel quel sur Telegram.
 
 Le rapport ne JUGE pas : il liste les faits (nouveaux risques, services
-down, top risques par hôte). L'interprétation revient à Hermes.
+down, disques, top risques par hôte) + une ligne bande passante seulement
+si une cible a saturé le seuil. L'interprétation revient à Hermes, qui le
+poste dans le groupe Rocket.Chat « Alertes-hermes ».
 
 Usage :
   actor.py report --data-dir <dir> [--kuma-url http://127.0.0.1:8793 --kuma-key uk...]
@@ -22,6 +24,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(_HERE, "..", "digest"))
 
 import digest  # noqa: E402
+import push_stats  # noqa: E402
 
 SEV_FR = {"critical": "critical", "high": "high", "medium": "medium", "low": "low", "unknown": "non-évalué"}
 
@@ -158,6 +161,17 @@ def fr_report(data_dir: str, kuma_down: list[str] | None = None) -> str:
         lines.append(f"Alertes Kuma : {len(kuma_down)} moniteur(s) DOWN")
         for m in kuma_down:
             lines.append(f"  {m}")
+
+    # Bande passante push (anti-saturation) : une ligne UNIQUEMENT si une
+    # cible a transféré plus que le seuil sur la fenêtre du rapport —
+    # télémétrie discrète sinon (le groupe RC reste des faits/alertes).
+    try:
+        thr = float(os.environ.get("WATCHTOWER_PUSH_THRESHOLD_MB", "10"))
+        stats = push_stats.recent_push_bytes(data_dir, push_stats.DEFAULT_WINDOW_S)
+        for ln in push_stats.saturation_lines(stats, thr):
+            lines.append(f"  {ln}")
+    except Exception:
+        pass  # la télémétrie ne doit jamais invalider le rapport
 
     return "\n".join(lines)
 

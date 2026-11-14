@@ -75,6 +75,7 @@ a été fait**.
 | Hub | `vulns/detect.py` (timer 15 min) | Construit le ScanResult Vuls à partir de l'inventaire dpkg poussé par la cible, l'envoie au serveur local, stocke le résultat enrichi |
 | Hub | `digest/digest.py` (timer horaire) | Croise les derniers rapports par cible (état, vulns, disques) + les partitions du hub lui-même, produit un diff (nouveaux / escalades / levées) et un résumé |
 | Hub | `report/actor.py` | Interprète le diff + Kuma et rédige le rapport français |
+| Hub | `report/push_stats.py` | Surveille le volume push par cible (fenêtre glissante) ; ligne « bande passante » au rapport si le seuil est dépassé |
 | Hub | `retention` (timer horaire) | Purge l'historique de push (> 7 j) et les results Vuls ; les `.latest.json` et la baseline ne sont jamais purgés |
 | Hermes | bot de supervision | Fait tourner l'acteur et poste le rapport dans le groupe RC « Alertes-hermes » |
 
@@ -84,7 +85,7 @@ a été fait**.
 |---|---|---|---|---|
 | `os` | enrollment (inventaire initial) | 1× à l'approbation | `os.latest.json` | digest (baseline) |
 | `state` | collecteur cible | 15 min | `state.latest.json` | digest |
-| `packages` | collecteur cible (dpkg) | 15 min | `packages.latest.json` | detect.py → Vuls |
+| `packages` | collecteur cible (dpkg) | 15 min (**push seulement si l'inventaire a changé**) | `packages.latest.json` | detect.py → Vuls |
 | `disk` | collecteur cible (df) | 15 min | `disk.latest.json` | digest (seuils) |
 | `vuls` | detect.py (résultat Vuls) | 15 min | `vuls.latest.json` (+ horodaté si changé) | digest |
 | logs | Alloy | continu | Loki (rétention 7 j) | requêtes manuelles / futur |
@@ -239,6 +240,29 @@ Alloy, Kuma/Loki) — voir « Tests » plus bas.
 sont des paliers ultérieurs volontairement non inclus — le périmètre courant
 est suffisant et leur intégration doit attendre la stabilisation du cœur.
 
+### D16 — Bande passante maîtrisée : push change-only + surveillance hub
+Objectif : ne pas saturer les VM du labo avec des transferts inutiles de
+grosses quantités. Trois règles :
+- **L'inventaire paquets (≈25 Ko, quasi statique) n'est repoussé QUE s'il a
+  changé.** Le collecteur calcule une empreinte SHA-256 du payload
+  (config/lib/dépendances + OS + kernel) et la compare à
+  `$CONF_DIR/packages.fingerprint` ; l'empreinte n'est mise à jour qu'après un
+  push réussi. En régime stable, les 15 min se réduisent à state + disk
+  (quelques KB) ; l'inventaire part seulement à l'installe/upgrade/kernel.
+- **Les logs ne poussent que du neuf.** Alloy (`loki.source.journal`/`file`/
+  `docker`) est un tail incrémental : `tail_from_end=true` + fichiers d'offset
+  dans `storage_path` ; au restart, il reprend à l'offset ; un backfill one-shot
+  n'arrive que si une source est ajoutée pour la première fois. Rien n'est
+  re-poussé en boucle, Loki est borné à 7 jours.
+- **Surveillance côté hub.** Chaque push écrit un fichier horodaté
+  `<type>-<ts>.json` dont la taille EST le volume transféré.
+  `hub/report/push_stats.py` somme ces tailles par host sur une fenêtre
+  glissante (1 h) ; l'acteur ajoute une ligne « bande passante » au rapport
+  FR **uniquement si** une cible dépasse le seuil
+  (`WATCHTOWER_PUSH_THRESHOLD_MB`, défaut 10 Mo/1 h) — télémétrie discrète
+  sinon, le groupe RC reste des faits/alertes. CLI pour l'inspection manuelle :
+  `push_stats.py --data-dir <dir> [--window 3600] [--json]`.
+
 ---
 
 ## Arborescence du repo
@@ -267,7 +291,7 @@ watchtower/
 │   ├── loki/loki-config.yaml  ← rétention 168 h
 │   ├── enrollment/            ← service (FastAPI) + rétention.py + tests
 │   ├── digest/                ← digest.py + tests
-│   ├── report/                ← actor.py (rapport FR) + tests
+│   ├── report/                ← actor.py (rapport FR) + push_stats.py (bande passante) + tests
 │   ├── vulns/                 ← detect.py (ScanResult → Vuls) + tests
 │   └── sensors/               ← kuma-init.py + tests
 └── docs/                      ← spécification et revues de conception

@@ -52,6 +52,12 @@ chmod 600 "$CONF/agent.conf"
 
 WATCHTOWER_CONF_DIR="$CONF" bash "$COLL" || fail "collect"
 
+# --- bande passante : 2e run → l'inventaire (quasi statique) n'est PAS re-poussé
+out2="$(WATCHTOWER_CONF_DIR="$CONF" bash "$COLL")"
+grep -q "inventaire inchangé — pas de push" <<<"$out2" || fail "change-only : le 2e run a re-poussé l'inventaire"
+grep -q "pushed state" <<<"$out2" && grep -q "pushed disk" <<<"$out2" || fail "2e run : state/disk manquants"
+echo "PASS: change-only (2e run : state+disk poussés, inventaire non re-poussé)"
+
 # --- vérifications hub --------------------------------------------------------
 [ -f "$DATA/collect-e2e/state.latest.json" ] || fail "state.latest.json absent"
 grep -q '"ssh"' "$DATA/collect-e2e/state.latest.json" && echo "PASS: state (ssh)"

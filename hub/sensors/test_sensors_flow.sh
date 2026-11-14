@@ -18,6 +18,13 @@ TS_NS="$(date +%s%3N)000000"  # 19 chiffres = nanosecondes (16 chiffres = µs �
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
+# Garde : ce test utilise les conteneurs loki+kuma de PRODUCTION (venv hub,
+# push/query réel) → il ne doit tourner que sur le hub en root. Sinon SKIP.
+if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1 || [[ "$(id -u)" != "0" ]]; then
+  echo "SKIP: test_sensors_flow — conteneurs loki/kuma + venv hub requis (à exécuter SUR LE HUB en root)"
+  exit 0
+fi
+
 echo "== 1/3 Loki : push + query =="
 line="[$(date -u +%Y-%m-%dT%H:%M:%SZ)] watchtower flow test $HOST"
 code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$LOKI/loki/api/v1/push" \
