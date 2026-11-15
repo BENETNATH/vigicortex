@@ -1,0 +1,13 @@
+[Unit]
+Description=Watchtower hub — analyse structurée (15 min, alignée sur la détection CVE)
+
+[Timer]
+# L'analyse lit vuls.latest.json (écrit par vulns-detect toutes les 15 min)
+# + les signaux Loki sur 4h/24h. 15 min = fraîcheur sans surcharge.
+OnBootSec=5min
+OnUnitActiveSec=15min
+Persistent=true
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

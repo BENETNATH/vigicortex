@@ -1,0 +1,210 @@
+"""Tests unitaires de l'analyseur (pure stdlib, pas de réseau)."""
+import json
+import os
+import time
+
+import analyze
+
+
+def _mkhost(data_dir, host, vuls=None, os_data=None, packages=None, mtimes=None):
+    d = os.path.join(data_dir, host)
+    os.makedirs(d, exist_ok=True)
+    if vuls is not None:
+        json.dump(vuls, open(os.path.join(d, "vuls.latest.json"), "w"))
+    if os_data is not None:
+        json.dump({"os": os_data}, open(os.path.join(d, "os.latest.json"), "w"))
+    if packages is not None:
+        json.dump(packages, open(os.path.join(d, "packages.latest.json"), "w"))
+    if mtimes:
+        for name, t in mtimes.items():
+            os.utime(os.path.join(d, name), (t, t))
+    return d
+
+
+# ------------------------------------------------------------- versions ----
+def test_vercmp_debian_rules():
+    assert analyze.vercmp("6.1.190-1", "6.1.176-1") == 1
+    assert analyze.vercmp("6.1.176-1", "6.1.190-1") == -1
+    assert analyze.vercmp("3.0.22-1~deb12u2", "3.0.17-1~deb12u2") == 1
+    assert analyze.vercmp("7.88.1-10+deb12u15", "7.88.1-10+deb12u5") == 1
+    assert analyze.vercmp("5.2.37-2+deb12u1", "5.2.37-2+deb12u1") == 0
+    # tiré : 10 > 9 (comparaison numérique, pas lexicographique)
+    assert analyze.vercmp("1.0-2", "1.0-10") == -1
+    # tilde : se trie AVANT la fin de chaîne (réf. dpkg --compare-versions)
+    assert analyze.vercmp("1.0~rc1", "1.0") == -1
+    assert analyze.vercmp("1.0", "1.0~rc1") == 1
+    assert analyze.vercmp("3.0.22-1~deb12u2", "3.0.22-1") == -1
+    # époch : 1:2.0 > 2.0
+    assert analyze.vercmp("1:2.0-1", "2.0-1") == 1
+    assert analyze.vercmp("2.0-1", "1:2.0-1") == -1
+
+
+# ------------------------------------------------------------- triage -----
+def test_classify_kernel_noise():
+    # CVE noyau « unfixed » sur le dernier kernel bookworm : jamais corrigé
+    # sur cette release — à ne pas compter comme risque actionnable.
+    v = {"id": "CVE-2019-12456", "severity": "high", "package": "linux-image-6.1.0-54-amd64",
+         "installed": "6.1.190-1", "fixed": None, "fixedState": "unfixed"}
+    assert analyze.classify_vuln(v) == "unfixed"
+    v["fixedState"] = "ignored: Minor issue, requires invasive changes"
+    assert analyze.classify_vuln(v) == "debian-wont-fix"
+
+
+def test_classify_update_available_vs_fixed():
+    base = {"id": "CVE-1", "severity": "high", "package": "openssl",
+            "installed": "3.0.13-1~deb12u1", "fixed": None,
+            "fixedState": 'upstream fixed version: "3.0.22-1", bookworm version: "3.0.13-1~deb12u1", bookworm-security version: "3.0.22-1~deb12u2"'}
+    assert analyze.classify_vuln(base) == "update-available"
+    base["installed"] = "3.0.22-1~deb12u2"
+    assert analyze.classify_vuln(base) == "fixed"
+
+
+def test_classify_trixie_only():
+    # Fix dispo seulement en trixie (pas de version bookworm) → jamais
+    # actionnable sur bookworm.
+    v = {"id": "CVE-2", "severity": "medium", "package": "curl",
+         "installed": "7.88.1-10+deb12u15", "fixed": None,
+         "fixedState": 'upstream fixed version: "8.11.1-1"'}
+    assert analyze.classify_vuln(v) == "unfixable-release"
+
+
+def test_classify_rpm_style_fixed_field():
+    v = {"id": "CVE-3", "severity": "high", "package": "bash",
+         "installed": "5.2.15", "fixed": "5.2.37", "fixedState": ""}
+    assert analyze.classify_vuln(v) == "update-available"
+    v["installed"] = "5.2.37"
+    assert analyze.classify_vuln(v) == "fixed"
+
+
+def test_classify_removed():
+    v = {"id": "CVE-4", "package": "x", "installed": "1", "fixed": None,
+         "fixedState": "removed"}
+    assert analyze.classify_vuln(v) == "package-removed"
+
+
+def test_cve_section_counts(tmp_path):
+    d = _mkhost(str(tmp_path), "h1",
+                vuls={"host": "h1", "vulns": [
+                    {"id": "A", "severity": "critical", "package": "openssl",
+                     "installed": "3.0.17-1~deb12u2", "fixed": None,
+                     "fixedState": 'bookworm-security version: "3.0.22-1~deb12u2"'},
+                    {"id": "B", "severity": "high", "package": "linux-image-6.1.0-54-amd64",
+                     "installed": "6.1.190-1", "fixed": None, "fixedState": "unfixed"},
+                    {"id": "C", "severity": "low", "package": "net-tools",
+                     "installed": "2.10-0.1+deb12u2", "fixed": None,
+                     "fixedState": "ignored: Minor issue"},
+                ]},
+                os_data={"id": "debian", "version": "12",
+                         "kernel": "6.1.0-54-amd64", "arch": "x86_64"})
+    sec = analyze.cve_section(d)
+    assert sec["status"] == "ok"
+    assert sec["total_entries"] == 3
+    assert sec["unique_cves"] == 3
+    assert sec["packages_touched"] == 3
+    assert sec["class_counts"]["update-available"] == 1
+    assert sec["class_counts"]["unfixed"] == 1
+    assert sec["class_counts"]["debian-wont-fix"] == 1
+    assert sec["update_available"]["count"] == 1
+    assert sec["update_available"]["top_packages"] == {"openssl": 1}
+    assert sec["update_available"]["samples"][0]["id"] == "A"
+    assert sec["update_available"]["samples"][0]["fixed"] == "3.0.22-1~deb12u2"
+    assert sec["os"]["kernel"] == "6.1.0-54-amd64"
+
+
+def test_cve_section_no_data(tmp_path):
+    d = _mkhost(str(tmp_path), "h1")
+    assert analyze.cve_section(d) == {"status": "no-data"}
+
+
+# ------------------------------------------------------------- freshness ----
+def test_freshness_section(tmp_path):
+    now = time.time()
+    d = _mkhost(str(tmp_path), "h1",
+                vuls={"host": "h1", "vulns": []},
+                os_data={"id": "debian"},
+                packages={"packages": []},
+                mtimes={"os.latest.json": now - 2 * 3600,
+                        "packages.latest.json": now - 25 * 60})
+    f = analyze.freshness_section(d, now)
+    assert abs(f["os"]["age_hours"] - 2.0) < 0.1
+    assert abs(f["packages"]["age_hours"] - (25 / 60)) < 0.1
+    assert f["vulns_scan"]["age_hours"] is not None
+
+
+def test_freshness_missing_files(tmp_path):
+    d = _mkhost(str(tmp_path), "h1")
+    f = analyze.freshness_section(d, time.time())
+    assert f["os"]["age_hours"] is None
+
+
+# ----------------------------------------------------------- log signals ---
+def _fake_queries(counts, lines=None):
+    def qc(selector, window_s):
+        return counts.get((selector, window_s), 0)
+    def ql(selector, limit=100):
+        return (lines or {}).get(selector, [])
+    return qc, ql
+
+
+def test_log_section_verdicts_and_ips():
+    failed_sel = 'host="h1", job="loki.source.journal.journal" |= "Failed password"'
+    counts = {(failed_sel, 4 * 3600): 30, (failed_sel, 24 * 3600): 60}
+    lines = {failed_sel: [
+        'Nov 15 10:00:01 h1 sshd[123]: Failed password for root from 203.0.113.7 port 22 ssh2',
+        'Nov 15 10:00:02 h1 sshd[124]: Failed password for invalid user admin from 203.0.113.7 port 22 ssh2',
+        'Nov 15 10:00:03 h1 sshd[125]: Failed password for root from 198.51.100.9 port 22 ssh2',
+    ]}
+    qc, ql = _fake_queries(counts, lines)
+    sec = analyze.log_section("h1", qc, ql)
+    assert sec["status"] == "ok"
+    sig = {s["key"]: s for s in sec["signals"]}
+    assert sig["sshd_failed"]["count_24h"] == 60
+    assert sig["sshd_failed"]["verdict"] == "alerte"
+    assert sig["sshd_failed"]["top_ips"][:2] == ["203.0.113.7", "198.51.100.9"]
+    assert sig["enospc"]["count_24h"] == 0
+    assert sig["enospc"]["verdict"] == "aucun"
+
+
+def test_log_section_error_degrades():
+    def qc_boom(selector, window_s):
+        raise OSError("loki down")
+    def ql_boom(selector, limit=100):
+        raise OSError("loki down")
+    sec = analyze.log_section("h1", qc_boom, ql_boom)
+    assert sec["status"] == "error"
+    assert sec["signals"] == []
+
+
+def test_verdict_tiers():
+    assert analyze._verdict(0, [(0, "aucun"), (10, "bruit")]) == "aucun"
+    assert analyze._verdict(5, [(0, "aucun"), (10, "bruit")]) == "bruit"
+    assert analyze._verdict(99, [(0, "aucun"), (10, "bruit")]) == "alerte"
+
+
+# ------------------------------------------------------------------ diff ---
+def _report(hosts):
+    return {"hosts": hosts}
+
+
+def test_diff_and_summary(tmp_path):
+    prev = _report({"h1": {"cve": {"update_available": {"samples": [
+        {"id": "A"}]}},
+        "logs": {"signals": [{"key": "enospc", "verdict": "aucun"}]}}})
+    curr = _report({
+        "h1": {"cve": {"update_available": {"samples": [
+            {"id": "A"}, {"id": "B"}]}},
+            "logs": {"signals": [{"key": "enospc", "verdict": "alerte"}]}},
+        "h2": {"cve": {"update_available": {"samples": []}},
+               "logs": {"signals": []}},
+    })
+    diff = analyze.diff_reports(prev, curr)
+    assert diff["new_hosts"] == ["h2"]
+    assert diff["gone_hosts"] == []
+    assert ("h1", "B") in diff["new_actionable_cves"]
+    assert ("h1", "A") not in diff["new_actionable_cves"]
+    assert any(vc["signal"] == "enospc" and vc["to"] == "alerte"
+              for vc in diff["verdict_changes"])
+    s = analyze.render_summary(curr, diff)
+    assert "new host" in s
+    assert "new actionable CVE" in s
+    assert "enospc" in s

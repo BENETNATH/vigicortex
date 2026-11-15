@@ -49,9 +49,12 @@ a été fait**.
   │ timers systemd :                                                        │
   │   watchtower-digest       horaire   → digest de l'état + baseline       │
   │   watchtower-vulns-detect 15 min    → inventaire → ScanResult → Vuls    │
+  │   watchtower-analyze      15 min    → analyse structurée (triage CVE,   │
+  │                                   │   signaux logs, fraîcheur)          │
   │   watchtower-retention    horaire   → purge 7 j (data + results Vuls)   │
   │                                                                          │
   │ /opt/watchtower/hub/data/<host>/  : *.latest.json + historique horodaté │
+  │ /opt/watchtower/hub/data/analysis/ : latest.json (analyse structurée)   │
   │ /data/watchtower/vuls-data        : DB CVE 15 Go + results/             │
   └──────────────────────────────┬───────────────────────────────────────────┘
                                  │ lecture (digest + Kuma /metrics)
@@ -74,6 +77,7 @@ a été fait**.
 | Hub | Vuls (0.42.0, conteneur) | Serveur de détection CVE, DB CVE ~15 Go sur `/data`, jamais exposé |
 | Hub | `vulns/detect.py` (timer 15 min) | Construit le ScanResult Vuls à partir de l'inventaire dpkg poussé par la cible, l'envoie au serveur local, stocke le résultat enrichi |
 | Hub | `digest/digest.py` (timer horaire) | Croise les derniers rapports par cible (état, vulns, disques) + les partitions du hub lui-même, produit un diff (nouveaux / escalades / levées) et un résumé |
+| Hub | `analysis/analyze.py` (timer 15 min) | Analyse structurée du rapport de chaque cible : **triage CVE Debian-aware** (sépare « mise à jour réellement dispo » du bruit scanner : déjà corrigé, non-backporté, fix en release supérieure), **signaux sécurité dans les logs** (bruteforce SSH, sudo, auth fail, ENOSPC… avec verdicts calibrés pour les fenêtres 4 h / 24 h et l'activité du labo), **fraîcheur des données** (âge des pushes), santé des sondes hub. Sortie `data/analysis/latest.json` + `previous.json` (diffs entre runs) |
 | Hub | `report/actor.py` | Interprète le diff + Kuma et rédige le rapport français |
 | Hub | `report/push_stats.py` | Surveille le volume push par cible (fenêtre glissante) ; ligne « bande passante » au rapport si le seuil est dépassé |
 | Hub | `retention` (timer horaire) | Purge l'historique de push (> 7 j) et les results Vuls ; les `.latest.json` et la baseline ne sont jamais purgés |
@@ -87,8 +91,9 @@ a été fait**.
 | `state` | collecteur cible | 15 min | `state.latest.json` | digest |
 | `packages` | collecteur cible (dpkg-query) | 15 min (**push seulement si l'inventaire a changé**) | `packages.latest.json` | detect.py → Vuls |
 | `disk` | collecteur cible (df) | 15 min | `disk.latest.json` | digest (seuils) |
-| `vuls` | detect.py (résultat Vuls) | 15 min | `vuls.latest.json` (+ horodaté si changé) | digest |
-| logs | Alloy | continu | Loki (rétention 7 j) | requêtes manuelles / futur |
+| `vuls` | detect.py (résultat Vuls) | 15 min | `vuls.latest.json` (+ horodaté si changé) | digest, analyseur |
+| `analysis` | analyseur (hub) | 15 min | `data/analysis/latest.json` (+ `previous.json`) | veille / acteur (lecture directe) |
+| logs | Alloy | continu | Loki (rétention 7 j) | analyseur (signaux sécurité) / requêtes manuelles |
 | moniteurs | Kuma (hub) | continu | Kuma | acteur (/metrics) |
 
 ---
@@ -343,8 +348,8 @@ Décision : la cible **tire** (pull) son client depuis le hub :
   l'auto-update est actif dès l'enrôlement ; le dernier pont manuel
   (`update-rc1-final.sh`, cible 1) a été retiré du repo après migration.
 - **CI** (`.github/workflows/ci.yml`) : tests unitaires hub (digest, report,
-  enrollment — 78) + tous les flows client à chaque push/PR ; rien ne part
-  vers le hub si la suite est rouge.
+  enrollment, analyse — 92) + tous les flows client à chaque push/PR ; rien ne
+  part vers le hub si la suite est rouge.
 
 ---
 
@@ -357,8 +362,8 @@ watchtower/
 │   ├── README.md              ← runbook ops (déploiement, cibles, sécurité)
 │   ├── hub-deploy.sh          ← déploiement idempotent du hub
 │   ├── test_prereqs.sh
-│   └── systemd/               ← 4 unités hub (enrollment, digest, vulns-detect,
-│                                 retention)
+│   └── systemd/               ← 5 unités hub (enrollment, digest, vulns-detect,
+│                                 retention, analyse)
 ├── client/
 │   ├── watchtower-bootstrap.sh← one-shot auto-portant (régénéré, révisé)
 │   ├── watchtower-enroll.sh   ← enrollment + config + timers collecteur/sync
@@ -377,6 +382,8 @@ watchtower/
 │   ├── loki/loki-config.yaml  ← rétention 168 h
 │   ├── enrollment/            ← service (FastAPI) + rétention.py + tests
 │   ├── digest/                ← digest.py + tests
+│   ├── analysis/              ← analyze.py (analyse structurée : triage CVE
+│   │                            Debian-aware + signaux logs + fraîcheur) + tests
 │   ├── report/                ← actor.py (rapport FR) + push_stats.py (bande passante) + tests
 │   ├── vulns/                 ← detect.py (ScanResult → Vuls) + config.toml (requis par le serveur) + tests
 │   └── sensors/               ← kuma-init.py + tests
@@ -388,7 +395,7 @@ watchtower/
 
 | Test | Où | Preuve |
 |---|---|---|
-| `pytest hub/digest hub/report hub/enrollment` | poste dev + **CI** | digest, acteur, push stats, enrollment, rétention, normalisation Vuls, client sync (78 tests) |
+| `pytest hub/digest hub/report hub/enrollment hub/analysis` | poste dev + **CI** | digest, acteur, push stats, enrollment, rétention, analyse (triage CVE Debian, signaux logs, fraîcheur) (92 tests) |
 | `pytest hub/vulns` | poste dev | détection ScanResult → Vuls |
 | `client/test_bootstrap_embed.sh` | poste dev + **CI** | les 9 fichiers embarqués = sources (anti-dérive) |
 | `client/test_bootstrap_interactive.sh` | poste dev + **CI** | 5 scénarios : validation gateway, saisie masquée, terminal absent, guard re-run |

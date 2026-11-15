@@ -223,20 +223,23 @@ if [[ "$IS_ROOT" == "1" ]]; then
   install -m 644 "$WT_HOME/deploy/systemd/watchtower-vulns-detect.timer" /etc/systemd/system/
   install -m 644 "$WT_HOME/deploy/systemd/watchtower-retention.service" /etc/systemd/system/
   install -m 644 "$WT_HOME/deploy/systemd/watchtower-retention.timer" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/watchtower-analyze.service" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/watchtower-analyze.timer" /etc/systemd/system/
   chown -R "$WT_USER:$WT_USER" "$WT_HOME/hub/data" "$WT_HOME/hub/enrollment/.venv"
   systemctl daemon-reload
   systemctl enable --now watchtower-enrollment.service
   systemctl enable --now watchtower-digest.timer
   systemctl enable --now watchtower-vulns-detect.timer
   systemctl enable --now watchtower-retention.timer
+  systemctl enable --now watchtower-analyze.timer
   # enable --now ne fait RIEN si le service tourne déjà : un deploy qui
   # change le code (hub/) ou une unité doit donc redémarrer les unités, sinon
   # l'ancien code reste en mémoire et le repo diverge du live.
   systemctl restart watchtower-enrollment.service
-  systemctl restart watchtower-digest.timer watchtower-vulns-detect.timer watchtower-retention.timer
+  systemctl restart watchtower-digest.timer watchtower-vulns-detect.timer watchtower-retention.timer watchtower-analyze.timer
   sleep 2
 else
-  log "mode non-root : unités systemd non installées (enrollment/digest/vulns-detect/retention)"
+  log "mode non-root : unités systemd non installées (enrollment/digest/vulns-detect/retention/analyze)"
 fi
 
 # ---------------------------------------------------------------- 9. smoke

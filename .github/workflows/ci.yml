@@ -28,7 +28,7 @@ jobs:
           hub/enrollment/.venv/bin/pip install -r hub/enrollment/requirements.txt
 
       - name: "unit tests (hub: digest, report, enrollment)"
-        run: hub/enrollment/.venv/bin/python -m pytest hub/digest hub/report hub/enrollment -q
+        run: hub/enrollment/.venv/bin/python -m pytest hub/digest hub/report hub/enrollment hub/analysis -q
 
       - name: client flows
         run: |
