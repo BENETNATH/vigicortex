@@ -68,6 +68,19 @@ def test_classify_trixie_only():
     assert analyze.classify_vuln(v) == "unfixable-release"
 
 
+def test_classify_lineage_conflict():
+    # Faux positif réel : CVEs samba mappées sur le binaire libldb2, fixed
+    # = version du SOURCE samba (2:4.17.12+dfsg-0+deb12u4) alors que le
+    # binaire installé 2:2.6.2+samba4.17.12+dfsg-0+deb12u4 porte déjà ce fix.
+    v = {"id": "CVE-2026-58222", "severity": "high", "package": "libldb2",
+         "installed": "2:2.6.2+samba4.17.12+dfsg-0+deb12u4", "fixed": None,
+         "fixedState": 'bookworm-security version: "2:4.17.12+dfsg-0+deb12u4"'}
+    assert analyze.classify_vuln(v) == "fixed"
+    # un fixed différent (pas embarqué) reste bien actionnable
+    v["fixedState"] = 'bookworm-security version: "2:4.17.13+dfsg-0+deb12u5"'
+    assert analyze.classify_vuln(v) == "update-available"
+
+
 def test_classify_rpm_style_fixed_field():
     v = {"id": "CVE-3", "severity": "high", "package": "bash",
          "installed": "5.2.15", "fixed": "5.2.37", "fixedState": ""}

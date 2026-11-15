@@ -153,17 +153,32 @@ def classify_vuln(v: dict) -> str:
     m = _BS_RE.search(fs) or _BR_RE.search(fs)
     if m:
         fixed_v = m.group(1)
-        if vercmp(inst, fixed_v) < 0:
+        if vercmp(inst, fixed_v) < 0 and not _lineage_conflict(inst, fixed_v):
             return "update-available"
         return "fixed"
     fixed = v.get("fixed")
     if fixed:
-        if vercmp(inst, fixed) < 0:
+        if vercmp(inst, fixed) < 0 and not _lineage_conflict(inst, fixed):
             return "update-available"
         return "fixed"
     if fs.startswith("upstream fixed"):
         return "unfixable-release"
     return "unknown"
+
+
+def _lineage_conflict(inst: str, fixed: str) -> bool:
+    """Le « fixed » est-il une version d'une autre lignée, déjà embarquée
+    dans la version installée ?
+
+    Cas réel observé : les CVEs samba sont mappées sur le binaire libldb2
+    avec le fixedState bookworm-security « 2:4.17.12+dfsg-0+deb12u4 »
+    (version du SOURCE samba), alors que le binaire installé est
+    « 2:2.6.2+samba4.17.12+dfsg-0+deb12u4 » — qui porte déjà cette
+    révision. vercmp dit inst < fixed (2.6… < 4.17…) : faux positif.
+    """
+    _, inst_up, _ = _epoch_up_rev(inst)
+    _, fixed_up, _ = _epoch_up_rev(fixed)
+    return len(fixed_up) >= 6 and fixed_up in inst_up
 
 
 def _read_json(path):
