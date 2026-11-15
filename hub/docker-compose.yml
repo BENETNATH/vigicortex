@@ -16,7 +16,13 @@ services:
     restart: unless-stopped
 
   kuma:
-    image: louislam/uptime-kuma:latest
+    # Image PINNÉE : :latest + `compose pull` à chaque hub-deploy recréerait
+    # le conteneur à chaque nouvelle sortie — mise à jour silencieuse de
+    # l'API/UI impossible à tracer. Version courante (15/11/2026) : 1.23.17.
+    # À trancher : aucun moniteur cible n'est créé (kuma-init fait admin+key
+    # seulement) → /metrics n'expose aucun monitor_status tant qu'un
+    # moniteur n'existe pas dans l'UI.
+    image: louislam/uptime-kuma:1.23.17
     container_name: wt-kuma
     environment:
       - DB_FILENAME=/app/data/kuma.db
