@@ -59,4 +59,19 @@ python3 "$CLIENT_DIR/alloy/gen_alloy.py" generate "$conf" \
     exit 1
   }
 
-echo "PASS: HCL généré (journal + 2 fichiers + app + 2 docker) parsé par le vrai Alloy"
+# 2e passe : validation du SCHÉMA des composants. « alloy fmt » ne checke
+# que la syntaxe HCL2 ; c'est « alloy validate » (ou la charge réelle) qui
+# rejette les attributs/blocs inconnus — ex. 2026-11-15 : `labels` dans
+# loki.source.file, refusé (« unrecognized attribute name »), alors que
+# la config était syntaxiquement correcte.
+"$ALLOY_BIN" validate "$WORK/gen.hcl" > "$WORK/validate.out" 2> "$WORK/validate.err" \
+  || {
+    echo "FAIL: la config générée ne passe pas « alloy validate » (schéma composants)"
+    echo "      (rappel : loki.source.file n'a pas d'attribut labels ; un label passe"
+    echo "       par loki.process + stage.static_labels ; les stages sont des blocs"
+    echo "       étiquetés stage.<type>, pas une liste stage = [...])"
+    cat "$WORK/validate.out" "$WORK/validate.err"
+    exit 1
+  }
+
+echo "PASS: HCL généré (journal + 2 fichiers + app + 2 docker) parsé et VALIDÉ (schéma) par le vrai Alloy"

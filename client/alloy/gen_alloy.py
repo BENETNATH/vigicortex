@@ -36,23 +36,46 @@ def parse_log_sources(text):
 
 
 def _file_block(name, paths, app):
-    """Un bloc loki.source.file : targets [+ label app] -> hub.
+    """Un bloc loki.source.file, + loki.process (static_labels) si label app.
 
     Piège HCL2 : une liste d'expressions exige une virgule APRÈS chaque
     élément, DERNIER INCLUS (contrairement au Python/JSON). Un dernier
     élément sans virgule = « missing ',' in expression list » à la charge.
+
+    Piège schéma : loki.source.file n'accepte PAS d'attribut `labels`
+    (seuls les sources journal/docker l'ont). Le label app passe par un
+    loki.process interposé : stage.static_labels { values = { app = "x" } }
+    (bloc étiqueté par type de stage — pas `stage = [...]`, pas `label.set`,
+    qui sont des syntaxes promtail/Loki refusées par Alloy). « alloy fmt »
+    ne vérifie que la SYNTAXE ; c'est « alloy validate » (ou la charge)
+    qui rejette les attributs/blocs inconnus.
     """
     targets = '\n'.join('    {__path__ = "%s"},' % p for p in paths)
-    labels = ''
-    if app:
-        labels = '  labels = { app = "%s" }\n' % app
+    if not app:
+        return (
+            'loki.source.file "%s" {\n'
+            '  targets = [\n'
+            '%s\n'
+            '  ]\n'
+            '  forward_to = [loki.write.hub.receiver]\n'
+            '}\n' % (name, targets)
+        )
     return (
-        'loki.source.file "%s" {\n'
+        'loki.source.file "%s_src" {\n'
         '  targets = [\n'
         '%s\n'
         '  ]\n'
-        '%s  forward_to = [loki.write.hub.receiver]\n'
-        '}\n' % (name, targets, labels)
+        '  forward_to = [loki.process.%s.receiver]\n'
+        '}\n'
+        '\n'
+        'loki.process "%s" {\n'
+        '  forward_to = [loki.write.hub.receiver]\n'
+        '  stage.static_labels {\n'
+        '    values = {\n'
+        '      app = "%s",\n'
+        '    }\n'
+        '  }\n'
+        '}\n' % (name, targets, name, name, app)
     )
 
 
