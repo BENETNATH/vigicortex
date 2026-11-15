@@ -35,7 +35,15 @@ nsrc="$("$PY" -c 'import json,sys;print(len(json.load(sys.stdin)))' <<<"$parsed"
 hcl="$("$PY" "$GEN" generate "$WORK/conf" --host testhost --loki-url http://loki:3100)"
 echo "$hcl" | grep -q 'loki.source.journal "journal"' && ok "gen journal" || bad "gen journal"
 echo "$hcl" | grep -q '__path__ = "/var/log/audit/audit.log"' && ok "gen files (sans app)" || bad "gen files"
-echo "$hcl" | grep -q 'loki.source.file "myapp"' && ok "gen bloc par app (myapp)" || bad "gen bloc par app"
+# la source app est un bloc myapp_src câblé sur loki.process "myapp"
+# (stage.static_labels) — le nom du bloc n'est PAS l'app (fix 2026-11-15 :
+# loki.source.file n'a pas d'attribut labels)
+if echo "$hcl" | grep -q 'loki.source.file "myapp_src"' \
+   && echo "$hcl" | grep -q 'forward_to = \[loki.process.myapp.receiver\]'; then
+  ok "gen bloc par app (myapp → loki.process)"
+else
+  bad "gen bloc par app"
+fi
 echo "$hcl" | grep -q 'app = "myapp"' && ok "gen label app" || bad "gen label app"
 echo "$hcl" | grep -q 'loki.source.docker "containers"' && ok "gen docker" || bad "gen docker"
 echo "$hcl" | grep -q 'loki.write "hub"' && ok "gen loki.write" || bad "gen loki.write"
