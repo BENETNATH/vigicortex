@@ -122,7 +122,7 @@ Le script est **idempotent** (re-lançable : pull + up + enable). Il :
 6. lance le stack compose (loki, kuma, vuls, gateway)
 7. initialise Kuma (idempotent : compte admin + clé API « digest »)
 8. installe les unités systemd (enrollment, digest horaire, vulns-detect
-   15 min, rétention horaire)
+   15 min, analyse structurée 15 min, rétention horaire)
 9. smoke tests de bout en bout (8790, gateway 401 sur /loki, loki, kuma,
    les 4 timers)
 
@@ -242,10 +242,11 @@ enrollment/.venv/bin/python report/actor.py report \
 ## Ops courantes (Hermes du hub)
 
 ```bash
-# État du stack (4 conteneurs + 4 timers/services systemd)
+# État du stack (4 conteneurs + 5 timers/services systemd)
 docker ps --filter name=wt-
 systemctl is-active watchtower-enrollment \
-  watchtower-digest.timer watchtower-vulns-detect.timer watchtower-retention.timer
+  watchtower-digest.timer watchtower-vulns-detect.timer \
+  watchtower-analyze.timer watchtower-retention.timer
 
 # Dernier rapport digest (baseline) + rapport FR de l'acteur
 cat /opt/watchtower/hub/data/_last_report.json
@@ -258,6 +259,11 @@ cat /opt/watchtower/hub/data/_last_report.json
 /opt/watchtower/hub/enrollment/.venv/bin/python /opt/watchtower/hub/vulns/detect.py \
   --data-dir /opt/watchtower/hub/data
 systemctl start watchtower-vulns-detect && journalctl -u watchtower-vulns-detect --no-pager | tail
+
+# Analyse structurée (triage CVE Debian-aware + signaux logs + fraîcheur) :
+# latest.json est 640 watchtower:watchtower — lecture hermes via `sg watchtower`
+sg watchtower -c 'cat /opt/watchtower/hub/data/analysis/latest.json'
+systemctl start watchtower-analyze && journalctl -u watchtower-analyze --no-pager | tail
 
 # Prévisualiser la rétention avant purge (rien n'est supprimé) :
 /opt/watchtower/hub/enrollment/.venv/bin/python /opt/watchtower/hub/enrollment/retention.py \
@@ -305,7 +311,7 @@ cd /opt/watchtower && sudo git pull && sudo bash deploy/hub-deploy.sh
 ```
 
 Le deploy est idempotent : compose (images pinnées), venv, init Kuma,
-installation des unités **+ redémarrage** d'enrollment et des 3 timers —
+installation des unités **+ redémarrage** d'enrollment et des 4 timers —
 sans ce redémarrage, un pull qui change `hub/` laisserait l'ancien code en
 mémoire et le live divergerait du repo (fix `d1e984e`).
 
