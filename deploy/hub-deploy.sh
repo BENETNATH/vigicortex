@@ -236,7 +236,8 @@ WT_KUMA_PASSWORD="$KUMA_PASS" enrollment/.venv/bin/python sensors/kuma-init.py |
 sync_alert_env() {
   local src="${WATCHTOWER_HERMES_ENV:-/home/hermes/.hermes/.env}"
   local dst="$WT_HOME/hub/alert.env"
-  local k
+  local k v q sq
+  sq="'"
   {
     echo "# Watchtower hub — alertes : email (EMAIL_*) + repli Matrix (MATRIX_*) — 600 watchtower:watchtower, hors git"
     echo "# Synchronisé par hub-deploy.sh depuis : $src"
@@ -244,7 +245,17 @@ sync_alert_env() {
     for k in EMAIL_SMTP_HOST EMAIL_SMTP_PORT EMAIL_ADDRESS EMAIL_PASSWORD \
              WATCHTOWER_ALERT_TO WATCHTOWER_CRITICAL_TO \
              MATRIX_URL MATRIX_USER MATRIX_PASSWORD MATRIX_ROOM; do
-      echo "${k}=$(val_of "$src" "$k")"
+      # Valeur entre guillemets simples : alert.env est lu par les deux
+      #   - systemd EnvironmentFile= (retire les quotes, zéro expansion
+      #     shell — > < ; & y sont sans effet),
+      #   - le smoke manuel `set -a; source alert.env` — une valeur sans
+      #     quotes contenant > < ; & (ex. un mot de passe) casse le source :
+      #     la variable est tronquée et le reste parsé en redirections
+      #     (observé 16/11 : EMAIL_PASSWORD tronqué à 6 car, EACCES).
+      # Une ' embarquée est échappée '\'' (POSIX).
+      v="$(val_of "$src" "$k")"
+      q="${v//$sq/$sq\\$sq$sq}"
+      echo "${k}='${q}'"
     done
   } > "$dst"
   chown "$WT_USER:$WT_USER" "$dst"
