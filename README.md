@@ -401,6 +401,15 @@ l'.env Hermes (même serveur/expéditeur/mot de passe que l'email de Hermes,
 - **Deploy** : `sync_alert_env` synchronise `EMAIL_*` + `WATCHTOWER_*_TO` +
   `MATRIX_*` de l'.env Hermes vers `alert.env` ; plus de préservation
   `ROCKETCHAT_*` (le repli RC est retiré du code).
+- **État (16 nov. 2026) — email seul** : le serveur Matrix de l'organisation
+  (`tchat.unistra.fr`) est **SSO-only CAS** (flows `m.login.cas` /
+  `m.login.sso`, aucun `m.login.password`) et **l'inscription est fermée**
+  (vérifié par sondage de l'API client) : aucune identité bot n'y est
+  possible sans admin (pas de compte service ni de registration token
+  disponibles). Décision : **le repli Matrix reste inactif**
+  (`MATRIX_*` vides) ; si l'email est down, les alertes restent en pending
+  et retrient (aucune perte). Activation du repli = 4 lignes d'env dès que
+  l'identité bot existe (homeserver administrable ou compte service DSI).
 
 ---
 
