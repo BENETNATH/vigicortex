@@ -7,7 +7,7 @@ quelque chose a changé (nouveau risque, alerte disque, changement d'état,
 nouveau/disparu host) — pour ne pas spamer. `--always` force l'envoi (la
 fréquence du timer est alors l'anti-spam).
 
-Pure stdlib. Variables email : voir mail.py (SMTP_*, WATCHTOWER_ALERT_TO).
+Pure stdlib. Variables email : voir mail.py (EMAIL_*, WATCHTOWER_ALERT_TO).
 
 Usage :
   report_mail.py run --data-dir <dir> [--kuma-url ... --kuma-key ...]

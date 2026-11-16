@@ -226,34 +226,30 @@ log "Kuma ready"
 WT_KUMA_PASSWORD="$KUMA_PASS" enrollment/.venv/bin/python sensors/kuma-init.py || die "init Kuma échouée"
 
 # ---------------------------------------------------------------- 8. systemd
-# Synchronise la config email (SMTP_*) de l'.env Hermes vers
-# $WT_HOME/hub/alert.env — le fichier que les units d'alerte chargent
+# Synchronise la config des canaux d'alerte de l'.env Hermes vers
+# $WT_HOME/hub/alert.env — le fichier que les unités d'alerte chargent
 # (EnvironmentFile), sous l'utilisateur watchtower qui ne PEUT PAS lire
-# l'.env Hermes (ProtectHome + droits). L'.env Hermes est la source ; le repli
-# RC n'est pas re-sync (le token du bot reste chez Hermes) : pour l'activer,
-# ajouter ROCKETCHAT_URL/TOKEN/CHANNEL à alert.env à la main.
+# l'.env Hermes (ProtectHome + droits). L'.env Hermes est la source.
+#   email (primaire) : les MÊMES balises EMAIL_* que l'infra email de
+#     Hermes (pas de duplication SMTP) + WATCHTOWER_*_TO (destinataires).
+#   Matrix (repli, D21) : MATRIX_URL/USER/PASSWORD/ROOM.
 sync_alert_env() {
   local src="${WATCHTOWER_HERMES_ENV:-/home/hermes/.hermes/.env}"
   local dst="$WT_HOME/hub/alert.env"
   local k
   {
-    echo "# Watchtower hub — alertes email (SMTP) + repli RC — 600 watchtower:watchtower, hors git"
+    echo "# Watchtower hub — alertes : email (EMAIL_*) + repli Matrix (MATRIX_*) — 600 watchtower:watchtower, hors git"
     echo "# Synchronisé par hub-deploy.sh depuis : $src"
     echo "# (mis à jour le $(date -u +%Y-%m-%dT%H:%M:%SZ)) — remplir l'.env Hermes puis re-déployer"
-    for k in SMTP_HOST SMTP_PORT SMTP_USER SMTP_FROM SMTP_PASS WATCHTOWER_ALERT_TO WATCHTOWER_CRITICAL_TO; do
+    for k in EMAIL_SMTP_HOST EMAIL_SMTP_PORT EMAIL_ADDRESS EMAIL_PASSWORD \
+             WATCHTOWER_ALERT_TO WATCHTOWER_CRITICAL_TO \
+             MATRIX_URL MATRIX_USER MATRIX_PASSWORD MATRIX_ROOM; do
       echo "${k}=$(val_of "$src" "$k")"
     done
-    if [[ -f "$dst" ]]; then
-      local v
-      for k in ROCKETCHAT_URL ROCKETCHAT_TOKEN ROCKETCHAT_CHANNEL; do
-        v="$(grep -E "^${k}=" "$dst" 2>/dev/null | head -n1 || true)"
-        [[ -n "$v" ]] && echo "$v"
-      done
-    fi
   } > "$dst"
   chown "$WT_USER:$WT_USER" "$dst"
   chmod 600 "$dst"
-  log "alert.env synchronisé (email) dans $dst"
+  log "alert.env synchronisé (email + Matrix) dans $dst"
 }
 mkdir -p "$WT_HOME/hub/data"
 if [[ "$IS_ROOT" == "1" ]]; then

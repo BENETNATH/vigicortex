@@ -10,8 +10,8 @@ Group=watchtower
 # 027 : les fichiers data/ restent écrits par le groupe.
 UMask=027
 WorkingDirectory=/opt/watchtower/hub
-# Secrets email (SMTP_*) dans alert.env (600 watchtower:watchtower, hors git)
-# — synchronisé par hub-deploy.sh depuis l'.env Hermes.
+# Secrets email (EMAIL_*) dans alert.env (600 watchtower:watchtower, hors
+# git) — synchronisé par hub-deploy.sh depuis l'.env Hermes.
 EnvironmentFile=-/opt/watchtower/hub/alert.env
 ExecStart=/opt/watchtower/hub/enrollment/.venv/bin/python /opt/watchtower/hub/alert/report_mail.py run --data-dir /opt/watchtower/hub/data
 StandardOutput=journal

@@ -3,7 +3,7 @@
 
 Surveille les partitions des cibles (push) ET du hub (local), et notifie par
 email les NOUVELLES alertes (franchisse de seuil ou escalade warn→critical)
-+ les levées (retour sous le seuil). Repli RC si email down.
++ les levées (retour sous le seuil). Repli Matrix si email down (D21).
 
 Une partition n'est re-notifiée qu'à la franchisse/escalade de niveau : tant
 qu'elle reste au même niveau, pas de rebrame horaire. Les levées sont notifiées
@@ -15,7 +15,8 @@ une fois, puis retirées de l'état.
 
 Seuils : WATCHTOWER_DISK_WARN_PCT (défaut 85), WATCHTOWER_DISK_CRIT_PCT (95) —
 MÊME liste de pseudo-FS/loop que le collecteur et le digest.
-Variables email : voir mail.py (SMTP_*, WATCHTOWER_ALERT_TO, ...).
+Variables email : voir mail.py (EMAIL_*, WATCHTOWER_ALERT_TO, ...) ;
+repli Matrix : voir matrix.py (MATRIX_*).
 
 Usage :
   disk_alert.py run --data-dir <dir> [--dry-run]
@@ -147,18 +148,18 @@ def build_message(alerts: dict, cleared: list) -> tuple[str, str]:
 
 
 # ------------------------------------------------------------------ run ----
-def run(data_dir: str, dry_run: bool = False, smtp_send_fn=None, rc_post_fn=None,
-        now: float | None = None) -> int:
+def run(data_dir: str, dry_run: bool = False, smtp_send_fn=None,
+        fallback_post_fn=None, now: float | None = None) -> int:
     """Un tour : comparer l'état disque courant à l'état livré, notifier les
     changements (nouvelles/escalade + levées), retry des pending.
 
-    Livraison : SMTP d'abord, repli RC. Retourne 0 (même « rien ») ; les
-    échecs de livraison mettent en pending (retry au run suivant)."""
+    Livraison : email d'abord, repli Matrix (D21). Retourne 0 (même « rien ») ;
+    les échecs de livraison mettent en pending (retry au run suivant)."""
     if smtp_send_fn is None:
         smtp_send_fn = lambda text, subject: mail.send(subject, text, level="warn")
-    if rc_post_fn is None:
-        from notify import rc_post as _rc_post
-        rc_post_fn = _rc_post
+    if fallback_post_fn is None:
+        from matrix import post as _matrix_post
+        fallback_post_fn = _matrix_post
 
     now = now if now is not None else _now_s()
     state = purge_state(load_state(data_dir), now)
@@ -205,12 +206,12 @@ def run(data_dir: str, dry_run: bool = False, smtp_send_fn=None, rc_post_fn=None
         smtp_send_fn(text, subject)
         via = "smtp"
     except Exception as e:
-        print(f"[warn] SMTP : {e}")
+        print(f"[warn] email : {e}")
         try:
-            rc_post_fn(text)
-            via = "rc"
+            fallback_post_fn(text)
+            via = "matrix"
         except Exception as e2:
-            print(f"[warn] RC (repli) : {e2}")
+            print(f"[warn] Matrix (repli) : {e2}")
 
     if via:
         for k, a in to_alert.items():
@@ -232,7 +233,7 @@ def run(data_dir: str, dry_run: bool = False, smtp_send_fn=None, rc_post_fn=None
         # les levées restent suivies : re-notifiées au run suivant tant que
         # l'envoi échoue (elles n'ont pas encore été confirmées).
         print(f"disk_alert: {len(to_alert)} alerte(s) + {len(cleared)} levée(s) "
-              f"en attente (SMTP+RC down), retry au run suivant")
+              f"en attente (email+Matrix down), retry au run suivant")
     save_state(data_dir, state)
     return 0
 

@@ -11,7 +11,7 @@ Trois propriétés fondamentales :
   lecture seule. Les VMs restent sous gestion de l'admin réseau (sshd durci,
   comptes AD) — rien n'est modifié de leur côté.
 - **Une seule interface : le bot Hermes** — les alertes partent **par email**
-  (SMTP), Rocket.Chat en repli. Pas de dashboard web.
+  (SMTP), Matrix en repli (D21). Pas de dashboard web.
 
 Le [runbook d'exploitation](deploy/README.md) (déploiement, cibles, ops,
 rétention, sécurité) est le document de référence pour l'administration
@@ -52,7 +52,7 @@ a été fait**.
   │   watchtower-analyze      15 min    → analyse structurée (triage CVE,   │
   │                                   │   signaux logs, fraîcheur)          │
   │   watchtower-retention    horaire   → purge 7 j (data + results Vuls)   │
-  │   watchtower-alert        15 min    → CVE : alerte email (repli RC)     │
+  │   watchtower-alert        15 min    → CVE : alerte email (repli Matrix) │
   │   watchtower-disk-alert   15 min    → disques : seuil + levées (email)  │
   │   watchtower-report-mail  quotidien → état des lieux par email         │
   │                                                                          │
@@ -64,7 +64,7 @@ a été fait**.
                                  ▼
   BOT HERMES (agent de supervision)
   alertes FR : nouveaux risques · disques au-dessus des seuils ·
-  moniteurs DOWN · levées — envoyées par email (SMTP, repli RC)
+  moniteurs DOWN · levées — envoyées par email (SMTP, repli Matrix)
 ```
 
 ### Ce qui tourne où
@@ -84,7 +84,7 @@ a été fait**.
 | Hub | `report/actor.py` | Interprète le diff + Kuma et rédige le rapport français |
 | Hub | `report/push_stats.py` | Surveille le volume push par cible (fenêtre glissante) ; ligne « bande passante » au rapport si le seuil est dépassé |
 | Hub | `retention` (timer horaire) | Purge l'historique de push (> 7 j) et les results Vuls ; les `.latest.json` et la baseline ne sont jamais purgés |
-| Hermes | bot de supervision | Fait tourner l'acteur et poste le rapport dans le groupe RC « Alertes-hermes » |
+| Hermes | bot de supervision | Fait tourner l'acteur ; veille + rapports riches (dialogue opérateur : CLI) |
 
 ### Flux de données
 
@@ -117,7 +117,7 @@ rebram.
 - **État services** — transitions up → down (et retour).
 
 L'acteur rédige le rapport FR (sections par cible + « Hub de supervision »)
-et l'envoi part **par email** (SMTP) — Rocket.Chat en repli si SMTP est indisponible.
+et l'envoi part **par email** (SMTP) — Matrix en repli si l'email est indisponible.
 
 ---
 
@@ -209,15 +209,15 @@ Fenêtre 7 jours, alignée sur la rétention Loki (`retention_period: 168h`) :
 ### D10 — Alerte à la franchisse, pas de rebram horaire
 Les seuils (disques 85/95 %, env `WATCHTOWER_DISK_*_PCT`) alertent au
 **franchissement** (nouveau ou escalade) et signalent la **levée** au retour
-sous le seuil. Tant que le niveau ne change pas, le groupe RC n'est pas
-respammé à chaque run horaire.
+sous le seuil. Tant que le niveau ne change pas, le destinataire n'est pas
+respammé à chaque run.
 
 ### D11 — Toute l'interface opérateur = le bot Hermes (révisé par D20)
 Pas de dashboard web. À l'origine, tout partait dans le groupe RC
 « Alertes-hermes » (le bot faisait tourner l'acteur et y postait le rapport FR,
 via un patch du plugin RC pour autoriser les messages du bot, même compte
 humain/bot). **Révisé par D20** : les alertes partent désormais par email
-(SMTP), Rocket.Chat conservé en repli.
+(SMTP) — le repli Rocket.Chat a été remplacé par Matrix (D21).
 
 ### D12 — Secrets : hors git, hors messages
 - Hub : `/root/watchtower-hub-secrets.env` (mode 600) — htpasswd gateway,
@@ -268,7 +268,7 @@ grosses quantités. Trois règles :
   glissante (1 h) ; l'acteur ajoute une ligne « bande passante » au rapport
   FR **uniquement si** une cible dépasse le seuil
   (`WATCHTOWER_PUSH_THRESHOLD_MB`, défaut 10 Mo/1 h) — télémétrie discrète
-  sinon, le groupe RC reste des faits/alertes. CLI pour l'inspection manuelle :
+  sinon, le canal d'alertes (email) reste des faits/alertes. CLI pour l'inspection manuelle :
   `push_stats.py --data-dir <dir> [--window 3600] [--json]`.
 
 ### D17 — Vuls server : config requise + image pinnée (trouvé 14 nov. 2026)
@@ -316,7 +316,7 @@ attend donc, outre `packages`, un champ **`srcPackages`** :
   avant, le même contrat sans `srcPackages` donnait 0.
 - Conséquence normalisation : le moteur vuls2 fournit la version corrigée
   dans `affectedPackages[].fixedIn` → alimente `fixed` du schéma digest
-  (affiché « fix : … » dans le rapport RC) ; `fixedState` = « fixed »
+  (affiché « fix : … » dans le rapport email) ; `fixedState` = « fixed »
   (fix connue) / « unfixed » (aucune fix dans la DB).
 
 ### D19 — Mise à jour auto du client : la cible tire son client du hub (14 nov. 2026)
@@ -366,23 +366,41 @@ canal de dialogue opérateur passe au CLI.
   jamais un job — l'alerte reste en pending, retry au run suivant.
 - **Trois notifieurs** (tous sous l'utilisateur `watchtower`) :
   - `watchtower-alert` (15 min) — CVE : nouveaux risques / escalades,
-    email-premier, repli RC.
+    email-premier, repli Matrix (D21).
   - `watchtower-disk-alert` (15 min) — disques cibles ET hub : alerte au
     franchissement (85/95 %) et signal de **levée** ; dedup par niveau
     (pas de rebram), état dans `alerts/disk_state.json`.
   - `watchtower-report-mail` (quotidien) — état des lieux ; ne s'exprime que si
     quelque chose a changé (ou `--always`).
-- **Config** : `SMTP_*` + `WATCHTOWER_ALERT_TO` / `WATCHTOWER_CRITICAL_TO`
-  vivent dans l'.env Hermes (source de vérité). `hub-deploy.sh` les
-  synchronise dans `/opt/watchtower/hub/alert.env` (mode 600
-  `watchtower:watchtower`, hors git) que les unités chargent via
-  `EnvironmentFile` — l'utilisateur `watchtower` ne pouvant pas lire
-  directement l'.env Hermes (ProtectHome + droits). Le repli RC n'est pas
-  re-sync depuis l'.env Hermes : pour l'activer, renseigner `ROCKETCHAT_*`
-  dans `alert.env`.
+- **Config** : les balises `EMAIL_*` de l'.env Hermes (même infra SMTP que
+  l'email de Hermes — pas de duplication, cf. D21) +
+  `WATCHTOWER_ALERT_TO` / `WATCHTOWER_CRITICAL_TO` + repli Matrix
+  (`MATRIX_URL/USER/PASSWORD/ROOM`) vivent dans l'.env Hermes (source de
+  vérité). `hub-deploy.sh` les synchronise dans
+  `/opt/watchtower/hub/alert.env` (mode 600 `watchtower:watchtower`, hors
+  git) que les unités chargent via `EnvironmentFile` — l'utilisateur
+  `watchtower` ne pouvant pas lire directement l'.env Hermes
+  (ProtectHome + droits).
 - **Dedup** : chaque notifieur tient son propre état (`alerts/state.json`,
   `alerts/disk_state.json`) — livré / pending, rétention 7 j, pending borné
   à 24 h. On n'alerte qu'au franchissement / à l'escalade / à la levée.
+
+### D21 — Repli Rocket.Chat → Matrix + réutilisation du SMTP Hermes (16 nov. 2026)
+Suite de D20 : le repli d'alerte passe de Rocket.Chat à **Matrix** (mêmes
+douleurs que le primaire d'alors, et le dialogue opérateur était déjà passé
+au CLI — le repli RC ne servait plus que de secours). Et la config SMTP n'est
+**pas dupliquée** : les notifeurs réutilisent les balises `EMAIL_*` de
+l'.env Hermes (même serveur/expéditeur/mot de passe que l'email de Hermes,
+`EMAIL_ADDRESS` sert d'expéditeur ET de login SMTP).
+- **Canal** `hub/alert/matrix.py` : stdlib (urllib), stateless — un run =
+  login (`m.login.password`) + envoi du message (`PUT /rooms/{id}/send/…`) ;
+  room ID (`!…:serveur`) ou alias (`#…:serveur`, résolu via le directory) ;
+  corps borné à 4000 caractères. Absent des env = repli inactif (l'email
+  reste le canal primaire ; les alertes down restent en pending, pas de
+  perte).
+- **Deploy** : `sync_alert_env` synchronise `EMAIL_*` + `WATCHTOWER_*_TO` +
+  `MATRIX_*` de l'.env Hermes vers `alert.env` ; plus de préservation
+  `ROCKETCHAT_*` (le repli RC est retiré du code).
 
 ---
 

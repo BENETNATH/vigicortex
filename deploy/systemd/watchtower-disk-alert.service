@@ -11,7 +11,7 @@ Group=watchtower
 # le groupe.
 UMask=027
 WorkingDirectory=/opt/watchtower/hub
-# Secrets email (SMTP_*) + repli RC (ROCKETCHAT_*) dans alert.env (600
+# Secrets email (EMAIL_*) + repli Matrix (MATRIX_*) dans alert.env (600
 # watchtower:watchtower, hors git) — synchronisé par hub-deploy.sh depuis
 # l'.env Hermes. Le fichier est facultatif (signe -) : sans lui, les alertes
 # restent en pending (retry au run suivant), jamais bloquantes.

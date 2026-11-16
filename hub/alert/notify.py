@@ -3,21 +3,22 @@
 
 Lit le dernier push vuls de chaque cible (vuls.latest.json), re-classe via
 analyze.classify_vuln (la SEULE source de vérité du triage), et notifie par
-email (SMTP) — repli Rocket.Chat si SMTP est down/non configuré — les
+email (SMTP) — repli Matrix si l'email est down/non configuré (D21) — les
 NOUVELLES CVE « update-available » (la seule catégorie actionnable via apt).
 
 État (dedup + retry) dans <data-dir>/alerts/state.json :
   delivered : host|CVE -> {ts, via}   (rétention 7 j, purgée à l'écriture)
   pending   : host|CVE -> {first, attempts} (cap 24 h, puis abandonné + log)
-Une CVE n'est marquée delivered qu'après une vraie livraison (SMTP OU RC) ;
-les deux canaux down => reste pending, réessayée au run suivant.
+Une CVE n'est marquée delivered qu'après une vraie livraison (email OU
+Matrix) ; les deux canaux down => reste pending, réessayée au run suivant.
 
 Variables d'env (EnvironmentFile de l'unité — jamais dans les logs) :
-  SMTP_HOST, SMTP_PORT, SMTP_FROM, WATCHTOWER_ALERT_TO   (To, virgule-séparé)
-  [SMTP_USER, SMTP_PASS]  (auth ; STARTTLS si port != 465, SMTP_SSL si 465)
+  EMAIL_SMTP_HOST, EMAIL_SMTP_PORT, EMAIL_ADDRESS, EMAIL_PASSWORD
+  (mêmes balises que l'.env Hermes — voir mail.py)
+  WATCHTOWER_ALERT_TO   (To, virgule-séparé)
   [WATCHTOWER_CRITICAL_TO]  destinataires supplémentaires pour les critiques
-  Repli RC (optionnel) : ROCKETCHAT_URL, ROCKETCHAT_TOKEN, ROCKETCHAT_CHANNEL
-  (TID, ex. !xxxx) — absent, le repli est inactif.
+  Repli Matrix (optionnel) : MATRIX_URL, MATRIX_USER, MATRIX_PASSWORD,
+  MATRIX_ROOM — absent, le repli est inactif (voir matrix.py).
 
 Usage :
   notify.py run --data-dir <dir> [--dry-run]
@@ -27,8 +28,6 @@ import json
 import os
 import re
 import sys
-import urllib.error
-import urllib.request
 from datetime import datetime, timezone
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -37,6 +36,7 @@ sys.path.insert(0, os.path.join(_HERE, "..", "analysis"))
 
 import analyze  # noqa: E402
 import mail     # noqa: E402
+import matrix   # noqa: E402
 
 SEV_ORDER = analyze.SEV_ORDER
 DELIVERED_TTL_S = 7 * 24 * 3600   # rétention des alertes déjà livrées
@@ -142,23 +142,12 @@ def save_state(data_dir: str, state: dict) -> None:
     os.replace(tmp, p)
 
 
-# ------------------------------------------------------------- canaux ------
-def rc_post(text: str) -> None:
-    """Repli : POST le texte sur le canal RC. Lève si RC est down / non
-    configuré / erreur API. (Optionnel — absent des env, le repli est inactif.)"""
-    url = os.environ.get("ROCKETCHAT_URL", "").rstrip("/")
-    token = os.environ.get("ROCKETCHAT_TOKEN", "")
-    channel = os.environ.get("ROCKETCHAT_CHANNEL", "")
-    if not (url and token and channel):
-        raise RuntimeError("RC non configuré (ROCKETCHAT_URL/TOKEN/CHANNEL)")
-    body = json.dumps({"token": token, "channel": channel, "text": text}).encode()
-    req = urllib.request.Request(
-        url + "/api/v1/channels.post", data=body,
-        headers={"Content-Type": "application/json"}, method="POST")
-    with urllib.request.urlopen(req, timeout=10) as r:
-        payload = json.loads(r.read().decode())
-    if not payload.get("success"):
-        raise RuntimeError(f"RC API : {payload.get('error')}")
+# ----------------------------------------------------------------- canaux ------
+def matrix_post(text: str) -> None:
+    """Repli (D21) : publie le texte dans la room Matrix. Lève si le
+    homeserver est down / non configuré. (Optionnel — absent des env, le
+    repli est inactif.)"""
+    matrix.post(text)
 
 
 def smtp_send(text: str, subject: str) -> None:
@@ -168,14 +157,16 @@ def smtp_send(text: str, subject: str) -> None:
 
 
 # ------------------------------------------------------------------ run ----
-def run(data_dir: str, dry_run: bool = False, rc_post_fn=rc_post,
+def run(data_dir: str, dry_run: bool = False, fallback_post_fn=None,
         smtp_send_fn=smtp_send, now: float | None = None) -> int:
     """Un run = un tour : détecter les nouveaux, livrer, mettre à jour l'état.
 
-    Livraison : SMTP d'abord (canal primaire), repli RC si SMTP échoue.
-    Retourne 0 (y compris « rien à signaler ») ; 1 seulement si un run a
-    échoué techniquement (lecture état, config) — pas si la livraison a
-    échoué (les pending retrient au run suivant, c'est le design)."""
+    Livraison : email d'abord (canal primaire), repli Matrix si l'email
+    échoue. Retourne 0 (y compris « rien à signaler ») ; 1 seulement si un
+    run a échoué techniquement (lecture état, config) — pas si la livraison
+    a échoué (les pending retrient au run suivant, c'est le design)."""
+    if fallback_post_fn is None:
+        fallback_post_fn = matrix_post
     now = now if now is not None else _now_s()
     state = purge_state(load_state(data_dir), now)
 
@@ -225,12 +216,12 @@ def run(data_dir: str, dry_run: bool = False, rc_post_fn=rc_post,
         smtp_send_fn(text, subject)
         via = "smtp"
     except Exception as e:
-        print(f"[warn] SMTP : {e}")
+        print(f"[warn] email : {e}")
         try:
-            rc_post_fn(text)
-            via = "rc"
+            fallback_post_fn(text)
+            via = "matrix"
         except Exception as e2:
-            print(f"[warn] RC (repli) : {e2}")
+            print(f"[warn] Matrix (repli) : {e2}")
 
     if via:
         for k in keys:
@@ -244,7 +235,7 @@ def run(data_dir: str, dry_run: bool = False, rc_post_fn=rc_post,
             first = p["first"] if p else now
             state["pending"][k] = {"first": first,
                                    "attempts": (p.get("attempts", 0) if p else 0) + 1}
-        print(f"notify: {len(keys)} CVE en attente (SMTP+RC down), retry au run suivant")
+        print(f"notify: {len(keys)} CVE en attente (email+Matrix down), retry au run suivant")
     save_state(data_dir, state)
     return 0
 

@@ -5,10 +5,14 @@ Un SEUL endroit pour l'envoi d'alertes par mail, réutilisé par les
 notificateurs : CVE (notify.py), disque (disk_alert.py), digest périodique
 (report_mail.py). Pure stdlib — s'exécute partout avec python3.
 
+Le hub réutilise l'INFRA SMTP de Hermes : mêmes balises EMAIL_* que l'.env
+Hermes (synchronisées dans alert.env par le deploy). Pas de duplication de
+configuration SMTP.
+
 Variables d'env (EnvironmentFile de l'unité — jamais dans les logs) :
-  SMTP_HOST, SMTP_FROM, WATCHTOWER_ALERT_TO   (To, virgule-séparé)
-  SMTP_PORT          587 (défaut, STARTTLS) ou 465 (SMTPS)
-  [SMTP_USER, SMTP_PASS]  (auth ; omis si le serveur n'exige pas de login)
+  EMAIL_SMTP_HOST, EMAIL_SMTP_PORT, EMAIL_ADDRESS, EMAIL_PASSWORD
+  (EMAIL_ADDRESS = expéditeur ET login SMTP)
+  WATCHTOWER_ALERT_TO   (To, virgule-séparé)
   [WATCHTOWER_CRITICAL_TO]  destinataires SUPPLÉMENTAIRES pour les critiques
 
 Design : best-effort. ``send()`` lève une exception si la boîte aux lettres
@@ -21,12 +25,12 @@ import os
 import smtplib
 from email.message import EmailMessage
 
-# Noms de variables — MÊMES noms que l'EnvironmentFile alert.env.
-HOST = "SMTP_HOST"
-PORT = "SMTP_PORT"
-USER = "SMTP_USER"
-PASS = "SMTP_PASS"
-FROM = "SMTP_FROM"
+# Noms de variables — MÊMES noms que l'.env Hermes (balises email de Hermes).
+HOST = "EMAIL_SMTP_HOST"
+PORT = "EMAIL_SMTP_PORT"
+USER = "EMAIL_ADDRESS"
+PASS = "EMAIL_PASSWORD"
+FROM = "EMAIL_ADDRESS"
 TO = "WATCHTOWER_ALERT_TO"
 TO_CRIT = "WATCHTOWER_CRITICAL_TO"
 
@@ -69,7 +73,7 @@ def send(subject: str, body: str, level: str = "warn",
     host = os.environ.get(HOST, "")
     from_addr = os.environ.get(FROM, "")
     if not (host and from_addr):
-        raise RuntimeError("SMTP non configuré (SMTP_HOST/SMTP_FROM)")
+        raise RuntimeError("SMTP non configuré (EMAIL_SMTP_HOST/EMAIL_ADDRESS)")
     to = to or recipients(level)
     if not to:
         raise RuntimeError("SMTP sans destinataire (WATCHTOWER_ALERT_TO vide)")
@@ -109,10 +113,10 @@ def main(argv=None) -> int:
     if cmd == "check":
         def _v(name, default):
             return os.environ.get(name) or default
-        print("SMTP_HOST              : " + _v(HOST, "à compléter"))
-        print("SMTP_PORT              : " + str(port_int()))
-        print("SMTP_USER              : " + _v(USER, "pas d'auth"))
-        print("SMTP_FROM              : " + _v(FROM, "à compléter"))
+        print("EMAIL_SMTP_HOST        : " + _v(HOST, "à compléter"))
+        print("EMAIL_SMTP_PORT        : " + str(port_int()))
+        print("EMAIL_ADDRESS          : " + _v(FROM, "à compléter"))
+        print("EMAIL_PASSWORD         : " + ("défini" if os.environ.get(PASS) else "absent"))
         print("WATCHTOWER_ALERT_TO    : " + _v(TO, "à compléter"))
         print("WATCHTOWER_CRITICAL_TO : " + _v(TO_CRIT, "optionnel"))
         print("configurée" if configured() else "NON configurée (email en pending)")

@@ -1,7 +1,7 @@
 """Unit tests du notifieur CVE direct (hub/alert/notify.py).
 
 Couvre : classification (via le vrai analyze.classify_vuln), dedup d'état,
-livraison SMTP (canal primaire), repli RC, retry pending, rétention, dry-run.
+livraison SMTP (canal primaire), repli Matrix, retry pending, rétention, dry-run.
 """
 import json
 import os
@@ -45,14 +45,14 @@ def _data_dir(tmp):
     return dd
 
 
-class _RC:
+class _Matrix:
     def __init__(self, fail=False):
         self.fail = fail
         self.calls = []
 
     def __call__(self, text):
         if self.fail:
-            raise OSError("RC down")
+            raise OSError("Matrix down")
         self.calls.append(text)
 
 
@@ -80,17 +80,17 @@ def test_new_actionable_uses_classifier(tmp_path):
 def test_no_actionable_no_state_no_send(tmp_path):
     dd = str(tmp_path)
     _host(dd, "vm-a", VULNS[1:])  # plus de CVE update-available
-    rc, smtp = _RC(), _SMTP()
-    code = notify.run(dd, rc_post_fn=rc, smtp_send_fn=smtp)
+    rc, smtp = _Matrix(), _SMTP()
+    code = notify.run(dd, fallback_post_fn=rc, smtp_send_fn=smtp)
     assert code == 0 and rc.calls == [] and smtp.sent == []
     assert not os.path.exists(notify.state_path(dd))
 
 
 def test_run_smtp_success(tmp_path):
-    """SMTP est le canal primaire : livré par email, RC n'est PAS appelé."""
+    """SMTP est le canal primaire : livré par email, Matrix n'est PAS appelé."""
     dd = _data_dir(tmp_path)
-    rc, smtp = _RC(), _SMTP()
-    code = notify.run(dd, rc_post_fn=rc, smtp_send_fn=smtp)
+    rc, smtp = _Matrix(), _SMTP()
+    code = notify.run(dd, fallback_post_fn=rc, smtp_send_fn=smtp)
     assert code == 0
     assert len(smtp.sent) == 1 and "CVE-2026-1001" in smtp.sent[0][1]
     assert rc.calls == []
@@ -100,49 +100,49 @@ def test_run_smtp_success(tmp_path):
 
 
 def test_run_smtp_fail_rc_fallback(tmp_path):
-    """SMTP down -> repli RC. La CVE est livrée via le repli."""
+    """SMTP down -> repli Matrix. La CVE est livrée via le repli."""
     dd = _data_dir(tmp_path)
-    rc, smtp = _RC(), _SMTP(fail=True)
-    code = notify.run(dd, rc_post_fn=rc, smtp_send_fn=smtp)
+    rc, smtp = _Matrix(), _SMTP(fail=True)
+    code = notify.run(dd, fallback_post_fn=rc, smtp_send_fn=smtp)
     assert code == 0 and len(rc.calls) == 1
     assert "CVE-2026-1001" in rc.calls[0]
     assert smtp.sent == []
     st = notify.load_state(dd)
-    assert st["delivered"]["vm-a|CVE-2026-1001"]["via"] == "rc"
+    assert st["delivered"]["vm-a|CVE-2026-1001"]["via"] == "matrix"
 
 
 def test_both_fail_pending_then_smtp_recovers(tmp_path):
     dd = _data_dir(tmp_path)
     now = 1_700_000_000.0
-    code = notify.run(dd, rc_post_fn=_RC(fail=True), smtp_send_fn=_SMTP(fail=True),
+    code = notify.run(dd, fallback_post_fn=_Matrix(fail=True), smtp_send_fn=_SMTP(fail=True),
                       now=now)
     assert code == 0
     st = notify.load_state(dd)
     assert "vm-a|CVE-2026-1001" in st["pending"]
     assert st["pending"]["vm-a|CVE-2026-1001"]["attempts"] == 1
-    # run suivant : SMTP de nouveau OK (RC toujours down) -> livrée via SMTP
-    code = notify.run(dd, rc_post_fn=_RC(fail=True), smtp_send_fn=_SMTP(),
+    # run suivant : SMTP de nouveau OK (Matrix toujours down) -> livrée via SMTP
+    code = notify.run(dd, fallback_post_fn=_Matrix(fail=True), smtp_send_fn=_SMTP(),
                       now=now + 60)
     st = notify.load_state(dd)
     assert st["delivered"]["vm-a|CVE-2026-1001"]["via"] == "smtp"
     assert st["pending"] == {}
     # run suivant : plus rien à envoyer (dedup)
-    rc2, smtp2 = _RC(), _SMTP()
-    notify.run(dd, rc_post_fn=rc2, smtp_send_fn=smtp2, now=now + 120)
+    rc2, smtp2 = _Matrix(), _SMTP()
+    notify.run(dd, fallback_post_fn=rc2, smtp_send_fn=smtp2, now=now + 120)
     assert rc2.calls == [] and smtp2.sent == []
 
 
 def test_dedup_second_run_silent(tmp_path):
     dd = _data_dir(tmp_path)
-    notify.run(dd, rc_post_fn=_RC(), smtp_send_fn=_SMTP())
-    rc2, smtp2 = _RC(), _SMTP()
-    notify.run(dd, rc_post_fn=rc2, smtp_send_fn=smtp2)
+    notify.run(dd, fallback_post_fn=_Matrix(), smtp_send_fn=_SMTP())
+    rc2, smtp2 = _Matrix(), _SMTP()
+    notify.run(dd, fallback_post_fn=rc2, smtp_send_fn=smtp2)
     assert rc2.calls == [] and smtp2.sent == []
 
 
 def test_new_cve_after_upgrade_alerts_only_the_new(tmp_path):
     dd = _data_dir(tmp_path)
-    notify.run(dd, rc_post_fn=_RC(), smtp_send_fn=_SMTP())
+    notify.run(dd, fallback_post_fn=_Matrix(), smtp_send_fn=_SMTP())
     # une 2ᵉ CVE devient actionnable
     vulns = VULNS + [
         {"id": "CVE-2026-2001", "severity": "critical", "package": "sudo",
@@ -150,8 +150,8 @@ def test_new_cve_after_upgrade_alerts_only_the_new(tmp_path):
          "fixedState": 'bookworm-security version: "1.9-6"'},
     ]
     _host(dd, "vm-a", vulns)
-    smtp, rc = _SMTP(), _RC()
-    notify.run(dd, rc_post_fn=rc, smtp_send_fn=smtp)
+    smtp, rc = _SMTP(), _Matrix()
+    notify.run(dd, fallback_post_fn=rc, smtp_send_fn=smtp)
     assert len(smtp.sent) == 1
     assert "CVE-2026-2001" in smtp.sent[0][1]
     assert "CVE-2026-1001" not in smtp.sent[0][1]  # déjà notifiée
@@ -177,8 +177,8 @@ def test_retention_keeps_recent(tmp_path):
 
 def test_dry_run_sends_nothing(tmp_path, capsys):
     dd = _data_dir(tmp_path)
-    rc, smtp = _RC(), _SMTP()
-    code = notify.run(dd, dry_run=True, rc_post_fn=rc, smtp_send_fn=smtp)
+    rc, smtp = _Matrix(), _SMTP()
+    code = notify.run(dd, dry_run=True, fallback_post_fn=rc, smtp_send_fn=smtp)
     assert code == 0
     out = capsys.readouterr().out
     assert "CVE-2026-1001" in out
@@ -202,7 +202,7 @@ def test_multi_hosts(tmp_path):
     res = notify.new_actionable(dd)
     assert set(res) == {"vm-a", "vm-b"}
     smtp = _SMTP()
-    notify.run(dd, rc_post_fn=_RC(), smtp_send_fn=smtp)
+    notify.run(dd, fallback_post_fn=_Matrix(), smtp_send_fn=smtp)
     assert "vm-a" in smtp.sent[0][1] and "vm-b" in smtp.sent[0][1]
     st = notify.load_state(dd)
     assert len(st["delivered"]) == 2
