@@ -26,6 +26,18 @@ SECRETS_FILE="${WATCHTOWER_SECRETS:-/root/watchtower-hub-secrets.env}"
 log() { echo "[deploy] $*"; }
 die() { echo "[deploy] FAIL: $*" >&2; exit 1; }
 
+# $1=fichier, $2=clef -> valeur de la clef (1er match), sans quotes ; vide si
+# absente ou fichier illisible. (Ne loggue jamais la valeur.)
+val_of() {
+  [[ -r "$1" ]] || { printf ''; return; }
+  local line
+  line="$(grep -E "^$2=" "$1" 2>/dev/null | head -n1 || true)"
+  line="${line#*=}"
+  line="${line%\"}"; line="${line#\"}"
+  line="${line%\'}"; line="${line#\'}"
+  printf '%s' "$line"
+}
+
 IS_ROOT=0
 [[ "$(id -u)" == "0" ]] && IS_ROOT=1
 # Mode non-root : tout sauf les étapes user-add et systemd (test / CI).
@@ -214,8 +226,38 @@ log "Kuma ready"
 WT_KUMA_PASSWORD="$KUMA_PASS" enrollment/.venv/bin/python sensors/kuma-init.py || die "init Kuma échouée"
 
 # ---------------------------------------------------------------- 8. systemd
+# Synchronise la config email (SMTP_*) de l'.env Hermes vers
+# $WT_HOME/hub/alert.env — le fichier que les units d'alerte chargent
+# (EnvironmentFile), sous l'utilisateur watchtower qui ne PEUT PAS lire
+# l'.env Hermes (ProtectHome + droits). L'.env Hermes est la source ; le repli
+# RC n'est pas re-sync (le token du bot reste chez Hermes) : pour l'activer,
+# ajouter ROCKETCHAT_URL/TOKEN/CHANNEL à alert.env à la main.
+sync_alert_env() {
+  local src="${WATCHTOWER_HERMES_ENV:-/home/hermes/.hermes/.env}"
+  local dst="$WT_HOME/hub/alert.env"
+  local k
+  {
+    echo "# Watchtower hub — alertes email (SMTP) + repli RC — 600 watchtower:watchtower, hors git"
+    echo "# Synchronisé par hub-deploy.sh depuis : $src"
+    echo "# (mis à jour le $(date -u +%Y-%m-%dT%H:%M:%SZ)) — remplir l'.env Hermes puis re-déployer"
+    for k in SMTP_HOST SMTP_PORT SMTP_USER SMTP_FROM SMTP_PASS WATCHTOWER_ALERT_TO WATCHTOWER_CRITICAL_TO; do
+      echo "${k}=$(val_of "$src" "$k")"
+    done
+    if [[ -f "$dst" ]]; then
+      local v
+      for k in ROCKETCHAT_URL ROCKETCHAT_TOKEN ROCKETCHAT_CHANNEL; do
+        v="$(grep -E "^${k}=" "$dst" 2>/dev/null | head -n1 || true)"
+        [[ -n "$v" ]] && echo "$v"
+      done
+    fi
+  } > "$dst"
+  chown "$WT_USER:$WT_USER" "$dst"
+  chmod 600 "$dst"
+  log "alert.env synchronisé (email) dans $dst"
+}
 mkdir -p "$WT_HOME/hub/data"
 if [[ "$IS_ROOT" == "1" ]]; then
+  sync_alert_env
   install -m 644 "$WT_HOME/deploy/systemd/watchtower-enrollment.service" /etc/systemd/system/
   install -m 644 "$WT_HOME/deploy/systemd/watchtower-digest.service" /etc/systemd/system/
   install -m 644 "$WT_HOME/deploy/systemd/watchtower-digest.timer" /etc/systemd/system/
@@ -225,6 +267,12 @@ if [[ "$IS_ROOT" == "1" ]]; then
   install -m 644 "$WT_HOME/deploy/systemd/watchtower-retention.timer" /etc/systemd/system/
   install -m 644 "$WT_HOME/deploy/systemd/watchtower-analyze.service" /etc/systemd/system/
   install -m 644 "$WT_HOME/deploy/systemd/watchtower-analyze.timer" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/watchtower-alert.service" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/watchtower-alert.timer" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/watchtower-disk-alert.service" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/watchtower-disk-alert.timer" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/watchtower-report-mail.service" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/watchtower-report-mail.timer" /etc/systemd/system/
   chown -R "$WT_USER:$WT_USER" "$WT_HOME/hub/data" "$WT_HOME/hub/enrollment/.venv"
   systemctl daemon-reload
   systemctl enable --now watchtower-enrollment.service
@@ -232,14 +280,18 @@ if [[ "$IS_ROOT" == "1" ]]; then
   systemctl enable --now watchtower-vulns-detect.timer
   systemctl enable --now watchtower-retention.timer
   systemctl enable --now watchtower-analyze.timer
+  systemctl enable --now watchtower-alert.timer
+  systemctl enable --now watchtower-disk-alert.timer
+  systemctl enable --now watchtower-report-mail.timer
   # enable --now ne fait RIEN si le service tourne déjà : un deploy qui
   # change le code (hub/) ou une unité doit donc redémarrer les unités, sinon
   # l'ancien code reste en mémoire et le repo diverge du live.
   systemctl restart watchtower-enrollment.service
   systemctl restart watchtower-digest.timer watchtower-vulns-detect.timer watchtower-retention.timer watchtower-analyze.timer
+  systemctl restart watchtower-alert.timer watchtower-disk-alert.timer watchtower-report-mail.timer
   sleep 2
 else
-  log "mode non-root : unités systemd non installées (enrollment/digest/vulns-detect/retention/analyze)"
+  log "mode non-root : unités systemd non installées (enrollment/digest/vulns-detect/retention/analyze/alert/disk-alert/report-mail)"
 fi
 
 # ---------------------------------------------------------------- 9. smoke
@@ -261,6 +313,9 @@ if [[ "$IS_ROOT" == "1" ]]; then
   systemctl is-active --quiet watchtower-digest.timer && log "smoke: timer digest actif" || { log "smoke: timer digest inactif"; fail=1; }
   systemctl is-active --quiet watchtower-vulns-detect.timer && log "smoke: timer vulns-detect actif" || { log "smoke: timer vulns-detect inactif"; fail=1; }
   systemctl is-active --quiet watchtower-retention.timer && log "smoke: timer retention actif" || { log "smoke: timer retention inactif"; fail=1; }
+  systemctl is-active --quiet watchtower-alert.timer && log "smoke: timer alert (CVE email) actif" || { log "smoke: timer alert inactif"; fail=1; }
+  systemctl is-active --quiet watchtower-disk-alert.timer && log "smoke: timer disk-alert actif" || { log "smoke: timer disk-alert inactif"; fail=1; }
+  systemctl is-active --quiet watchtower-report-mail.timer && log "smoke: timer report-mail actif" || { log "smoke: timer report-mail inactif"; fail=1; }
 fi
 
 [[ "$fail" == "0" ]] || die "smoke tests en échec"

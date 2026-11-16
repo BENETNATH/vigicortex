@@ -1,0 +1,27 @@
+[Unit]
+Description=Watchtower hub — notifieur CVE direct (email, repli RC)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=watchtower
+Group=watchtower
+# 027 : les fichiers data/ restent écrits par le groupe (l'acteur Hermes lit
+# latest.json ; avec l'umask systemd 022 ils seraient 644).
+UMask=027
+WorkingDirectory=/opt/watchtower/hub
+# Secrets (RC + SMTP) dans alert.env (600 watchtower:watchtower, hors git) :
+#   ROCKETCHAT_URL / ROCKETCHAT_TOKEN / ROCKETCHAT_CHANNEL
+#   SMTP_HOST / SMTP_PORT / SMTP_FROM / WATCHTOWER_ALERT_TO [SMTP_USER / SMTP_PASS]
+# Le fichier est facultatif (signe -) : sans lui, les nouveaux CVE restent
+# en pending (retry au run suivant) et le journal signale les canaux down.
+EnvironmentFile=-/opt/watchtower/hub/alert.env
+ExecStart=/opt/watchtower/hub/enrollment/.venv/bin/python /opt/watchtower/hub/alert/notify.py run --data-dir /opt/watchtower/hub/data
+StandardOutput=journal
+StandardError=journal
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/watchtower/hub/data

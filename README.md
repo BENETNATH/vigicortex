@@ -10,8 +10,8 @@ Trois propriétés fondamentales :
   accès (même local) : la cible pousse de l'inventaire et de l'état en
   lecture seule. Les VMs restent sous gestion de l'admin réseau (sshd durci,
   comptes AD) — rien n'est modifié de leur côté.
-- **Une seule interface : le bot Hermes** — tout arrive comme message dans le
-  groupe Rocket.Chat « Alertes-hermes ». Pas de dashboard web.
+- **Une seule interface : le bot Hermes** — les alertes partent **par email**
+  (SMTP), Rocket.Chat en repli. Pas de dashboard web.
 
 Le [runbook d'exploitation](deploy/README.md) (déploiement, cibles, ops,
 rétention, sécurité) est le document de référence pour l'administration
@@ -52,6 +52,9 @@ a été fait**.
   │   watchtower-analyze      15 min    → analyse structurée (triage CVE,   │
   │                                   │   signaux logs, fraîcheur)          │
   │   watchtower-retention    horaire   → purge 7 j (data + results Vuls)   │
+  │   watchtower-alert        15 min    → CVE : alerte email (repli RC)     │
+  │   watchtower-disk-alert   15 min    → disques : seuil + levées (email)  │
+  │   watchtower-report-mail  quotidien → état des lieux par email         │
   │                                                                          │
   │ /opt/watchtower/hub/data/<host>/  : *.latest.json + historique horodaté │
   │ /opt/watchtower/hub/data/analysis/ : latest.json (analyse structurée)   │
@@ -60,8 +63,8 @@ a été fait**.
                                  │ lecture (digest + Kuma /metrics)
                                  ▼
   BOT HERMES (agent de supervision)
-  rapport FR : nouveaux risques · disques au-dessus des seuils ·
-  moniteurs DOWN · levées — posté dans le groupe RC « Alertes-hermes »
+  alertes FR : nouveaux risques · disques au-dessus des seuils ·
+  moniteurs DOWN · levées — envoyées par email (SMTP, repli RC)
 ```
 
 ### Ce qui tourne où
@@ -114,7 +117,7 @@ rebram.
 - **État services** — transitions up → down (et retour).
 
 L'acteur rédige le rapport FR (sections par cible + « Hub de supervision »)
-et Hermes le poste dans le groupe Rocket.Chat « Alertes-hermes ».
+et l'envoi part **par email** (SMTP) — Rocket.Chat en repli si SMTP est indisponible.
 
 ---
 
@@ -209,12 +212,12 @@ Les seuils (disques 85/95 %, env `WATCHTOWER_DISK_*_PCT`) alertent au
 sous le seuil. Tant que le niveau ne change pas, le groupe RC n'est pas
 respammé à chaque run horaire.
 
-### D11 — Toute l'interface opérateur = le bot Hermes dans le groupe RC
-Pas de dashboard web (écarté par choix : l'opérateur est dans Rocket.Chat).
-Le bot fait tourner l'acteur (digest + Kuma) et poste le rapport FR. Le
-plugin Rocket.Chat de Hermes a été patché pour permettre les messages du bot
-vers le groupe (même compte humain/bot) — patch à réappliquer après chaque
-update du plugin : `git apply ~/.hermes/plugins/rocketchat-self-replies.patch`.
+### D11 — Toute l'interface opérateur = le bot Hermes (révisé par D20)
+Pas de dashboard web. À l'origine, tout partait dans le groupe RC
+« Alertes-hermes » (le bot faisait tourner l'acteur et y postait le rapport FR,
+via un patch du plugin RC pour autoriser les messages du bot, même compte
+humain/bot). **Révisé par D20** : les alertes partent désormais par email
+(SMTP), Rocket.Chat conservé en repli.
 
 ### D12 — Secrets : hors git, hors messages
 - Hub : `/root/watchtower-hub-secrets.env` (mode 600) — htpasswd gateway,
@@ -350,6 +353,36 @@ Décision : la cible **tire** (pull) son client depuis le hub :
 - **CI** (`.github/workflows/ci.yml`) : tests unitaires hub (digest, report,
   enrollment, analyse — 92) + tous les flows client à chaque push/PR ; rien ne
   part vers le hub si la suite est rouge.
+
+### D20 — Pivot des alertes : Rocket.Chat → email (SMTP) (16 nov. 2026)
+Contexte : Rocket.Chat posait plusieurs douleurs opérationnelles (pas de
+compte bot dédié, token limité à `chat.postMessage`, longueur de message
+bornée, patch du plugin à réappliquer après chaque update, dépendance à
+`chat.igbmc.fr`). Décision : **les alertes partent par email (SMTP)** ; le
+canal de dialogue opérateur passe au CLI.
+- **Canal partagé** `hub/alert/mail.py` : un seul module SMTP (stdlib
+  `smtplib`/`email`), `send(subject, body, level)`, STARTTLS (port ≠ 465) ou
+  SMTPS (465), auth optionnelle. **Best-effort** : une panne mail ne bloque
+  jamais un job — l'alerte reste en pending, retry au run suivant.
+- **Trois notifieurs** (tous sous l'utilisateur `watchtower`) :
+  - `watchtower-alert` (15 min) — CVE : nouveaux risques / escalades,
+    email-premier, repli RC.
+  - `watchtower-disk-alert` (15 min) — disques cibles ET hub : alerte au
+    franchissement (85/95 %) et signal de **levée** ; dedup par niveau
+    (pas de rebram), état dans `alerts/disk_state.json`.
+  - `watchtower-report-mail` (quotidien) — état des lieux ; ne s'exprime que si
+    quelque chose a changé (ou `--always`).
+- **Config** : `SMTP_*` + `WATCHTOWER_ALERT_TO` / `WATCHTOWER_CRITICAL_TO`
+  vivent dans l'.env Hermes (source de vérité). `hub-deploy.sh` les
+  synchronise dans `/opt/watchtower/hub/alert.env` (mode 600
+  `watchtower:watchtower`, hors git) que les unités chargent via
+  `EnvironmentFile` — l'utilisateur `watchtower` ne pouvant pas lire
+  directement l'.env Hermes (ProtectHome + droits). Le repli RC n'est pas
+  re-sync depuis l'.env Hermes : pour l'activer, renseigner `ROCKETCHAT_*`
+  dans `alert.env`.
+- **Dedup** : chaque notifieur tient son propre état (`alerts/state.json`,
+  `alerts/disk_state.json`) — livré / pending, rétention 7 j, pending borné
+  à 24 h. On n'alerte qu'au franchissement / à l'escalade / à la levée.
 
 ---
 
