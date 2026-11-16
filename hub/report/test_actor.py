@@ -81,14 +81,22 @@ def test_fr_report_with_diff(tmp_path):
 
 
 def test_kuma_down_monitors():
+    # Format Kuma >= 1.23 : plusieurs labels par ligne (monitor_name,
+    # monitor_type, monitor_url, monitor_hostname, monitor_port).
     metrics = """# HELP monitor_status 1=up
-monitor_status{monitor_name="API"} 1
-monitor_status{monitor_name="Site web"} 0
-monitor_status{monitor_name="En attente"} 2
-monitor_response_time{monitor_name="Site web"} 120
+monitor_status{monitor_name="API",monitor_type="http",monitor_url="http://h:1/",monitor_hostname="null",monitor_port="null"} 1
+monitor_status{monitor_name="Site web",monitor_type="http",monitor_url="http://s:2/",monitor_hostname="null",monitor_port="null"} 0
+monitor_status{monitor_name="En attente",monitor_type="ping",monitor_url="h",monitor_hostname="null",monitor_port="null"} 2
+monitor_response_time{monitor_name="Site web",monitor_type="http",monitor_url="http://s:2/",monitor_hostname="null",monitor_port="null"} 120
 """
     down = actor.kuma_down_monitors(metrics)
     assert down == ["Site web"]  # DOWN ; PENDING (2) n'est pas une alerte
+
+
+def test_kuma_down_monitors_legacy_single_label():
+    # Le format ancien (monitor_name seul) doit continuer d'être parsé.
+    metrics = 'monitor_status{monitor_name="Ancien"} 0\n'
+    assert actor.kuma_down_monitors(metrics) == ["Ancien"]
 
 
 def test_kuma_all_up():

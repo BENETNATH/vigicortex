@@ -33,7 +33,9 @@ def kuma_down_monitors(metrics_text: str) -> list[str]:
     """Noms des moniteurs Kuma au statut DOWN (monitor_status == 0).
     1=UP, 0=DOWN, 2=PENDING — PENDING ne fait pas alerte."""
     down = []
-    for m in re.finditer(r'monitor_status\{monitor_name="([^"]+)"\}\s+(\d+)', metrics_text):
+    # Kuma >= 1.23 expose plusieurs labels par ligne (monitor_name, monitor_type,
+    # monitor_url, ...) — `[^}]*` couvre les deux formats (ancien et actuel).
+    for m in re.finditer(r'monitor_status\{monitor_name="([^"]+)"[^}]*\}\s+(\d+)', metrics_text):
         if m.group(2) == "0":
             down.append(m.group(1))
     return sorted(down)
