@@ -33,6 +33,7 @@ EMBEDDED = [
     ("watchtower-sync.service", "{{SYNC_SVC_EMBED}}"),
     ("watchtower-sync.timer", "{{SYNC_TIMER_EMBED}}"),
     ("alloy/watchtower-alloy.hcl", "{{ALLOY_HCL_EMBED}}"),
+    ("alloy/gen_alloy.py", "{{GEN_ALLOY_EMBED}}"),
     ("alloy/watchtower-alloy.service", "{{ALLOY_SVC_EMBED}}"),
 ]
 
@@ -242,6 +243,10 @@ cat > "${CLIENT_DIR}/alloy/watchtower-alloy.hcl" <<'WTBOOT_ALLOY_HCL_EOF'
 {{ALLOY_HCL_EMBED}}
 WTBOOT_ALLOY_HCL_EOF
 
+cat > "${CLIENT_DIR}/alloy/gen_alloy.py" <<'WTBOOT_GEN_ALLOY_EOF'
+{{GEN_ALLOY_EMBED}}
+WTBOOT_GEN_ALLOY_EOF
+
 cat > "${CLIENT_DIR}/alloy/watchtower-alloy.service" <<'WTBOOT_ALLOY_SVC_EOF'
 {{ALLOY_SVC_EMBED}}
 WTBOOT_ALLOY_SVC_EOF
@@ -338,7 +343,7 @@ def main() -> int:
     leftovers = [tok for tok in ("{{ENROLL_EMBED}}", "{{COLLECT_EMBED}}",
                                  "{{COLLECT_SVC_EMBED}}", "{{COLLECT_TIMER_EMBED}}",
                                  "{{SYNC_EMBED}}", "{{SYNC_SVC_EMBED}}", "{{SYNC_TIMER_EMBED}}",
-                                 "{{ALLOY_HCL_EMBED}}", "{{ALLOY_SVC_EMBED}}",
+                                 "{{ALLOY_HCL_EMBED}}", "{{GEN_ALLOY_EMBED}}", "{{ALLOY_SVC_EMBED}}",
                                  "{{CHECKSUMS}}", "{{REV}}") if tok in text]
     if leftovers:
         print(f"ERREUR : placeholders non substitués : {leftovers}", file=sys.stderr)

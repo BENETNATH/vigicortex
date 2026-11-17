@@ -378,10 +378,21 @@ install_alloy() {
   } > "$CONF_DIR/log-sources.conf"
   chmod 644 "$CONF_DIR/log-sources.conf"
 
+  # Le générateur doit être présent AVANT de tenter quoi que ce soit : sans
+  # lui, la redirection ci-dessous créerait un alloy.hcl vide (silencieux).
+  [[ -f "$src_dir/alloy/gen_alloy.py" ]] || {
+    warn "générateur alloy absent ($src_dir/alloy/gen_alloy.py) — logs désactivés"
+    rm -rf "$tmp"; return 1
+  }
+
   # Génère alloy.hcl depuis l'instruction (module gen_alloy.py)
-  python3 "$src_dir/alloy/gen_alloy.py" generate "$CONF_DIR/log-sources.conf" \
+  if ! python3 "$src_dir/alloy/gen_alloy.py" generate "$CONF_DIR/log-sources.conf" \
     --host "$HOSTNAME_VAL" --loki-url "$LOKI_URL" --loki-user "$LOKI_USER" --loki-pass "$LOKI_PASS" \
-    > "$CONF_DIR/alloy.hcl"
+    > "$CONF_DIR/alloy.hcl"; then
+    rm -f "$CONF_DIR/alloy.hcl"
+    warn "génération de alloy.hcl échouée — logs désactivés"
+    rm -rf "$tmp"; return 1
+  fi
   log "log-sources.conf + alloy.hcl générés ($CONF_DIR/)"
 
   # systemd (root requis pour journal + socket docker)
@@ -393,6 +404,12 @@ install_alloy() {
   systemctl daemon-reload
   systemctl enable --now watchtower-alloy
   sleep 2
+  # Détail du message : dérivé de la sélection log sources (fichiers = entrées
+  # ^/ ou ^app:, containers = entrées ^docker:). Sous set -u, grep ne doit pas
+  # couper le run : chaque appel est gardé par « || true ».
+  local log_files log_dockers
+  log_files="$(grep -E '^(/|app:)' <<<"$sel_logs" || true)"
+  log_dockers="$(grep -E '^docker:' <<<"$sel_logs" || true)"
   if systemctl is-active --quiet watchtower-alloy; then
     log "shipper logs actif : journal$( [[ -n "$log_files" ]] && echo " + fichiers" )$( [[ -n "$log_dockers" ]] && echo " + containers" ) -> $LOKI_URL"
   else

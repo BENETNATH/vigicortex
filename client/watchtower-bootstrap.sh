@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Watchtower — bootstrap one-shot d'une CIBLE (modèle push, sans scanner).
-# Revision client embarquée : d232ee4 (repo BENETNATH/watchtower)
+# Revision client embarquée : 2ad59df (repo BENETNATH/watchtower)
 #
 # AUCUN GitHub / AUCUN OAuth sur la cible : le script embarque les fichiers
 # client (enroll, collect, alloy) et ne télécharge que le binaire PUBLIC
@@ -553,10 +553,21 @@ install_alloy() {
   } > "$CONF_DIR/log-sources.conf"
   chmod 644 "$CONF_DIR/log-sources.conf"
 
+  # Le générateur doit être présent AVANT de tenter quoi que ce soit : sans
+  # lui, la redirection ci-dessous créerait un alloy.hcl vide (silencieux).
+  [[ -f "$src_dir/alloy/gen_alloy.py" ]] || {
+    warn "générateur alloy absent ($src_dir/alloy/gen_alloy.py) — logs désactivés"
+    rm -rf "$tmp"; return 1
+  }
+
   # Génère alloy.hcl depuis l'instruction (module gen_alloy.py)
-  python3 "$src_dir/alloy/gen_alloy.py" generate "$CONF_DIR/log-sources.conf" \
+  if ! python3 "$src_dir/alloy/gen_alloy.py" generate "$CONF_DIR/log-sources.conf" \
     --host "$HOSTNAME_VAL" --loki-url "$LOKI_URL" --loki-user "$LOKI_USER" --loki-pass "$LOKI_PASS" \
-    > "$CONF_DIR/alloy.hcl"
+    > "$CONF_DIR/alloy.hcl"; then
+    rm -f "$CONF_DIR/alloy.hcl"
+    warn "génération de alloy.hcl échouée — logs désactivés"
+    rm -rf "$tmp"; return 1
+  fi
   log "log-sources.conf + alloy.hcl générés ($CONF_DIR/)"
 
   # systemd (root requis pour journal + socket docker)
@@ -568,6 +579,12 @@ install_alloy() {
   systemctl daemon-reload
   systemctl enable --now watchtower-alloy
   sleep 2
+  # Détail du message : dérivé de la sélection log sources (fichiers = entrées
+  # ^/ ou ^app:, containers = entrées ^docker:). Sous set -u, grep ne doit pas
+  # couper le run : chaque appel est gardé par « || true ».
+  local log_files log_dockers
+  log_files="$(grep -E '^(/|app:)' <<<"$sel_logs" || true)"
+  log_dockers="$(grep -E '^docker:' <<<"$sel_logs" || true)"
   if systemctl is-active --quiet watchtower-alloy; then
     log "shipper logs actif : journal$( [[ -n "$log_files" ]] && echo " + fichiers" )$( [[ -n "$log_dockers" ]] && echo " + containers" ) -> $LOKI_URL"
   else
@@ -1316,6 +1333,177 @@ loki.write "hub" {
 }
 WTBOOT_ALLOY_HCL_EOF
 
+cat > "${CLIENT_DIR}/alloy/gen_alloy.py" <<'WTBOOT_GEN_ALLOY_EOF'
+#!/usr/bin/env python3
+"""gen_alloy.py — génère la config Grafana Alloy (HCL) pour Watchtower.
+
+Usage:
+  gen_alloy.py parse <conf>          -> JSON des sources de logs
+  gen_alloy.py generate <conf> --host H --loki-url U \
+      [--loki-user U2] [--loki-pass P] -> config HCL
+
+Format de conf (une source par ligne ; lignes vides et '#' ignorées) :
+  journal            -> systemd journal
+  docker:<name>      -> logs d'un conteneur docker
+  <app>:<chemin>     -> fichier(s) de log, avec label app
+  <chemin>           -> fichier(s) de log, sans label
+"""
+import argparse
+import json
+
+
+def parse_log_sources(text):
+    """Parse le contenu d'un fichier de conf et retourne la liste des sources."""
+    sources = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith('#'):
+            continue
+        if line == 'journal':
+            sources.append({'kind': 'journal'})
+        elif line.startswith('docker:'):
+            sources.append({'kind': 'docker', 'name': line[len('docker:'):].strip()})
+        elif ':' in line:
+            app, path = line.split(':', 1)
+            sources.append({'kind': 'file', 'path': path.strip(), 'app': app.strip()})
+        else:
+            sources.append({'kind': 'file', 'path': line, 'app': ''})
+    return sources
+
+
+def _file_block(name, paths, app):
+    """Un bloc loki.source.file, + loki.process (static_labels) si label app.
+
+    Piège HCL2 : une liste d'expressions exige une virgule APRÈS chaque
+    élément, DERNIER INCLUS (contrairement au Python/JSON). Un dernier
+    élément sans virgule = « missing ',' in expression list » à la charge.
+
+    Piège schéma : loki.source.file n'accepte PAS d'attribut `labels`
+    (seuls les sources journal/docker l'ont). Le label app passe par un
+    loki.process interposé : stage.static_labels { values = { app = "x" } }
+    (bloc étiqueté par type de stage — pas `stage = [...]`, pas `label.set`,
+    qui sont des syntaxes promtail/Loki refusées par Alloy). « alloy fmt »
+    ne vérifie que la SYNTAXE ; c'est « alloy validate » (ou la charge)
+    qui rejette les attributs/blocs inconnus.
+    """
+    targets = '\n'.join('    {__path__ = "%s"},' % p for p in paths)
+    if not app:
+        return (
+            'loki.source.file "%s" {\n'
+            '  targets = [\n'
+            '%s\n'
+            '  ]\n'
+            '  forward_to = [loki.write.hub.receiver]\n'
+            '}\n' % (name, targets)
+        )
+    return (
+        'loki.source.file "%s_src" {\n'
+        '  targets = [\n'
+        '%s\n'
+        '  ]\n'
+        '  forward_to = [loki.process.%s.receiver]\n'
+        '}\n'
+        '\n'
+        'loki.process "%s" {\n'
+        '  forward_to = [loki.write.hub.receiver]\n'
+        '  stage.static_labels {\n'
+        '    values = {\n'
+        '      app = "%s",\n'
+        '    }\n'
+        '  }\n'
+        '}\n' % (name, targets, name, name, app)
+    )
+
+
+def generate_alloy(sources, host, loki_url, loki_user, loki_pass):
+    """Génère la config Alloy HCL : journal + fichiers (par app) + docker + write."""
+    blocks = []
+
+    if any(s['kind'] == 'journal' for s in sources):
+        blocks.append(
+            'loki.source.journal "journal" {\n'
+            '  labels = { host = "%s" }\n'
+            '  forward_to = [loki.write.hub.receiver]\n'
+            '}\n' % host
+        )
+
+    files = [s for s in sources if s['kind'] == 'file']
+    plain = [s for s in files if s['app'] == '']
+    if plain:
+        blocks.append(_file_block('files', [s['path'] for s in plain], None))
+
+    apps = []
+    for s in files:
+        if s['app'] and s['app'] not in apps:
+            apps.append(s['app'])
+    for app in apps:
+        paths = [s['path'] for s in files if s['app'] == app]
+        blocks.append(_file_block(app, paths, app))
+
+    docker = [s for s in sources if s['kind'] == 'docker']
+    if docker:
+        # virgule après chaque élément, dernier inclus (syntaxe HCL2, voir
+        # la docstring de _file_block)
+        targets = '\n'.join('    { name = "%s"},' % s['name'] for s in docker)
+        blocks.append(
+            'loki.source.docker "containers" {\n'
+            '  host = "unix:///var/run/docker.sock"\n'
+            '  labels = { host = "%s" }\n'
+            '  targets = [\n'
+            '%s\n'
+            '  ]\n'
+            '  forward_to = [loki.write.hub.receiver]\n'
+            '}\n' % (host, targets)
+        )
+
+    blocks.append(
+        'loki.write "hub" {\n'
+        '  endpoint {\n'
+        '    url = "%s/loki/api/v1/push"\n'
+        '    basic_auth {\n'
+        '      username = "%s"\n'
+        '      password = "%s"\n'
+        '    }\n'
+        '  }\n'
+        '  external_labels = { host = "%s" }\n'
+        '}\n' % (loki_url, loki_user, loki_pass, host)
+    )
+
+    return '\n'.join(blocks)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description='Génère la config Grafana Alloy pour Watchtower.'
+    )
+    sub = parser.add_subparsers(dest='cmd', required=True)
+
+    p_parse = sub.add_parser('parse', help='affiche les sources de logs en JSON')
+    p_parse.add_argument('conf')
+
+    p_gen = sub.add_parser('generate', help='génère la config Alloy HCL')
+    p_gen.add_argument('conf')
+    p_gen.add_argument('--host', required=True)
+    p_gen.add_argument('--loki-url', required=True)
+    p_gen.add_argument('--loki-user', default='')
+    p_gen.add_argument('--loki-pass', default='')
+
+    args = parser.parse_args()
+    with open(args.conf, encoding='utf-8') as f:
+        text = f.read()
+    sources = parse_log_sources(text)
+
+    if args.cmd == 'parse':
+        print(json.dumps(sources, separators=(',', ':')))
+    else:
+        print(generate_alloy(sources, args.host, args.loki_url,
+                             args.loki_user, args.loki_pass))
+
+
+if __name__ == '__main__':
+    main()
+WTBOOT_GEN_ALLOY_EOF
+
 cat > "${CLIENT_DIR}/alloy/watchtower-alloy.service" <<'WTBOOT_ALLOY_SVC_EOF'
 [Unit]
 Description=Watchtower log shipper (Grafana Alloy -> hub Loki, push)
@@ -1346,7 +1534,7 @@ chmod +x "${CLIENT_DIR}/watchtower-enroll.sh" "${CLIENT_DIR}/watchtower-collect.
 # inutilisables — vérifier les empreintes AVANT d'en faire quoi que ce soit.
 log "vérification d'intégrité des fichiers embarqués..."
 ( cd "${CLIENT_DIR}" && sha256sum --check --quiet - <<WTBOOT_CHECKSUMS
-94f08b8671cfd321b705d549c672e5f463fd76c2a2a7f85a1d7008bc5d434119  watchtower-enroll.sh
+03f567bea594ff634b842ec33535ccccbdfb0a7bbe7de63335c62715fbf20406  watchtower-enroll.sh
 a3d219df32ccbea454d12f873c7f1394f41bbec220248a0137390263ffb68544  watchtower-collect.sh
 b9cc8189bf1704189624692ceb73f0be5cb2eade4222f84e20651ccd7bbfcf94  watchtower-collect.service
 742a43dcf538aa1dded72bf60549d8d52a08f13da1c12ae5f95402217ba73068  watchtower-collect.timer
@@ -1354,10 +1542,11 @@ da7f9a440509a73aa0181d3954d5f0d9397049578b1d14da9fd84a556df2a892  watchtower-syn
 8085f6013a19afbf3b37ba2e239260722313909493569daa1ffcdb94e165b569  watchtower-sync.service
 65ba459116748baca5e3390f981555ada996b5938c0bb44993f4d836536c27e3  watchtower-sync.timer
 aad0681cbab5fe4a92d68cc7a108fb88950d10342663d62a4d5e6e4650af7123  alloy/watchtower-alloy.hcl
+17e665526944935a97bdfd982505673192da255a72612eb4359e77cf7f406ced  alloy/gen_alloy.py
 6c52bc713f7bb2319b072d279a518a17f64a20c98030755c9b53570e63770a6a  alloy/watchtower-alloy.service
 WTBOOT_CHECKSUMS
 ) || die "fichier(s) embarqué(s) altéré(s) — le script a mal été copié/collé : recopier tout le contenu (bash -n ne suffit pas à le détecter)"
-log "client déployé dans ${CLIENT_DIR} (rev d232ee4, intégrité OK)"
+log "client déployé dans ${CLIENT_DIR} (rev 2ad59df, intégrité OK)"
 
 # ------------------ 2. enrollment (non-interactif) --------------------------
 if [[ "${INSTALL_ALLOY}" == "1" ]] && ! command -v python3 >/dev/null 2>&1; then
