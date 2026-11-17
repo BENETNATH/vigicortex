@@ -44,4 +44,8 @@ jobs:
           bash client/test_alloy_space_flow.sh
 
       - name: hub flows
-        run: bash hub/digest/test_digest_flow.sh
+        run: |
+          bash hub/digest/test_digest_flow.sh
+          # hub-only : SKIP propre sur le runner (pas de Loki local),
+          # PASS sur le hub (sélecteurs réels → vrai Loki)
+          bash hub/analysis/test_analyze_flow.sh
