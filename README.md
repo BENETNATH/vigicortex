@@ -42,7 +42,6 @@ a été fait**.
   │ 8790  enrollment / ingestion    │ réseau labo, token par cible  │
   │ 8792  gateway nginx (route      │ réseau labo, auth basic        │
   │         /loki UNIQUE)           │                               │
-  │ 8793  Kuma (moniteurs hub)      │ 127.0.0.1 uniquement           │
   │ 8794  Loki (logs, rétention 7 j)│ 127.0.0.1 uniquement           │
   │ 8791  serveur Vuls (DB CVE ~15 Go)│ 127.0.0.1 uniquement         │
   │                                                                          │
@@ -60,7 +59,7 @@ a été fait**.
   │ /opt/watchtower/hub/data/analysis/ : latest.json (analyse structurée)   │
   │ /data/watchtower/vuls-data        : DB CVE 15 Go + results/             │
   └──────────────────────────────┬───────────────────────────────────────────┘
-                                 │ lecture (digest + Kuma /metrics)
+                                 │ lecture (digest + analyse hub)
                                  ▼
   BOT HERMES (agent de supervision)
   alertes FR : nouveaux risques · disques au-dessus des seuils ·
@@ -76,12 +75,13 @@ a été fait**.
 | Hub | `enrollment` (FastAPI, 8790) | Enregistrement des cibles, approbation opérateur, tokens, ingestion `/report` |
 | Hub | gateway nginx (8792) | Seule route réseau : `/loki` → Loki local, auth basic |
 | Hub | Loki | Logs des cibles, rétention 7 jours |
-| Hub | Kuma | Moniteurs d'up des services du hub (capteurs de 2ᵉ niveau) |
 | Hub | Vuls (0.42.0, conteneur) | Serveur de détection CVE, DB CVE ~15 Go sur `/data`, jamais exposé |
 | Hub | `vulns/detect.py` (timer 15 min) | Construit le ScanResult Vuls à partir de l'inventaire dpkg poussé par la cible, l'envoie au serveur local, stocke le résultat enrichi |
 | Hub | `digest/digest.py` (timer horaire) | Croise les derniers rapports par cible (état, vulns, disques) + les partitions du hub lui-même, produit un diff (nouveaux / escalades / levées) et un résumé |
 | Hub | `analysis/analyze.py` (timer 15 min) | Analyse structurée du rapport de chaque cible : **triage CVE Debian-aware** (sépare « mise à jour réellement dispo » du bruit scanner : déjà corrigé, non-backporté, fix en release supérieure), **signaux sécurité dans les logs** (bruteforce SSH, sudo, auth fail, ENOSPC… avec verdicts calibrés pour les fenêtres 4 h / 24 h et l'activité du labo), **fraîcheur des données** (âge des pushes), santé des sondes hub. Sortie `data/analysis/latest.json` + `previous.json` (diffs entre runs) |
-| Hub | `report/actor.py` | Interprète le diff + Kuma et rédige le rapport français |
+| Hub | `report/actor.py` | Interprète le diff + la santé hub (analyse) et rédige le rapport français |
+| Hub | `report/query.py` | Répond à « qui est touché par CVE-X ? » : scan local + croisement OSV × inventaires + EPSS |
+| Hub | `alert/pending_health.py` | Chien de garde de la chaîne d'alerte : signale les alertes en pending (> 1 h) ou perdues (> 24 h) |
 | Hub | `report/push_stats.py` | Surveille le volume push par cible (fenêtre glissante) ; ligne « bande passante » au rapport si le seuil est dépassé |
 | Hub | `retention` (timer horaire) | Purge l'historique de push (> 7 j) et les results Vuls ; les `.latest.json` et la baseline ne sont jamais purgés |
 | Hermes | bot de supervision | Fait tourner l'acteur ; veille + rapports riches (dialogue opérateur : CLI) |
@@ -97,7 +97,6 @@ a été fait**.
 | `vuls` | detect.py (résultat Vuls) | 15 min | `vuls.latest.json` (+ horodaté si changé) | digest, analyseur |
 | `analysis` | analyseur (hub) | 15 min | `data/analysis/latest.json` (+ `previous.json`) | veille / acteur (lecture directe) |
 | logs | Alloy | continu | Loki (rétention 7 j) | analyseur (signaux sécurité) / requêtes manuelles |
-| moniteurs | Kuma (hub) | continu | Kuma | acteur (/metrics) |
 
 ---
 
@@ -113,7 +112,8 @@ rebram.
   `WATCHTOWER_DISK_CRIT_PCT` (95 %). L'alerte part **au franchissement**,
   pas à chaque run tant que le niveau ne change pas.
 - **CVE** — nouveaux risques critical/high par cible, niveau par package.
-- **Kuma** — moniteurs DOWN (les services du hub lui-même).
+- **Santé hub** — l'analyseur 15 min sonde loki/vuls/enrollment/gateway (D22 :
+  remplace les moniteurs Kuma, retirés) ; l'acteur rend les briques dégradées.
 - **État services** — transitions up → down (et retour).
 
 L'acteur rédige le rapport FR (sections par cible + « Hub de supervision »)
@@ -192,8 +192,8 @@ LVM, `deploy/README.md`).
 
 ### D8 — Un seul point d'entrée réseau, Vuls jamais exposé
 Seuls deux ports sont exposés au réseau labo : 8790 (enrollment, token par
-cible) et 8792 (gateway, **route `/loki` uniquement**, auth basic). Kuma,
-Loki et Vuls restent en 127.0.0.1 ; le serveur Vuls n'apparaît dans aucun
+cible) et 8792 (gateway, **route `/loki` uniquement**, auth basic). Loki
+et Vuls restent en 127.0.0.1 ; le serveur Vuls n'apparaît dans aucun
 secret côté cible car il n'est jamais touché par les cibles.
 
 ### D9 — Rétention : les données ne s'accumulent pas
@@ -221,9 +221,9 @@ humain/bot). **Révisé par D20** : les alertes partent désormais par email
 
 ### D12 — Secrets : hors git, hors messages
 - Hub : `/root/watchtower-hub-secrets.env` (mode 600) — htpasswd gateway,
-  mot de passe Kuma admin, URLs/credentials cibles. Jamais dans le repo.
-- Hermes : `~/.hermes/.env` (mode 600) — `WT_KUMA_API_KEY` (clé Kuma «
-  digest »), `ROCKETCHAT_HOME_CHANNEL`, `ROCKETCHAT_TOKEN`, …
+  URLs/credentials cibles. Jamais dans le repo.
+- Hermes : `~/.hermes/.env` (mode 600) — `EMAIL_*` (SMTP des alertes),
+  `WATCHTOWER_ALERT_TO`, `MATRIX_*` (repli, inactif — D21), …
 - Les tokens par cible ne sont **jamais** postés dans le groupe RC ni
   écrits dans les logs : le hub les stocke en SQLite (mode 600) et ils ne
   s'affichent nulle part.
@@ -241,7 +241,7 @@ Le bootstrap expose deux hooks de testabilité, inactifs en production :
 interactifs + anti-dérive des fichiers embarqués) tournent sans pty, sans
 sudo, sur un hub faux — reproductibles partout. La suite complète : unit
 (pytest, 66 tests) + flux (enrollment, collect, digest, bootstrap,
-Alloy, Kuma/Loki) — voir « Tests » plus bas.
+Alloy, Loki) — voir « Tests » plus bas.
 
 ### D15 — Paliers différés (ne pas démarrer maintenant)
 **Trivy** (SCA + images de conteneurs) et **OpenObserve** (dashboard 2ᵉ temps)
@@ -413,6 +413,54 @@ l'.env Hermes (même serveur/expéditeur/mot de passe que l'email de Hermes,
 
 ---
 
+### D22 — Retrait de Kuma (17 nov. 2026)
+Kuma tournait depuis le début **sans aucun moniteur créé** (kuma-init ne
+faisait que admin + clé API) : ~300 Mo de RAM pour zére valeur. La santé
+des briques du hub est désormais portée par **l'analyseur 15 min**
+(`analyze.py`, section `hub` : sondes HTTP loki/vuls/enrollment/gateway —
+la gateway répond 401 sans creds, c'est l'état sain attendu), rendue par
+l'acteur (`hub_health_lines`) depuis `data/analysis/latest.json`. Conséquences :
+`kuma-init.py` supprimé, port 8793 libéré, secrets `WT_KUMA_*` retirés,
+`requirements.txt` allégé (python-socketio/websocket-client retirés,
+pytest déplacé dans `requirements-dev.txt`).
+
+### D23 — Enrollment idempotent par hostname + audit (17 nov. 2026)
+Bug du 14/11 : un double enrollment d'un hostname approuvé (probe sync),
+apprové puis révoqué, a laissé le client avec un token mort (401
+permanent) alors que la row d'origine restait valide — le contraste
+« process frais OK / service live 401 » était un artefact (deux tokens
+différents). Correctifs : `POST /enroll` refuse (409) un hostname déjà
+approuvé (et ne retourne JAMAIS l'id existant — `/enroll/{id}/status`
+expose le token) ; `approve` refuse (409) s'il existe une autre row
+approuvée pour le même hostname (la rotation devient un acte conscient :
+révoquer d'abord) ; table **`audit`** (enroll/approve/reject/revoke, avec
+hostname et détail) — le probe du 14/11 aurait été attribuable en une
+requête. Remarque périmètre : le parc est **Debian/Ubuntu uniquement** —
+une cible `unsupported-os` désormais est une ANOMALIE à surveiller, pas
+un cas normal.
+
+### D24 — Anti-abus, change-only généralisé, nouvelles collectes (17 nov. 2026)
+- **Rate-limit** : `/enroll` 10/h/IP, échecs d'auth 20/15 min/IP (429 ;
+  bornes env `WATCHTOWER_RATE_*`). Les tokens restent en clair dans SQLite
+  (mode 600) : le hash casserait le polling `/enroll/{id}/status` par lequel
+  le client récupère son token — mitigations : audit (D23) + rate-limit.
+- **Change-only partout** : le hub n'écrit l'historique horodaté QUE si le
+  payload diffère du dernier (`latest.json` reste réécrit à chaque push :
+  son mtime est le témoin de fraîneur) ; côté cible, state/disk/ports/
+  containers ne sont poussés que si changés (disk quantifié au %).
+  Historique > 2 j compressé en gzip (`WATCHTOWER_COMPRESS_DAYS`).
+- **Nouvelles collectes** (lecture seule, ~200 o/run) : charge/mémoire,
+  `reboot-required` (croisé avec le triage CVE : « fix appliquée mais noyau
+  non rechargé »), unités systemd en échec, ports en écoute (dérive),
+  inventaire containers (image:tag — entrée du futur palier Trivy),
+  événements boot.
+- **Durcissement** : `ProtectSystem=strict` sur toutes les unités hub ;
+  TLS optionnel sur la gateway (config + mount prêts, certificat = acte de
+  déploiement) ; `hub/report/query.py` : réponse ad hoc « qui est touché
+  par CVE-X ? » (scan local + croisement OSV × inventaires + EPSS) ;
+  `hub/alert/pending_health.py` : le rapport signale les alertes en pending
+  > 1 h (et perdues > 24 h) — chien de garde de la chaîne d'alerte.
+
 ## Arborescence du repo
 
 ```
@@ -437,7 +485,7 @@ watchtower/
 │   ├── regen_bootstrap.py     ← régénérateur du bootstrap (embed + sha256)
 │   └── test_*.sh              ← tests bootstrap + flux client
 ├── hub/
-│   ├── docker-compose.yml     ← loki, kuma, vuls, gateway (bind /data)
+│   ├── docker-compose.yml     ← loki, vuls, gateway (bind /data)
 │   ├── gateway/nginx.conf     ← route /loki uniquement, auth basic
 │   ├── loki/loki-config.yaml  ← rétention 168 h
 │   ├── enrollment/            ← service (FastAPI) + rétention.py + tests
@@ -446,7 +494,7 @@ watchtower/
 │   │                            Debian-aware + signaux logs + fraîcheur) + tests
 │   ├── report/                ← actor.py (rapport FR) + push_stats.py (bande passante) + tests
 │   ├── vulns/                 ← detect.py (ScanResult → Vuls) + config.toml (requis par le serveur) + tests
-│   └── sensors/               ← kuma-init.py + tests
+│   └── sensors/               ← sensors-up.sh + test (Loki)
 └── docs/                      ← spécification et revues de conception
                                 (historique, traçabilité des décisions)
 ```
@@ -455,7 +503,7 @@ watchtower/
 
 | Test | Où | Preuve |
 |---|---|---|
-| `pytest hub/digest hub/report hub/enrollment hub/analysis` | poste dev + **CI** | digest, acteur, push stats, enrollment, rétention, analyse (triage CVE Debian, signaux logs, fraîcheur) (92 tests) |
+| `pytest hub/digest hub/report hub/enrollment hub/analysis hub/alert hub/vulns` | poste dev + **CI** | digest, acteur, push stats, enrollment (gardes D23, rate-limit, change-only), rétention (compression), analyse, pending health, query CVE, détection Vuls |
 | `pytest hub/vulns` | poste dev | détection ScanResult → Vuls |
 | `client/test_bootstrap_embed.sh` | poste dev + **CI** | les 9 fichiers embarqués = sources (anti-dérive) |
 | `client/test_bootstrap_interactive.sh` | poste dev + **CI** | 5 scénarios : validation gateway, saisie masquée, terminal absent, guard re-run |
@@ -465,7 +513,7 @@ watchtower/
 | `client/test_client_sync_flow.sh` | poste dev + **CI** | hub réel (uvicorn) + vrai script sync : premier run, no-op, modif/ajout/suppression, token invalide non fatal, lastgood |
 | `hub/digest/test_digest_flow.sh` | poste dev | digest baseline → changement → diff (état down, nouveau risque) |
 | `client/test_alloy_flow.sh` | **sur le hub** | binaire Alloy réel → gateway (auth) → Loki → query |
-| `hub/sensors/test_sensors_flow.sh` | **sur le hub** | Loki push/query + Kuma (clé API, moniteur, heartbeat, /metrics) |
+| `hub/sensors/test_sensors_flow.sh` | **sur le hub** | Loki push/query + section hub de l'analyse |
 
 La génération du bootstrap se fait **après** toute modification de
 `client/*` : `python3 client/regen_bootstrap.py`, puis `test_bootstrap_embed.sh`.

@@ -139,3 +139,70 @@ def test_cli_real_run_deletes(tmp_path, capsys):
 
 if __name__ == "__main__":
     sys.exit(os.system(f"{sys.executable} -m pytest {os.path.abspath(__file__)} -v"))
+
+
+
+def _ts_rel(days_ago: float, prefix: str = "state") -> str:
+    """Nom <type>-<ts>.json pour 'il y a days_ago jours' (horloge réelle)."""
+    import time as _t
+    from datetime import datetime, timezone
+    dt = datetime.fromtimestamp(_t.time() - days_ago * 86400.0, tz=timezone.utc)
+    return f"{prefix}-{dt.strftime('%Y%m%dT%H%M%SZ')}.json"
+
+# --- compression de l'arche froide (D24 : économie disque) ---------------------
+
+def test_history_compressed_after_2_days(tmp_path):
+    """> 2 j : l'historique est compressé en .gz (contenu intact) ; les
+    fichiers récents restent en clair ; latest.json n'est jamais touché."""
+    import gzip as _gzip
+    import json as _json
+    import retention as R
+    import time as _time
+    now = _time.time()
+    hd = tmp_path / "host"
+    hd.mkdir()
+    old = hd / _ts_rel(3.0, "packages")   # 3 j : compressé, pas purgé
+    old.write_text('{"host": "h", "packages": []}')
+    recent = hd / _ts_rel(0.5, "packages")  # 12 h : reste en clair
+    recent.write_text('{"host": "h", "packages": [1]}')
+    latest = hd / "packages.latest.json"
+    latest.write_text('{"host": "h"}')
+    R.prune_host_history(str(hd), retention_days=7, now=now)
+    assert (hd / (_ts_rel(3.0, "packages") + ".gz")).is_file()
+    assert not old.exists()
+    with _gzip.open(hd / (_ts_rel(3.0, "packages") + ".gz"), "rt") as f:
+        assert _json.load(f) == {"host": "h", "packages": []}
+    assert recent.is_file() and recent.read_text().find("[1]") >= 0
+    assert latest.is_file()
+
+
+def test_gz_deleted_after_retention(tmp_path):
+    """Les .gz sortent de la fenêtre de rétention comme les .json."""
+    import retention as R
+    import time as _time
+    now = _time.time()
+    hd = tmp_path / "host"
+    hd.mkdir()
+    gz = hd / (_ts_rel(8.0, "state") + ".gz")  # 8 j : hors fenêtre → purgé
+    gz.write_bytes(b"")
+    deleted = R.prune_host_history(str(hd), retention_days=7, now=now)
+    assert (_ts_rel(8.0, "state") + ".gz") in deleted
+    assert not gz.exists()
+
+
+def test_compression_disabled(tmp_path):
+    """WATCHTOWER_COMPRESS_DAYS<=0 : pas de compression (comportement ancien)."""
+    import retention as R
+    import time as _time
+    now = _time.time()
+    hd = tmp_path / "host"
+    hd.mkdir()
+    old = hd / _ts_rel(3.0, "state")
+    old.write_text("{}")
+    os.environ["WATCHTOWER_COMPRESS_DAYS"] = "0"
+    try:
+        R.prune_host_history(str(hd), retention_days=7, now=now)
+        assert old.is_file()  # pas de compression : le .json reste en clair
+        assert not (hd / (_ts_rel(3.0, "state") + ".gz")).exists()
+    finally:
+        del os.environ["WATCHTOWER_COMPRESS_DAYS"]

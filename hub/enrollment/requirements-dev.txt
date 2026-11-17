@@ -1,0 +1,5 @@
+# Dépendances de test/développement uniquement (pas installées par hub-deploy.sh) :
+#   pip install -r requirements.txt -r requirements-dev.txt
+# D22 : python-socketio/websocket-client retirés (ils ne servaient que Kuma).
+-r requirements.txt
+pytest>=8

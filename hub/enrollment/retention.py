@@ -23,6 +23,7 @@ Deux points d'appel :
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import os
 import re
@@ -30,8 +31,20 @@ import sys
 import time
 from datetime import datetime, timezone
 
-# state-20261113T213000Z.json → type + horodatage UTC
-_TS_RE = re.compile(r"^(?P<type>[A-Za-z0-9._-]+)-(?P<ts>\d{8}T\d{6}Z)\.json$")
+# state-20261113T213000Z.json[.gz] → type + horodatage UTC
+_TS_RE = re.compile(r"^(?P<type>[A-Za-z0-9._-]+)-(?P<ts>\d{8}T\d{6}Z)\.json(\.gz)?$")
+
+
+def compress_after_days() -> float:
+    """Âge (jours) au-delà duquel l'historique horodaté est compressé en
+    gzip (défaut 2 — l'inventaire dpkg se compresse ~10×). Les 48 h
+    récentes restent en clair (requêtes manuelles rapides), le reste
+    devient de l'arche froide à coût quasi nul. WATCHTOWER_COMPRESS_DAYS
+    <= 0 désactive la compression."""
+    try:
+        return float(os.environ.get("WATCHTOWER_COMPRESS_DAYS", "2"))
+    except ValueError:
+        return 2.0
 
 
 def _ts_to_epoch(ts: str) -> float | None:
@@ -54,30 +67,48 @@ def default_retention_days() -> float:
 
 
 def prune_host_history(host_dir: str, retention_days: float, now: float | None = None) -> list[str]:
-    """Supprime dans UN dossier cible les <type>-<ts>.json plus anciens que
-    la fenêtre. Ne touche jamais *.latest.json ni tout autre nom.
-    Retourne la liste des fichiers supprimés."""
+    """Gère le cycle de vie de l'historique d'UNE cible :
+    - < 2 j (WATCHTOWER_COMPRESS_DAYS) : tel quel (requêtes manuelles) ;
+    - > 2 j : compressé en gzip (~10× sur les inventaires JSON) ;
+    - > fenêtre de rétention : supprimé (.json comme .json.gz).
+    Ne touche jamais *.latest.json ni tout autre nom. Retourne la liste des
+    fichiers supprimés (la compression est silencieuse, best effort)."""
     if not os.path.isdir(host_dir):
         return []
     now = now if now is not None else time.time()
     cutoff = now - retention_days * 86400.0
+    cad = compress_after_days()
+    compress_at = now - cad * 86400.0 if cad > 0 else float("-inf")
     deleted: list[str] = []
     for name in os.listdir(host_dir):
         m = _TS_RE.match(name)
         if not m:
             continue
         epoch = _ts_to_epoch(m.group("ts"))
-        if epoch is None or epoch >= cutoff:
+        if epoch is None:
             continue
         path = os.path.join(host_dir, name)
-        if os.path.isfile(path):
+        if not os.path.isfile(path):
+            continue
+        if epoch < cutoff:
             try:
                 os.remove(path)
                 deleted.append(name)
             except OSError:
-                # Best effort : un fichier introuvable/non-propriétaire ne doit
-                # pas faire échouer la purge (le timer root les rattrape).
                 pass
+        elif epoch < compress_at and not name.endswith(".gz"):
+            # Arche froide : gzip atomique (tmp + rename), jamais bloquant.
+            try:
+                with open(path, "rb") as src:
+                    with gzip.open(path + ".gz.tmp", "wb") as dst:
+                        dst.write(src.read())
+                os.replace(path + ".gz.tmp", path + ".gz")
+                os.remove(path)
+            except OSError:
+                try:
+                    os.remove(path + ".gz.tmp")
+                except OSError:
+                    pass
     return deleted
 
 

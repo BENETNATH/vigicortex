@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
 # Watchtower client collector — gathers service state + installed package
-# inventory (dpkg) + disk usage and pushes it to the hub (systemd timer,
-# 15 min). Bande passante maîtrisée :
-#   - state/disk (quelques centaines de Ko au pire) : poussés chaque run ;
-#   - packages (~25 Ko, quasi statiques) : poussés UNIQUEMENT si l'inventaire
-#     a changé (empreinte locale $CONF_DIR/packages.fingerprint).
+# inventory (dpkg) + disk usage + perf (load/mémoire) + drift (ports,
+# containers) and pushes it to the hub (systemd timer, 15 min).
+# Bande passante maîtrisée — CHANGE-ONLY partout (même règle côté hub pour
+# l'historique) :
+#   - packages (~25 Ko) : push UNIQUEMENT si l'inventaire a changé ;
+#   - state/disk/ports/containers : push UNIQUEMENT si le contenu a changé
+#     (disk quantifié au % — used_kb bouge à chaque run, le % est le signal) ;
+#   - metrics (load/mémoire/reboot-required, ~200 o) : poussé à CHAQUE run —
+#   la charge est volatile, un change-only masquerait les pics.
+# L'empreinte SHA-256 locale ($CONF_DIR/<type>.fingerprint) est mise à jour
+# UNIQUEMENT après un push réussi (sinon le prochain run réessaie).
 # Chaque section est tolérante à la panne : un échec de push n'empêche pas les
 # autres (nouvelle tentative au run suivant). CVE detection: on the HUB,
 # never on this host.
@@ -43,6 +49,30 @@ push_file() { # push_file <type> <fichier-json>  (payloads volumineux : le corps
   return $rc
 }
 
+# push_change_only <type> <fichier-json> <fingerprint-key> <empreinte>
+# Même contrat que la section packages : compare l'empreinte du payload à la
+# dernière poussée ($CONF_DIR/<key>.fingerprint), pousse seulement si
+# différent, et ne sauvegarde l'empreinte qu'après un push RÉUSSI.
+push_change_only() {
+  local type="$1" file="$2" fp_key="$3" fp="$4"
+  local fp_file="$CONF_DIR/${fp_key}.fingerprint"
+  if [[ -f "$fp_file" ]] && [[ "$(cat "$fp_file" 2>/dev/null)" == "$fp" ]]; then
+    echo "$type: inchangé — pas de push (change-only)"
+    return 0
+  fi
+  if push_file "$type" "$file"; then
+    printf '%s\n' "$fp" >"$fp_file" 2>/dev/null \
+      || echo "warn: empreinte non sauvegardée ($fp_file) — prochain push redoublé" >&2
+    echo "pushed $type (CHANGÉ) -> $HUB"
+  else
+    echo "warn: push $type échoué — nouvelle tentative au prochain run" >&2
+  fi
+}
+
+fingerprint_of() { # fingerprint_of <fichier>
+  "$PY" -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"
+}
+
 # --- state: check each selected service via systemctl ------------------------
 state_entries=""
 n=0
@@ -62,9 +92,25 @@ try:
 except Exception:
     pass' "${SERVICES_JSON:-[]}")
 
-push "state" "$(printf '{"host":"%s","services":[%s]}' "$(json_escape "$HOSTNAME")" "$state_entries")" \
-  || echo "warn: push state échoué — nouvelle tentative au prochain run" >&2
-echo "pushed state for $n service(s) -> $HUB"
+
+# Unités systemd en échec (pas seulement les services SUIVIS : un service
+# tombé que personne n'a mis dans la liste resterait invisible sinon).
+failed_entries=""
+nf=0
+if command -v systemctl >/dev/null 2>&1; then
+  while IFS= read -r unit; do
+    [ -z "$unit" ] && continue
+    [ "$nf" -gt 0 ] && failed_entries="$failed_entries,"
+    failed_entries="$failed_entries\"$(json_escape "$unit")\""
+    nf=$((nf + 1))
+  done < <(systemctl --failed --no-legend 2>/dev/null | awk '{print $1}')
+fi
+
+STATE_JSON="$(printf '{"host":"%s","services":[%s],"failed_units":[%s]}' \
+  "$(json_escape "$HOSTNAME")" "$state_entries" "$failed_entries")"
+state_tmp="$(mktemp)"; printf '%s' "$STATE_JSON" >"$state_tmp"
+push_change_only "state" "$state_tmp" "state" "$(fingerprint_of "$state_tmp")"
+rm -f "$state_tmp"
 
 # --- vulns : push de l'inventaire de paquets (détection CVE côté hub) --------
 # La cible ne porte AUCUN scanner et n'ouvre AUCUNE connexion SSH : elle pousse
@@ -154,6 +200,109 @@ if command -v df >/dev/null 2>&1; then
       mount = $6; for (i = 7; i <= NF; i++) mount = mount " " $i
       printf "%s\t%s\t%s\t%s\t%s\t%s\n", fs, $2, $3, $4, $5, mount
     }')
-  push "disk" "$(printf '{"host":"%s","disks":[%s]}' "$(json_escape "$HOSTNAME")" "$disk_entries")"
-  echo "pushed disk usage ($n partition(s)) -> $HUB"
+  DISK_JSON="$(printf '{"host":"%s","disks":[%s]}' "$(json_escape "$HOSTNAME")" "$disk_entries")"
+  disk_tmp="$(mktemp)"; printf '%s' "$DISK_JSON" >"$disk_tmp"
+  # Empreinte QUANTIFIÉE (mount + use_pct) : used_kb/avail_kb bougent à chaque
+  # run sans être actionnables — le % est le signal d'alerte, pas l'octet.
+  disk_fp="$(printf '%s' "$DISK_JSON" | "$PY" -c '
+import json, hashlib, sys
+d = json.load(sys.stdin)
+q = sorted((x["mount"], x["use_pct"]) for x in d.get("disks", []))
+print(hashlib.sha256(repr(q).encode()).hexdigest())')"
+  push_change_only "disk" "$disk_tmp" "disk" "$disk_fp"
+  rm -f "$disk_tmp"
+fi
+
+# --- metrics : charge + mémoire + reboot-required + boot (chaque run) --------
+# ~200 octets, poussé à CHAQUE run : la charge est volatile, un change-only
+# masquerait les pics. Le hub déduplique l'historique de son côté.
+METRICS_JSON="?"
+if [ -r /proc/loadavg ] && [ -r /proc/meminfo ]; then
+  METRICS_JSON="$("$PY" - <<'MEOF'
+import json
+def rd(path):
+    out = {}
+    for line in open(path):
+        k, _, v = line.partition(":")
+        out[k.strip()] = v.strip()
+    return out
+la = open("/proc/loadavg").read().split()
+mem = rd("/proc/meminfo")
+swap = rd("/proc/meminfo")
+def kb(v):
+    try:
+        return int(v.split()[0])
+    except Exception:
+        return None
+m = {
+    "load1": float(la[0]), "load5": float(la[1]), "load15": float(la[2]),
+    "mem_total_kb": kb(mem.get("MemTotal", "")),
+    "mem_avail_kb": kb(mem.get("MemAvailable", "")),
+    "swap_total_kb": kb(swap.get("SwapTotal", "")),
+    "swap_free_kb": kb(swap.get("SwapFree", "")),
+}
+import os, subprocess
+try:
+    m["boot_at"] = subprocess.run(["uptime", "-s"], capture_output=True,
+                                  text=True, timeout=5).stdout.strip() or None
+except Exception:
+    m["boot_at"] = None
+# Debian/Ubuntu : drapeau posé par un upgrade kernel (needrestart/unattended).
+m["reboot_required"] = os.path.exists("/var/run/reboot-required")
+try:
+    m["reboot_required_pkgs"] = len(open("/var/run/reboot-required.pkgs").read().split())
+except Exception:
+    m["reboot_required_pkgs"] = None
+print(json.dumps(m))
+MEOF
+)" && push "metrics" "$(printf '{"host":"%s","metrics":%s}' "$(json_escape "$HOSTNAME")" "$METRICS_JSON")" \
+  && echo "pushed metrics -> $HUB" \
+  || echo "warn: push metrics échoué — nouvelle tentative au prochain run" >&2
+fi
+
+# --- ports : dérive de configuration (change-only) ----------------------------
+# Un service qui apparaît en écoute sans décision = signal d'attaque ou
+# d'oubli. push UNIQUEMENT si l'ensemble des ports a changé.
+if command -v ss >/dev/null 2>&1; then
+  PORTS_JSON="$(ss -tlnp 2>/dev/null | awk 'NR>1 {
+    n = split($4, a, ":"); port = a[n]
+    if (port !~ /^[0-9]+$/) next
+    proc = ""
+    for (i = 5; i <= NF; i++) proc = proc " " $i
+    print port "|" proc
+  }' | sort -u | "$PY" -c '
+import json, sys
+rows = []
+for line in sys.stdin:
+    port, _, proc = line.strip().partition("|")
+    if not port:
+        continue
+    rows.append({"port": int(port), "proc": proc.strip()[:120]})
+print(json.dumps({"ports": rows}))')"
+  if [ -n "$PORTS_JSON" ]; then
+    ports_tmp="$(mktemp)"
+    printf '{"host":"%s","ports":%s}' "$(json_escape "$HOSTNAME")" "$(printf '%s' "$PORTS_JSON" | "$PY" -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps(d["ports"]))')" >"$ports_tmp"
+    push_change_only "ports" "$ports_tmp" "ports" "$(fingerprint_of "$ports_tmp")"
+    rm -f "$ports_tmp"
+  fi
+fi
+
+# --- containers : inventaire docker (change-only) -----------------------------
+# Les logs docker remontent déjà via Alloy ; ici c'est CE QUI TOURNE
+# (image:tag) — l'entrée du futur palier Trivy (D15).
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  ct_json="$(docker ps --format '{{.Names}}	{{.Image}}	{{.Status}}' 2>/dev/null | "$PY" -c '
+import json, sys
+rows = []
+for line in sys.stdin:
+    parts = line.rstrip("\n").split("\t")
+    if len(parts) == 3:
+        rows.append({"name": parts[0], "image": parts[1], "status": parts[2]})
+print(json.dumps({"containers": rows}))')"
+  if [ -n "$ct_json" ]; then
+    ct_tmp="$(mktemp)"
+    printf '{"host":"%s","containers":%s}' "$(json_escape "$HOSTNAME")" "$(printf '%s' "$ct_json" | "$PY" -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["containers"]))')" >"$ct_tmp"
+    push_change_only "containers" "$ct_tmp" "containers" "$(fingerprint_of "$ct_tmp")"
+    rm -f "$ct_tmp"
+  fi
 fi

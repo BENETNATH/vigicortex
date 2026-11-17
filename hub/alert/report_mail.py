@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
 """Watchtower — digest périodique par email (état des lieux, horaire/quotidien).
 
-Envoie le rapport croisé FR (digest + Kuma optionnel) par email : l'« état des
-lieux » qui remplace le flux du groupe RC. Par défaut, ne s'exprime QUE quand
-quelque chose a changé (nouveau risque, alerte disque, changement d'état,
-nouveau/disparu host) — pour ne pas spamer. `--always` force l'envoi (la
-fréquence du timer est alors l'anti-spam).
+Envoie le rapport croisé FR (digest + santé hub via l'analyse) par email :
+l'« état des lieux ». Par défaut, ne s'exprime QUE quand quelque chose a
+changé (nouveau risque, alerte disque, changement d'état, nouveau/disparu
+host) — pour ne pas spamer. `--always` force l'envoi (la fréquence du
+timer est alors l'anti-spam).
 
 Pure stdlib. Variables email : voir mail.py (EMAIL_*, WATCHTOWER_ALERT_TO).
 
 Usage :
-  report_mail.py run --data-dir <dir> [--kuma-url ... --kuma-key ...]
-                     [--always] [--dry-run]
+  report_mail.py run --data-dir <dir> [--always] [--dry-run]
 """
 import argparse
 import json
@@ -50,7 +49,7 @@ def _notable(diff) -> bool:
     return False
 
 
-def run(data_dir: str, kuma_down=None, always: bool = False, dry_run: bool = False,
+def run(data_dir: str, always: bool = False, dry_run: bool = False,
         send_fn=None) -> int:
     """Un tour : décider (changement notable ?), produire le rapport FR, envoyer.
 
@@ -65,7 +64,7 @@ def run(data_dir: str, kuma_down=None, always: bool = False, dry_run: bool = Fal
             print("report_mail : rien de notable depuis le dernier rapport — silencieux")
             return 0
 
-    text = actor.fr_report(data_dir, kuma_down=kuma_down)
+    text = actor.fr_report(data_dir)
     subject = "[watchtower] digest — état des lieux"
     if dry_run:
         print("[dry-run] email qui serait envoyé :")
@@ -85,8 +84,6 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("run", help="un tour : état des lieux par email")
     p.add_argument("--data-dir", required=True)
-    p.add_argument("--kuma-url", default=None)
-    p.add_argument("--kuma-key", default=None)
     p.add_argument("--always", action="store_true",
                    help="envoie même sans changement notable (le timer dose)")
     p.add_argument("--dry-run", action="store_true")
@@ -94,15 +91,7 @@ def main(argv=None) -> int:
     if not os.path.isdir(args.data_dir):
         print(f"[error] data-dir introuvable : {args.data_dir}", file=sys.stderr)
         return 1
-    kuma_down = None
-    if args.kuma_url and args.kuma_key:
-        try:
-            kuma_down = actor.kuma_down_monitors(
-                actor.kuma_metrics(args.kuma_url, args.kuma_key))
-        except Exception as e:
-            print(f"[warn] Kuma injoignable : {e}", file=sys.stderr)
-    return run(args.data_dir, kuma_down=kuma_down, always=args.always,
-               dry_run=args.dry_run)
+    return run(args.data_dir, always=args.always, dry_run=args.dry_run)
 
 
 if __name__ == "__main__":

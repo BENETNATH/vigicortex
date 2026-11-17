@@ -148,6 +148,7 @@ def build_report(data_dir: str) -> dict:
         vuls = _read_json(os.path.join(host_dir, "vuls.latest.json"))
         state = _read_json(os.path.join(host_dir, "state.latest.json"))
         disk = _read_json(os.path.join(host_dir, "disk.latest.json"))
+        metrics = _read_json(os.path.join(host_dir, "metrics.latest.json"))
         if inv is None and vuls is None and state is None and disk is None:
             continue
         disks = disk.get("disks", []) if isinstance(disk, dict) else []
@@ -175,6 +176,7 @@ def build_report(data_dir: str) -> dict:
             risk_counts[v["severity"]] = risk_counts.get(v["severity"], 0) + 1
 
         state_svcs = (state or {}).get("services", []) if isinstance(state, dict) else []
+        failed_units = ((state or {}).get("failed_units") or []) if isinstance(state, dict) else []
         state_map = {s.get("name"): s for s in state_svcs}
         services, seen = [], set()
         for s in inv_services:
@@ -189,7 +191,9 @@ def build_report(data_dir: str) -> dict:
 
         hosts[name] = {"os": os_info, "services": services, "containers": containers,
                        "logs": logs, "vulns": vulns, "risk_counts": risk_counts,
-                       "disks": disks, "disk_alerts": disk_alerts(disks)}
+                       "disks": disks, "disk_alerts": disk_alerts(disks),
+                       "failed_units": failed_units,
+                       "metrics": (metrics or {}).get("metrics") if isinstance(metrics, dict) else None}
     return {"generated_at": datetime.now(timezone.utc).isoformat(), "hosts": hosts}
 
 

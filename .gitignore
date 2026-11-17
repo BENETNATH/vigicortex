@@ -18,3 +18,5 @@ hub/vuls/vuls-data/results/
 # Divers
 .DS_Store
 *.log
+hub/data/
+rebuild_watchtower.py

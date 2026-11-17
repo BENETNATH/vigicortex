@@ -1,8 +1,9 @@
-"""Unit tests for the report actor — rapport croisé FR (digest + Kuma).
+"""Unit tests for the report actor — rapport croisé FR (digest + santé hub).
 
 L'acteur est l'interface de l'Hermes du hub : il lit le data-dir (mêmes
-fichiers que le digest), optionnellement les métriques Kuma, et produit un
-rapport lisible en français, prêt pour Telegram.
+fichiers que le digest) et la santé du hub depuis analysis/latest.json
+(D22 : remplace les métriques Kuma, retirées), et produit un rapport lisible
+en français, prêt pour l'email.
 """
 import json
 import os
@@ -80,35 +81,45 @@ def test_fr_report_with_diff(tmp_path):
     assert "libpoppler134" in text
 
 
-def test_kuma_down_monitors():
-    # Format Kuma >= 1.23 : plusieurs labels par ligne (monitor_name,
-    # monitor_type, monitor_url, monitor_hostname, monitor_port).
-    metrics = """# HELP monitor_status 1=up
-monitor_status{monitor_name="API",monitor_type="http",monitor_url="http://h:1/",monitor_hostname="null",monitor_port="null"} 1
-monitor_status{monitor_name="Site web",monitor_type="http",monitor_url="http://s:2/",monitor_hostname="null",monitor_port="null"} 0
-monitor_status{monitor_name="En attente",monitor_type="ping",monitor_url="h",monitor_hostname="null",monitor_port="null"} 2
-monitor_response_time{monitor_name="Site web",monitor_type="http",monitor_url="http://s:2/",monitor_hostname="null",monitor_port="null"} 120
-"""
-    down = actor.kuma_down_monitors(metrics)
-    assert down == ["Site web"]  # DOWN ; PENDING (2) n'est pas une alerte
-
-
-def test_kuma_down_monitors_legacy_single_label():
-    # Le format ancien (monitor_name seul) doit continuer d'être parsé.
-    metrics = 'monitor_status{monitor_name="Ancien"} 0\n'
-    assert actor.kuma_down_monitors(metrics) == ["Ancien"]
-
-
-def test_kuma_all_up():
-    metrics = 'monitor_status{monitor_name="API"} 1\n'
-    assert actor.kuma_down_monitors(metrics) == []
-
-
-def test_fr_report_with_kuma(tmp_path):
+def test_hub_health_lines_degraded(tmp_path):
+    # D22 : la santé du hub vient de analysis/latest.json — les briques non
+    # « ok » ressortent, les briques saines restent silencieuses.
     dd = _data_dir(str(tmp_path))
-    text = actor.fr_report(dd, kuma_down=["Site web"])
-    assert "Kuma" in text
-    assert "Site web" in text
+    adir = os.path.join(dd, "analysis")
+    os.makedirs(adir, exist_ok=True)
+    with open(os.path.join(adir, "latest.json"), "w") as f:
+        json.dump({"hub": {"services": {"loki": "ok", "vuls": "error(URLError)",
+                                        "gateway": "degraded(401)"}}}, f)
+    lines = actor.hub_health_lines(dd)
+    assert len(lines) == 1
+    assert "vuls error(URLError)" in lines[0]
+    assert "gateway degraded(401)" in lines[0]
+    assert "loki" not in lines[0]  # une brique saine ne crée pas de bruit
+
+
+def test_hub_health_lines_all_ok_silent(tmp_path):
+    dd = _data_dir(str(tmp_path))
+    adir = os.path.join(dd, "analysis")
+    os.makedirs(adir, exist_ok=True)
+    with open(os.path.join(adir, "latest.json"), "w") as f:
+        json.dump({"hub": {"services": {"loki": "ok", "vuls": "ok"}}}, f)
+    assert actor.hub_health_lines(dd) == []
+
+
+def test_hub_health_lines_missing_analysis_silent(tmp_path):
+    # Analyse absente (analyseur pas encore run) : jamais fatal, jamais bruit.
+    dd = _data_dir(str(tmp_path))
+    assert actor.hub_health_lines(dd) == []
+
+
+def test_fr_report_with_hub_health(tmp_path):
+    dd = _data_dir(str(tmp_path))
+    adir = os.path.join(dd, "analysis")
+    os.makedirs(adir, exist_ok=True)
+    with open(os.path.join(adir, "latest.json"), "w") as f:
+        json.dump({"hub": {"services": {"vuls": "error(timeout)"}}}, f)
+    text = actor.fr_report(dd)
+    assert "vuls error(timeout)" in text
     # host down doit rester visible
     assert "nginx" in text
 
@@ -192,3 +203,32 @@ def test_cli_report(tmp_path):
     )
     assert out2.returncode == 0, out2.stderr
     assert "aucun changement" in out2.stdout
+
+
+def test_host_lines_new_collects(tmp_path):
+    """D24 : unités en échec, reboot-required et charge/mémoire rendues."""
+    dd = _data_dir(str(tmp_path))
+    hd = os.path.join(dd, "lab-vm-09")
+    _write(hd, "state.latest.json", {"host": "lab-vm-09",
+                                     "services": [{"name": "ssh", "status": "up"}],
+                                     "failed_units": ["foo.service"]})
+    _write(hd, "metrics.latest.json", {"host": "lab-vm-09", "metrics": {
+        "load1": 1.5, "load5": 0.9, "load15": 0.5,
+        "mem_total_kb": 1000, "mem_avail_kb": 250,
+        "reboot_required": True, "reboot_required_pkgs": 3}})
+    text = actor.fr_report(dd)
+    assert "REBOOT REQUIS" in text and "3 paquet(s)" in text
+    assert "foo.service" in text
+    assert "charge" in text and "75 %" in text
+
+
+def test_host_lines_no_reboot_no_noise(tmp_path):
+    """Système sain : pas de ligne noyau/charge bruitée sans données."""
+    dd = _data_dir(str(tmp_path))
+    hd = os.path.join(dd, "lab-vm-09")
+    _write(hd, "state.latest.json", {"host": "lab-vm-09",
+                                     "services": [{"name": "ssh", "status": "up"}],
+                                     "failed_units": []})
+    text = actor.fr_report(dd)
+    assert "REBOOT REQUIS" not in text
+    assert "en échec" not in text

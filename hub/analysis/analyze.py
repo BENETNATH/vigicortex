@@ -307,11 +307,17 @@ def log_section(host: str, query_count, query_lines) -> dict:
 
 # ------------------------------------------------------------------- hub ----
 def hub_section(probe, parse_df, disk_alerts) -> dict:
-    """Prêts des briques du hub (sondes HTTP) + disques du hub."""
+    """Prêts des briques du hub (sondes HTTP) + disques du hub.
+
+    D22 : cette section remplace les moniteurs Kuma (retirés). La gateway
+    est sondée SANS credentials : un 401 sur /loki/ready prouve qu'elle
+    répond ET que l'auth basic est active (c'est l'état sain attendu).
+    """
     out = {}
     for key, url, ok_codes in (("loki", "/ready", (200,)),
                                ("vuls", "/", None),
-                               ("enrollment", "/client/manifest", (401, 200))):
+                               ("enrollment", "/client/manifest", (401, 200)),
+                               ("gateway", "/loki/ready", (401, 200))):
         try:
             code, _detail = probe(key, url)
             out[key] = "ok" if (ok_codes is None or code in ok_codes) else f"degraded({code})"
@@ -479,7 +485,9 @@ def main(argv=None) -> int:
 
     def probe(key, url_path):
         base = {"loki": args.loki_url, "vuls": args.vuls_url,
-                "enrollment": args.enroll_url}[key]
+                "enrollment": args.enroll_url,
+                "gateway": os.environ.get("WATCHTOWER_GATEWAY_URL",
+                                          "http://127.0.0.1:8792")}[key]
         return _default_probe(base.rstrip("/") + url_path)
 
     now_ts = time.time()

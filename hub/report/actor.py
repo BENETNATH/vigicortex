@@ -1,55 +1,50 @@
 #!/usr/bin/env python3
 """Acteur rapport Watchtower — l'interface de l'Hermes du hub.
 
-Croise le digest (inventaire + vulns + état, data-dir) avec les moniteurs
-Kuma (optionnel, /metrics), et produit un rapport lisible EN FRANÇAIS,
-prêt à être envoyé tel quel sur Telegram.
+Croise le digest (inventaire + vulns + état, data-dir) avec la santé du hub
+(analyse 15 min, data/analysis/latest.json — D22 : remplace les moniteurs
+Kuma, retirés), et produit un rapport lisible EN FRANÇAIS, prêt à être
+envoyé tel quel par email.
 
 Le rapport ne JUGE pas : il liste les faits (nouveaux risques, services
 down, disques, top risques par hôte) + une ligne bande passante seulement
-si une cible a saturé le seuil. L'interprétation revient à Hermes, qui le
-poste dans le groupe Rocket.Chat « Alertes-hermes ».
+si une cible a saturé le seuil. L'interprétation revient à Hermes.
 
 Usage :
-  actor.py report --data-dir <dir> [--kuma-url http://127.0.0.1:8793 --kuma-key uk...]
+  actor.py report --data-dir <dir>
 """
 import argparse
+import json
 import os
-import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(_HERE, "..", "digest"))
+sys.path.insert(0, os.path.join(_HERE, "..", "alert"))
 
 import digest  # noqa: E402
 import push_stats  # noqa: E402
+import pending_health  # noqa: E402  (hub/alert/pending_health.py)
 
 SEV_FR = {"critical": "critical", "high": "high", "medium": "medium", "low": "low", "unknown": "non-évalué"}
 
 
-def kuma_down_monitors(metrics_text: str) -> list[str]:
-    """Noms des moniteurs Kuma au statut DOWN (monitor_status == 0).
-    1=UP, 0=DOWN, 2=PENDING — PENDING ne fait pas alerte."""
-    down = []
-    # Kuma >= 1.23 expose plusieurs labels par ligne (monitor_name, monitor_type,
-    # monitor_url, ...) — `[^}]*` couvre les deux formats (ancien et actuel).
-    for m in re.finditer(r'monitor_status\{monitor_name="([^"]+)"[^}]*\}\s+(\d+)', metrics_text):
-        if m.group(2) == "0":
-            down.append(m.group(1))
-    return sorted(down)
-
-
-def kuma_metrics(url: str, api_key: str) -> str:
-    """GET /metrics de Kuma (Basic auth : user vide + clé API)."""
-    import base64
-    req = urllib.request.Request(
-        url.rstrip("/") + "/metrics",
-        headers={"Authorization": "Basic " + base64.b64encode((":" + api_key).encode()).decode()},
-    )
-    with urllib.request.urlopen(req, timeout=10) as r:
-        return r.read().decode()
+def hub_health_lines(data_dir: str) -> list[str]:
+    """Santé des briques du hub depuis data/analysis/latest.json (D22 :
+    l'analyseur 15 min sonde loki/vuls/enrollment/gateway — Kuma retiré).
+    Silencieux si tout est ok ou si l'analyse est absente (jamais fatal)."""
+    p = os.path.join(data_dir, "analysis", "latest.json")
+    try:
+        with open(p) as f:
+            analysis = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return []
+    services = ((analysis.get("hub") or {}).get("services")) or {}
+    bad = sorted(f"{k} {v}" for k, v in services.items() if v != "ok")
+    if not bad:
+        return []
+    return ["Hub de supervision : ⚠ « " + " ; ".join(bad) + " »"]
 
 
 def _disk_lines(d: dict) -> list[str]:
@@ -103,11 +98,29 @@ def _host_lines(name: str, d: dict) -> list[str]:
                          f"{v.get('package')} {v.get('installed') or '?'}")
     else:
         lines.append("  risques  : aucune vuln connue")
+    # Unités systemd en échec (au-delà des services suivis) — signal d'oubli
+    # ou d'incident, même pour un service que personne n'a mis dans la liste.
+    failed = d.get("failed_units") or []
+    if failed:
+        lines.append(f"  unités   : ⚠ {len(failed)} en échec — {', '.join(failed[:5])}")
+    # Perf (D24 : nouvelles collectes) — reboot-required d'abord : c'est la
+    # question « le correctif est-il ACTIF ? » qui compte après un apt upgrade.
+    m = d.get("metrics") or {}
+    if m.get("reboot_required"):
+        pkgs = m.get("reboot_required_pkgs")
+        extra = f" ({pkgs} paquet(s))" if pkgs else ""
+        lines.append(f"  noyau    : ⚠ REBOOT REQUIS{extra} — correctifs non actifs")
+    if m.get("load1") is not None and m.get("mem_total_kb"):
+        mem_pct = None
+        if m.get("mem_avail_kb") is not None and m["mem_total_kb"]:
+            mem_pct = round(100 * (1 - m["mem_avail_kb"] / m["mem_total_kb"]))
+        mem_txt = f", mémo {mem_pct} %" if mem_pct is not None else ""
+        lines.append(f"  charge   : {m['load1']:.2f} (1 min) / {m.get('load5', 0):.2f} (5 min){mem_txt}")
     lines.extend(_disk_lines(d))
     return lines
 
 
-def fr_report(data_dir: str, kuma_down: list[str] | None = None) -> str:
+def fr_report(data_dir: str) -> str:
     """Rapport croisé FR (pur : ne modifie pas le data-dir ; le hub est
     ajouté via inject_hub mais rien n'est persisté ici)."""
     curr = digest.inject_hub(digest.build_report(data_dir))
@@ -158,11 +171,16 @@ def fr_report(data_dir: str, kuma_down: list[str] | None = None) -> str:
         lines.append("")
         lines.append("Premier rapport (baseline) — les comparaisons démarrent au prochain run.")
 
-    if kuma_down:
-        lines.append("")
-        lines.append(f"Alertes Kuma : {len(kuma_down)} moniteur(s) DOWN")
-        for m in kuma_down:
-            lines.append(f"  {m}")
+    # Santé du hub (D22 : analyse 15 min — remplace les moniteurs Kuma).
+    lines.extend(hub_health_lines(data_dir))
+
+    # Santé de la chaîne d'alerte : une alerte en pending depuis > 1 h est un
+    # signal en soi (SMTP/Matrix down) — le rapport devient le chien de garde
+    # des alertes elles-mêmes (chemin indépendant des notifieurs).
+    try:
+        lines.extend(pending_health.pending_summary(data_dir))
+    except Exception:
+        pass  # la télémétrie ne doit jamais invalider le rapport
 
     # Bande passante push (anti-saturation) : une ligne UNIQUEMENT si une
     # cible a transféré plus que le seuil sur la fenêtre du rapport —
@@ -178,12 +196,12 @@ def fr_report(data_dir: str, kuma_down: list[str] | None = None) -> str:
     return "\n".join(lines)
 
 
-def run_report(data_dir: str, kuma_down: list[str] | None = None) -> str:
+def run_report(data_dir: str) -> str:
     """Rapport FR + persistance de la baseline (même règle que `digest run`) :
     diff vs `_last_report.json` stocké, puis le rapport courant est re-stocké.
     Un run = un rapport, idempotent pour un cron."""
     import json
-    text = fr_report(data_dir, kuma_down=kuma_down)
+    text = fr_report(data_dir)
     # MÊME rapport que celui affiché (hub inclus) : la baseline persistée doit
     # rester comparable au prochain diff (digest timer ou acteur).
     curr = digest.inject_hub(digest.build_report(data_dir))
@@ -197,17 +215,9 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("report", help="produit le rapport croisé FR")
     p.add_argument("--data-dir", required=True)
-    p.add_argument("--kuma-url", default=None, help="URL Kuma (ex. http://127.0.0.1:8793)")
-    p.add_argument("--kuma-key", default=None, help="clé API Kuma (auth /metrics)")
     args = ap.parse_args(argv)
 
-    kuma_down = None
-    if args.kuma_url and args.kuma_key:
-        try:
-            kuma_down = kuma_down_monitors(kuma_metrics(args.kuma_url, args.kuma_key))
-        except Exception as e:  # Kuma indisponible ≠ rapport invalide
-            print(f"[warn] Kuma injoignable : {e}", file=sys.stderr)
-    print(run_report(args.data_dir, kuma_down=kuma_down))
+    print(run_report(args.data_dir))
     return 0
 
 

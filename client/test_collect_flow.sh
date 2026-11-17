@@ -52,11 +52,15 @@ chmod 600 "$CONF/agent.conf"
 
 WATCHTOWER_CONF_DIR="$CONF" bash "$COLL" || fail "collect"
 
-# --- bande passante : 2e run → l'inventaire (quasi statique) n'est PAS re-poussé
+# --- bande passante : 2e run → CHANGE-ONLY généralisé (D24) --------------------
+# Rien ne doit bouger entre deux runs (state/disk/ports/containers inchangés)
+# SAUF metrics (poussé à chaque run : la charge est volatile).
 out2="$(WATCHTOWER_CONF_DIR="$CONF" bash "$COLL")"
 grep -q "inventaire inchangé — pas de push" <<<"$out2" || fail "change-only : le 2e run a re-poussé l'inventaire"
-grep -q "pushed state" <<<"$out2" && grep -q "pushed disk" <<<"$out2" || fail "2e run : state/disk manquants"
-echo "PASS: change-only (2e run : state+disk poussés, inventaire non re-poussé)"
+grep -q "state: inchangé" <<<"$out2" || fail "change-only : le 2e run a re-poussé state"
+grep -q "disk: inchangé" <<<"$out2" || fail "change-only : le 2e run a re-poussé disk"
+grep -q "pushed metrics" <<<"$out2" || fail "2e run : metrics manquant (doit partir à chaque run)"
+echo "PASS: change-only (2e run : rien de re-poussé sauf metrics)"
 
 # --- vérifications hub --------------------------------------------------------
 [ -f "$DATA/collect-e2e/state.latest.json" ] || fail "state.latest.json absent"

@@ -10,7 +10,7 @@ Le hub tourne sur la VM Hermes IGBMC (2 CPU / 8 Go / 59 Go). Périmètre **pro/I
  │ collect.sh (timer)  │ ────────► │ 8790 enrollment (token/cible)       │
  │  - état services    │           │ 8792 gateway nginx (auth basic)     │
  │  - inventaire dpkg  │           │   /loki  → wt-loki (127.0.0.1)      │
- │ Alloy (logs)        │ ────────► │ Kuma 8793 · Loki 8794 · Vuls 8791   │
+ │ Alloy (logs)        │ ────────► │ Loki 8794 · Vuls 8791             │
  │ (journal/fichiers/  │           │ (hub-local uniquement)              │
  │  containers docker) │           │                                    │
  └─────────────────────┘           │ vulns-detect (timer 15 min) :       │
@@ -48,14 +48,13 @@ du README racine pour le détail (sécurité contrat, filtre noyau, preuve).
 |-------|------------------------|--------------------------------|
 | 8790  | enrollment / ingestion | réseau labo (token par cible)  |
 | 8792  | gateway (loki seul)    | réseau labo (auth basic)       |
-| 8793  | Kuma                   | 127.0.0.1 uniquement           |
 | 8794  | Loki                   | 127.0.0.1 uniquement           |
 | 8791  | Vuls server            | 127.0.0.1 uniquement           |
 
 ## Préparation de la VM (disque)
 
 Le hub exige **≥ 60 Go de disque** : la DB CVE Vuls pèse **15 Go réels**
-(mesuré en E2E), plus Loki, Kuma, images docker, Hermes et le code.
+(mesuré en E2E), plus Loki, images docker, Hermes et le code.
 Une VM de 26 Go ne rentre pas, même après réorganisation LVM.
 
 **La DB Vuls vit sur `/data`, jamais sur le LV root** : le conteneur
@@ -116,15 +115,14 @@ Le script est **idempotent** (re-lançable : pull + up + enable). Il :
    `deploy/test_prereqs.sh`
 2. crée l'utilisateur système `watchtower`
 3. clone/pull le repo dans `/opt/watchtower`
-4. crée le venv python (fastapi, uvicorn, httpx, python-socketio)
-5. génère les secrets : htpasswd gateway + mot de passe Kuma admin
+4. crée le venv python (fastapi, uvicorn, httpx)
+5. génère les secrets : htpasswd gateway
    → `/root/watchtower-hub-secrets.env` (mode 600, **hors git**)
-6. lance le stack compose (loki, kuma, vuls, gateway)
-7. initialise Kuma (idempotent : compte admin + clé API « digest »)
-8. installe les unités systemd (enrollment, digest horaire, vulns-detect
-   15 min, analyse structurée 15 min, rétention horaire)
-9. smoke tests de bout en bout (8790, gateway 401 sur /loki, loki, kuma,
-   les 4 timers)
+6. lance le stack compose (loki, vuls, gateway — D22 : Kuma retiré)
+7. installe les unités systemd (enrollment, digest horaire, vulns-detect
+   15 min, analyse structurée 15 min, rétention horaire, alertes)
+8. smoke tests de bout en bout (8790, gateway 401 sur /loki, loki,
+   les timers)
 
 **Au 1ᵉʳ run uniquement** : la DB CVE Vuls (~15 Go) est téléchargée
 automatiquement par le conteneur `wt-vuls` depuis
@@ -136,15 +134,14 @@ pendant le téléchargement ; les scans fonctionnent une fois la DB prête
 
 Tout est dans `/root/watchtower-hub-secrets.env` (mode 600) :
 
-- `WT_KUMA_PASSWORD` — compte admin Kuma (UI locale 8793)
 - `WATCHTOWER_HUB` / `WATCHTOWER_LOKI_URL` — URLs hub pour les cibles
 - `WATCHTOWER_LOKI_USER/PASS` — credentials gateway (à transmettre aux
   cibles à l'enrollment ; seul usage réseau du hub par les cibles)
 
 Le serveur Vuls n'apparaît **jamais** dans ces secrets : il reste
 127.0.0.1 côté hub (la détection se fait en boucle, la cible ne le touche
-pas). La clé API Kuma « digest » est imprimée par `kuma-init.py` lors du
-1ᵉʳ run — à stocker dans l'env de Hermes (`WT_KUMA_API_KEY`) pour l'acteur.
+pas). D22 : plus de secrets Kuma — la santé du hub vient de l'analyse
+15 min (`data/analysis/latest.json`), lue par l'acteur.
 
 ## Ajouter une cible (enrollment)
 
@@ -225,13 +222,12 @@ fonction `install_alloy` / template `client/alloy/watchtower-alloy.hcl`.
 
 ## Rapports & alertes (Hermes)
 
-L'acteur croise digest + Kuma et produit un rapport **FR** :
+L'acteur croise digest + santé hub (analyse 15 min) et produit un
+rapport **FR** :
 
 ```bash
 cd /opt/watchtower/hub
-enrollment/.venv/bin/python report/actor.py report \
-  --data-dir data \
-  --kuma-url http://127.0.0.1:8793 --kuma-key "$WT_KUMA_API_KEY"
+enrollment/.venv/bin/python report/actor.py report --data-dir data
 ```
 
 - Un run = un rapport + persistance de la baseline (idempotent pour un cron).
@@ -251,8 +247,7 @@ systemctl is-active watchtower-enrollment \
 # Dernier rapport digest (baseline) + rapport FR de l'acteur
 cat /opt/watchtower/hub/data/_last_report.json
 /opt/watchtower/hub/enrollment/.venv/bin/python /opt/watchtower/hub/report/actor.py \
-  report --data-dir /opt/watchtower/hub/data \
-  --kuma-url http://127.0.0.1:8793 --kuma-key "$WT_KUMA_API_KEY"
+  report --data-dir /opt/watchtower/hub/data
 
 # Dernier run de détection CVE (statut par cible : ok / no-inventory /
 # unsupported-os / server-error) — relance manuelle :
@@ -269,8 +264,8 @@ systemctl start watchtower-analyze && journalctl -u watchtower-analyze --no-page
 /opt/watchtower/hub/enrollment/.venv/bin/python /opt/watchtower/hub/enrollment/retention.py \
   --data-dir /opt/watchtower/hub/data --dry-run
 
-# Moniteurs DOWN Kuma (l'acteur le fait déjà ; en direct)
-# → actor.py lit /metrics Kuma (Basic auth avec la clé API, user vide)
+# Santé des briques du hub (l'acteur le fait déjà ; en direct)
+# → section hub de data/analysis/latest.json (sondes loki/vuls/enrollment/gateway)
 
 # Vuls server : état (crash loop = config.toml manquant, cause historique)
 sudo docker logs --tail 20 wt-vuls          # "Listening on 0.0.0.0:8791" attendu
@@ -310,7 +305,7 @@ cat /root/watchtower-hub-secrets.env
 cd /opt/watchtower && sudo git pull && sudo bash deploy/hub-deploy.sh
 ```
 
-Le deploy est idempotent : compose (images pinnées), venv, init Kuma,
+Le deploy est idempotent : compose (images pinnées), venv,
 installation des unités **+ redémarrage** d'enrollment et des 4 timers —
 sans ce redémarrage, un pull qui change `hub/` laisserait l'ancien code en
 mémoire et le live divergerait du repo (fix `d1e984e`).
@@ -345,7 +340,7 @@ curl -s -H "Authorization: Bearer ${TOKEN}" \
 sudo cp -a /etc/watchtower/client-lastgood/. /opt/watchtower/client/
 ```
 
-Les données (DB Kuma, stockage Loki, DB Vuls, inventaires) sont en volumes
+Les données (stockage Loki, DB Vuls, inventaires) sont en volumes
 docker persistants + `/opt/watchtower/hub/data` : survivent au re-déploiement.
 
 ## Rétention (ne pas laisser les données s'accumuler)
@@ -387,10 +382,10 @@ systemctl start watchtower-retention
   restent sous gestion de l'admin réseau (sshd durci, comptes AD) : rien
   de modifié sur leur /etc/ssh, groupes ou profils.
 - **Un seul point d'entrée réseau** (gateway 8792, route /loki uniquement)
-  avec auth basic ; Kuma/Loki/Vuls restent en 127.0.0.1. Le serveur Vuls
+  avec auth basic ; Loki/Vuls restent en 127.0.0.1. Le serveur Vuls
   n'est jamais exposé au réseau (la détection tourne en boucle locale).
 - **Tokens par cible** pour l'ingestion (rotation = re-approval).
-- **Secrets hors git** : htpasswd, mots de passe Kuma/gateway, tokens cibles.
+- **Secrets hors git** : htpasswd, mot de passe gateway, tokens cibles.
 - **Pas de secret dans les backups** : les données `data/` sont de l'état,
   pas des credentials.
 - En cas de compromis d'une cible : `POST /enroll/<id>/revoke` (token détruit,

@@ -18,6 +18,6 @@ StandardOutput=journal
 StandardError=journal
 NoNewPrivileges=true
 PrivateTmp=true
-ProtectSystem=full
+ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/opt/watchtower/hub/data

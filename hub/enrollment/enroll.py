@@ -20,10 +20,12 @@ import os
 import re
 import secrets
 import sqlite3
+import time
+from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import FastAPI, Header, HTTPException, Response
+from fastapi import FastAPI, Header, HTTPException, Request, Response
 from pydantic import BaseModel
 
 from vuls_normalize import is_raw_vuls_scan, normalize_vuls_scan
@@ -37,6 +39,38 @@ _TEXT_SUFFIXES = (".sh", ".py", ".service", ".timer", ".conf", ".hcl", ".md", ".
 
 def _utcnow() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+# ------------------------------------------------- anti-abus (rate limit) ----
+# Garde-fou anti brute-force de token / d'enrollment spam. En mémoire (process
+# unique uvicorn — un restart vide les compteurs, acceptable pour du labo).
+# Les limites sont volontairement GENEREUSES : un collecteur pousse 4 types
+# × 96 runs/jour, une IP légitime n'approche jamais ces bornes.
+RATE_ENROLL_WINDOW_S = 3600
+RATE_AUTHFAIL_WINDOW_S = 900
+_rate_buckets: dict[str, list[float]] = defaultdict(list)
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, "") or default)
+    except ValueError:
+        return default
+
+
+def _rate_hit(key: str, max_events: int, window_s: float) -> bool:
+    """Enregistre un événement ; True si la limite est dépassée (→ 429)."""
+    now = time.time()
+    bucket = _rate_buckets[key]
+    bucket.append(now)
+    cutoff = now - window_s
+    while bucket and bucket[0] < cutoff:
+        bucket.pop(0)
+    return len(bucket) > max_events
+
+
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
 
 
 def retention_days() -> float:
@@ -152,15 +186,57 @@ def create_app(db_path: str, data_dir: str = "./data", client_dir: str | None = 
             created_at TEXT NOT NULL,
             decided_at TEXT
         );
+        CREATE TABLE IF NOT EXISTS audit (
+            ts TEXT NOT NULL,
+            action TEXT NOT NULL,
+            enroll_id TEXT,
+            hostname TEXT,
+            detail TEXT
+        );
         """
     )
     conn.commit()
     conn.close()
 
+    def _audit(conn: sqlite3.Connection, action: str, enroll_id: str | None,
+                hostname: str | None, detail: str = "") -> None:
+        # Journal d'audit : qui a fait quoi, quand (bug 14/11 : un re-enroll
+        # + approbation + révocation silencieux avait cassé le token d'un
+        # client approuvé sans laisser de trace interrogeable).
+        try:
+            conn.execute(
+                "INSERT INTO audit (ts, action, enroll_id, hostname, detail) VALUES (?, ?, ?, ?, ?)",
+                (_utcnow(), action, enroll_id, hostname, detail),
+            )
+        except Exception:
+            pass  # l'audit ne doit jamais faire échouer l'action
+
     @app.post("/enroll", status_code=202)
-    def enroll(req: EnrollRequest):
+    def enroll(req: EnrollRequest, request: Request):
+        # Anti-spam : l'enrollment est un acte rare (1× par cible) — au-delà
+        # de 10/heure depuis une même IP, c'est du brute-force ou du bruit.
+        if _rate_hit(f"enroll:{_client_ip(request)}",
+                     _env_int("WATCHTOWER_RATE_ENROLL_MAX", 10), RATE_ENROLL_WINDOW_S):
+            raise HTTPException(status_code=429, detail="too many enrollments from this IP")
+        # Un hostname déjà approuvé ne peut PAS se ré-enroller en doublon :
+        # l'approbation d'une seconde row émettrait un second token vivant pour
+        # le même host, et sa révocation casserait le client (bug 14/11).
+        # Rotation volontaire = révoquer l'enrollment existant d'abord.
+        # On ne retourne JAMAIS l'id de la row existante : /enroll/{id}/status
+        # expose le token d'une row approuvée.
+        with get_db() as conn:
+            dup = conn.execute(
+                "SELECT id FROM enrollments WHERE hostname=? AND status='approved'",
+                (req.hostname,),
+            ).fetchone()
+        if dup is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="hostname already enrolled and approved — revoke the existing enrollment first",
+            )
         enroll_id = secrets.token_hex(16)
         with get_db() as conn:
+            _audit(conn, "enroll", enroll_id, req.hostname)
             conn.execute(
                 """
                 INSERT INTO enrollments
@@ -193,7 +269,21 @@ def create_app(db_path: str, data_dir: str = "./data", client_dir: str | None = 
     def approve(enroll_id: str):
         with get_db() as conn:
             row = _get_pending_row(conn, enroll_id)
+            # Un seul token vivant par hostname : approuver une seconde row
+            # pour un host déjà approuvé est une rotation INCONSCIENTE (le
+            # client garderait l'ancien token ou, pire, recevrait le nouveau
+            # juste avant qu'on révoque l'ancienne row — bug 14/11).
+            dup = conn.execute(
+                "SELECT id FROM enrollments WHERE hostname=? AND status='approved' AND id<>?",
+                (row["hostname"], enroll_id),
+            ).fetchone()
+            if dup is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"hostname {row['hostname']} already has an approved enrollment ({dup['id'][:8]}…) — revoke it first",
+                )
             token = secrets.token_urlsafe(32)
+            _audit(conn, "approve", enroll_id, row["hostname"])
             conn.execute(
                 "UPDATE enrollments SET status='approved', token=?, decided_at=? WHERE id=?",
                 (token, _utcnow(), row["id"]),
@@ -204,6 +294,7 @@ def create_app(db_path: str, data_dir: str = "./data", client_dir: str | None = 
     def reject(enroll_id: str):
         with get_db() as conn:
             row = _get_pending_row(conn, enroll_id)
+            _audit(conn, "reject", enroll_id, row["hostname"])
             conn.execute(
                 "UPDATE enrollments SET status='rejected', decided_at=? WHERE id=?",
                 (_utcnow(), row["id"]),
@@ -225,6 +316,8 @@ def create_app(db_path: str, data_dir: str = "./data", client_dir: str | None = 
                 raise HTTPException(
                     status_code=409, detail=f"enrollment is {row['status']}, not approved"
                 )
+            _audit(conn, "revoke", enroll_id, row["hostname"],
+                   detail="token détruit — le client poussera 401 jusqu'à ré-enrollment")
             conn.execute(
                 "UPDATE enrollments SET status='revoked', token=NULL, decided_at=? WHERE id=?",
                 (_utcnow(), row["id"]),
@@ -256,8 +349,12 @@ def create_app(db_path: str, data_dir: str = "./data", client_dir: str | None = 
         return {"inventory": out}
 
     @app.post("/report")
-    def report(req: ReportRequest | None = None, authorization: str = Header(default="")):
+    def report(req: ReportRequest | None = None, authorization: str = Header(default=""),
+               request: Request = None):
         if not authorization.startswith("Bearer "):
+            if _rate_hit(f"authfail:{_client_ip(request)}",
+                         _env_int("WATCHTOWER_RATE_AUTHFAIL_MAX", 20), RATE_AUTHFAIL_WINDOW_S):
+                raise HTTPException(status_code=429, detail="too many failed attempts")
             raise HTTPException(status_code=401, detail="missing bearer token")
         token = authorization[len("Bearer "):]
         with get_db() as conn:
@@ -265,6 +362,9 @@ def create_app(db_path: str, data_dir: str = "./data", client_dir: str | None = 
                 "SELECT * FROM enrollments WHERE token=? AND status='approved'", (token,)
             ).fetchone()
         if row is None:
+            if _rate_hit(f"authfail:{_client_ip(request)}",
+                         _env_int("WATCHTOWER_RATE_AUTHFAIL_MAX", 20), RATE_AUTHFAIL_WINDOW_S):
+                raise HTTPException(status_code=429, detail="too many failed attempts")
             raise HTTPException(status_code=401, detail="unknown or unapproved token")
         hostname = row["hostname"]
         if req is None or not req.type:
@@ -279,10 +379,24 @@ def create_app(db_path: str, data_dir: str = "./data", client_dir: str | None = 
         payload = req.data
         if safe_type == "vuls" and is_raw_vuls_scan(payload):
             payload = normalize_vuls_scan(payload)
-        path = os.path.join(host_dir, f"{safe_type}-{ts}.json")
-        with open(path, "w") as f:
-            json.dump(payload, f)
-        with open(os.path.join(host_dir, f"{safe_type}.latest.json"), "w") as f:
+        # CHANGE-ONLY côté hub : state/disk sont poussés à chaque run (96×/j)
+        # mais ne CHANGENT que quelques fois par jour — l'historique horodaté
+        # n'est écrit QUE si le contenu diffère du dernier (même règle que
+        # vuls-<ts>.json côté detect.py). latest.json est TOUJOURS réécrit :
+        # son mtime est le témoin de fraîcheur (analyze.freshness_section).
+        latest_path = os.path.join(host_dir, f"{safe_type}.latest.json")
+        prev = None
+        try:
+            with open(latest_path) as f:
+                prev = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            pass
+        path = None
+        if payload != prev:
+            path = os.path.join(host_dir, f"{safe_type}-{ts}.json")
+            with open(path, "w") as f:
+                json.dump(payload, f)
+        with open(latest_path, "w") as f:
             json.dump(payload, f)
         # Retention (best effort) : borne la fenêtre d'historique
         # <type>-<ts>.json de cette cible à CHAQUE push (garantie always-on ;
@@ -299,14 +413,19 @@ def create_app(db_path: str, data_dir: str = "./data", client_dir: str | None = 
     # la cible, le modèle push (anti-propagation) reste intact. Toute cible
     # approuvée peut lire l'arbre client (identique pour toutes — aucun secret
     # dedans : les credentials vivent dans agent.conf, par cible, côté cible).
-    def _client_authorized(authorization: str) -> bool:
+    def _client_authorized(authorization: str, request: Request = None) -> bool:
         if not authorization.startswith("Bearer "):
+            _rate_hit(f"authfail:{_client_ip(request)}",
+                      _env_int("WATCHTOWER_RATE_AUTHFAIL_MAX", 20), RATE_AUTHFAIL_WINDOW_S)
             return False
         token = authorization[len("Bearer "):]
         with get_db() as conn:
             row = conn.execute(
                 "SELECT 1 FROM enrollments WHERE token=? AND status='approved'", (token,)
             ).fetchone()
+        if row is None:
+            _rate_hit(f"authfail:{_client_ip(request)}",
+                      _env_int("WATCHTOWER_RATE_AUTHFAIL_MAX", 20), RATE_AUTHFAIL_WINDOW_S)
         return row is not None
 
     def _client_dir_ready() -> str | None:
@@ -315,16 +434,16 @@ def create_app(db_path: str, data_dir: str = "./data", client_dir: str | None = 
         return client_dir
 
     @app.get("/client/manifest")
-    def client_manifest(authorization: str = Header(default="")):
-        if not _client_authorized(authorization):
+    def client_manifest(authorization: str = Header(default=""), request: Request = None):
+        if not _client_authorized(authorization, request):
             raise HTTPException(status_code=401, detail="missing or invalid bearer token")
         cdir = _client_dir_ready()
         files = _client_tree(cdir)
         return {"rev": _client_rev(files), "files": files}
 
     @app.get("/client/file")
-    def client_file(path: str, authorization: str = Header(default="")):
-        if not _client_authorized(authorization):
+    def client_file(path: str, authorization: str = Header(default=""), request: Request = None):
+        if not _client_authorized(authorization, request):
             raise HTTPException(status_code=401, detail="missing or invalid bearer token")
         cdir = _client_dir_ready()
         if not CLIENT_PATH_RE.match(path) or ".." in path.split("/"):
