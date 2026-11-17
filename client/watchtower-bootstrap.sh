@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Watchtower — bootstrap one-shot d'une CIBLE (modèle push, sans scanner).
-# Revision client embarquée : local (repo BENETNATH/watchtower)
+# Revision client embarquée : 3727083 (repo BENETNATH/watchtower)
 #
 # AUCUN GitHub / AUCUN OAuth sur la cible : le script embarque les fichiers
 # client (enroll, collect, alloy) et ne télécharge que le binaire PUBLIC
@@ -211,8 +211,7 @@ json_get() {  # json_get '<json>' '<key>' -> string value ("" if absent)
 json_escape() {
   local s="$1"
   s="${s//\\/\\\\}"; s="${s//\"/\\\"}"
-  s="${s//$'\n'/
-}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"
+  s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"; s="${s//$'\t'/\\t}"
   printf '%s' "$s"
 }
 to_json_array() {  # stdin: newline list -> JSON array of strings on stdout
@@ -1021,8 +1020,12 @@ n_down=0
 while IFS=$'\t' read -r rel sha size mode; do
   [[ -z "$rel" ]] && continue
   new_hash["$rel"]="$sha"
-  # inchangé par rapport à l'état précédent ET présent -> laissé en place
+  # inchangé par rapport à l'état précédent ET présent -> laissé en place,
+  # mais le MODE converge toujours vers celui du manifeste (filet : un mode
+  # erroné côté cible se répare au run suivant sans re-téléchargement —
+  # incident 17/11 : collect.sh 0644 -> systemd 203/EXEC).
   if [[ "${old_hash[$rel]:-}" == "$sha" && -f "$CLIENT_DIR/$rel" ]]; then
+    chmod "$mode" "$CLIENT_DIR/$rel" 2>/dev/null || true
     continue
   fi
   dest="$STAGE/$rel"
@@ -1200,18 +1203,18 @@ chmod +x "${CLIENT_DIR}/watchtower-enroll.sh" "${CLIENT_DIR}/watchtower-collect.
 # inutilisables — vérifier les empreintes AVANT d'en faire quoi que ce soit.
 log "vérification d'intégrité des fichiers embarqués..."
 ( cd "${CLIENT_DIR}" && sha256sum --check --quiet - <<WTBOOT_CHECKSUMS
-4928e676fddce06e28e99e8283dda8e033abe0e43581066dd77d8ffc0a4a55f1  watchtower-enroll.sh
+c2c179716e2c34fb2fbd9575a6f0a9524114a0e880a2db1817bcbf373d9d5623  watchtower-enroll.sh
 a3d219df32ccbea454d12f873c7f1394f41bbec220248a0137390263ffb68544  watchtower-collect.sh
 b9cc8189bf1704189624692ceb73f0be5cb2eade4222f84e20651ccd7bbfcf94  watchtower-collect.service
 742a43dcf538aa1dded72bf60549d8d52a08f13da1c12ae5f95402217ba73068  watchtower-collect.timer
-f533305f500aef0f6f5fb2abe8fbbd9d10790630f81c12084af2cde6ca7c9641  watchtower-sync.sh
+da7f9a440509a73aa0181d3954d5f0d9397049578b1d14da9fd84a556df2a892  watchtower-sync.sh
 8085f6013a19afbf3b37ba2e239260722313909493569daa1ffcdb94e165b569  watchtower-sync.service
 65ba459116748baca5e3390f981555ada996b5938c0bb44993f4d836536c27e3  watchtower-sync.timer
 aad0681cbab5fe4a92d68cc7a108fb88950d10342663d62a4d5e6e4650af7123  alloy/watchtower-alloy.hcl
 6c52bc713f7bb2319b072d279a518a17f64a20c98030755c9b53570e63770a6a  alloy/watchtower-alloy.service
 WTBOOT_CHECKSUMS
 ) || die "fichier(s) embarqué(s) altéré(s) — le script a mal été copié/collé : recopier tout le contenu (bash -n ne suffit pas à le détecter)"
-log "client déployé dans ${CLIENT_DIR} (rev local, intégrité OK)"
+log "client déployé dans ${CLIENT_DIR} (rev 3727083, intégrité OK)"
 
 # ------------------ 2. enrollment (non-interactif) --------------------------
 if [[ "${INSTALL_ALLOY}" == "1" ]] && ! command -v python3 >/dev/null 2>&1; then

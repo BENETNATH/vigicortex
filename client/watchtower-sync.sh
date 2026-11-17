@@ -100,8 +100,12 @@ n_down=0
 while IFS=$'\t' read -r rel sha size mode; do
   [[ -z "$rel" ]] && continue
   new_hash["$rel"]="$sha"
-  # inchangé par rapport à l'état précédent ET présent -> laissé en place
+  # inchangé par rapport à l'état précédent ET présent -> laissé en place,
+  # mais le MODE converge toujours vers celui du manifeste (filet : un mode
+  # erroné côté cible se répare au run suivant sans re-téléchargement —
+  # incident 17/11 : collect.sh 0644 -> systemd 203/EXEC).
   if [[ "${old_hash[$rel]:-}" == "$sha" && -f "$CLIENT_DIR/$rel" ]]; then
+    chmod "$mode" "$CLIENT_DIR/$rel" 2>/dev/null || true
     continue
   fi
   dest="$STAGE/$rel"

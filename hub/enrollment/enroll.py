@@ -113,10 +113,13 @@ def _client_tree(client_dir: str) -> dict[str, dict[str, Any]]:
 
 def _client_rev(files: dict[str, dict[str, Any]]) -> str:
     """Empreinte de l'arbre (content-addressée) : stable si et seulement si
-    tous les fichiers (chemin + contenu) sont identiques."""
+    tous les fichiers (chemin + contenu + MODE) sont identiques. Le mode fait
+    partie du rev : un bit exécutable perdu côté hub doit re-déclencher la
+    livraison (sinon la cible « à jour » en contenu garde un mode erroné
+    pour toujours — incident du 17/11 : collect.sh livré en 0644 → 203/EXEC)."""
     h = hashlib.sha256()
     for rel in sorted(files):
-        h.update(("%s:%s\n" % (rel, files[rel]["sha256"])).encode())
+        h.update(("%s:%s:%s\n" % (rel, files[rel]["mode"], files[rel]["sha256"])).encode())
     return h.hexdigest()
 
 

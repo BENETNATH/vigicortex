@@ -147,3 +147,24 @@ def test_file_too_large_413():
     client, token, _, _, _ = make_client_sync({"big.bin": big})
     r = client.get("/client/file", params={"path": "big.bin"}, headers=_auth(token))
     assert r.status_code == 413
+
+
+# --- incident 17/11 : le mode fait partie du rev (livraison d'un 0644) ------
+
+def test_client_rev_changes_on_mode_only(tmp_path):
+    """Un changement de MODE seul (contenu identique) doit changer le rev :
+    sinon une cible « à jour » en contenu ne reçoit jamais le mode corrigé
+    (incident : collect.sh livré en 0644 → systemd 203/EXEC)."""
+    import enroll
+    d = tmp_path / "client"
+    d.mkdir()
+    f = d / "collect.sh"
+    f.write_text("#!/bin/sh\n")
+    f.chmod(0o755)
+    files1 = enroll._client_tree(str(d))
+    rev1 = enroll._client_rev(files1)
+    f.chmod(0o644)                      # contenu identique, mode cassé
+    files2 = enroll._client_tree(str(d))
+    rev2 = enroll._client_rev(files2)
+    assert rev1 != rev2, "un changement de mode seul doit changer le rev"
+    assert files1["collect.sh"]["sha256"] == files2["collect.sh"]["sha256"]
