@@ -252,21 +252,25 @@ def freshness_section(host_dir: str, now: float) -> dict:
 
 
 # ---------------------------------------------------------- log signals -----
-# (clé, sélecteur Loki, paliers [(seuil, verdict)] ascendants, sinon 'alerte')
+# (clé, stream-matcher, pipeline de filtrage, paliers [(seuil, verdict)]
+#  ascendants, sinon 'alerte')
+# Le sélecteur est assemblé dans log_section : {host="<h>", <matcher>} <pipeline>
+# — les matchers DOIVENT être dans les accolades (Loki v3.x rejette la forme
+# nue, parse error → HTTP 400).
 SIGNALS = [
-    ("sshd_failed", 'job="loki.source.journal.journal" |= "Failed password"',
+    ("sshd_failed", 'job="loki.source.journal.journal"', '|= "Failed password"',
      [(0, "aucun"), (10, "bruit"), (50, "attention")]),
-    ("sshd_invalid_user", 'job="loki.source.journal.journal" |= "Invalid user"',
+    ("sshd_invalid_user", 'job="loki.source.journal.journal"', '|= "Invalid user"',
      [(0, "aucun"), (10, "bruit"), (50, "attention")]),
-    ("sshd_accepted", 'job="loki.source.journal.journal" |= "Accepted "',
+    ("sshd_accepted", 'job="loki.source.journal.journal"', '|= "Accepted "',
      [(0, "info")]),
-    ("fail2ban_ban", 'job="loki.source.journal.journal" |= "fail2ban" |~ "Ban "',
+    ("fail2ban_ban", 'job="loki.source.journal.journal"', '|= "fail2ban" |~ "Ban "',
      [(0, "aucun"), (5, "attention")]),
-    ("sudo_failure", 'job="loki.source.journal.journal" |~ "incorrect password attempts"',
+    ("sudo_failure", 'job="loki.source.journal.journal"', '|~ "incorrect password attempts"',
      [(0, "aucun"), (5, "bruit")]),
-    ("app_error", 'app!="" |~ "Traceback (most recent call last)"',
+    ("app_error", 'app!=""', '|~ "Traceback (most recent call last)"',
      [(0, "aucun"), (20, "bruit"), (200, "attention")]),
-    ("enospc", 'job="loki.source.journal.journal" |= "No space left on device"',
+    ("enospc", 'job="loki.source.journal.journal"', '|= "No space left on device"',
      [(0, "aucun")]),
 ]
 
@@ -285,8 +289,8 @@ def log_section(host: str, query_count, query_lines) -> dict:
     [str] — injectables (pas de réseau dans les tests CI).
     """
     signals = []
-    for key, sel, tiers in SIGNALS:
-        base = f'host="{host}", {sel}'
+    for key, matcher, pipeline, tiers in SIGNALS:
+        base = f'{{host="{host}", {matcher}}} {pipeline}'
         try:
             c4 = int(query_count(base, WINDOW_4H) or 0)
             c24 = int(query_count(base, WINDOW_24H) or 0)

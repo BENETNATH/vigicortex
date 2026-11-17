@@ -160,7 +160,7 @@ def _fake_queries(counts, lines=None):
 
 
 def test_log_section_verdicts_and_ips():
-    failed_sel = 'host="h1", job="loki.source.journal.journal" |= "Failed password"'
+    failed_sel = '{host="h1", job="loki.source.journal.journal"} |= "Failed password"'
     counts = {(failed_sel, 4 * 3600): 30, (failed_sel, 24 * 3600): 60}
     lines = {failed_sel: [
         'Nov 15 10:00:01 h1 sshd[123]: Failed password for root from 203.0.113.7 port 22 ssh2',
@@ -176,6 +176,37 @@ def test_log_section_verdicts_and_ips():
     assert sig["sshd_failed"]["top_ips"][:2] == ["203.0.113.7", "198.51.100.9"]
     assert sig["enospc"]["count_24h"] == 0
     assert sig["enospc"]["verdict"] == "aucun"
+
+
+def test_log_section_selector_grammar():
+    """Grammaire LogQL : le stream-selector EST dans les accolades, le
+    pipeline de filtrage EST dehors.
+
+    Les matchers nus sans accolades (host="h1", job="…") sont rejetés par
+    Loki v3.x (parse error → HTTP 400 sur chaque requête → log_section
+    dégrade en status=error sur toutes les cibles — incident 2026-11-17).
+    Le sélecteur capturé par la qc factice doit donc être de la forme
+    {host="h1", <matcher>} |<filtre> — et identique pour qlines.
+    """
+    qc_sels, ql_sels = [], []
+    def qc(selector, window_s):
+        qc_sels.append(selector)
+        return 5 if len(qc_sels) == 2 else 0  # sshd_failed 24h > 0 → qlines appelé
+    def ql(selector, limit=100):
+        ql_sels.append(selector)
+        return []
+    sec = analyze.log_section("h1", qc, ql)
+    assert sec["status"] == "ok"
+    assert len(qc_sels) == len(analyze.SIGNALS) * 2  # 4h + 24h par signal
+    # le 1er signal (sshd_failed) : la forme exacte documentée
+    assert qc_sels[0] == '{host="h1", job="loki.source.journal.journal"} |= "Failed password"'
+    for sel in qc_sels:
+        assert sel.startswith('{host="h1"'), sel
+        # le pipeline de filtrage est APRES la clôture des accolades
+        assert sel.index("|") > sel.index("}"), sel
+    # le même sélecteur est transmis à qlines
+    assert ql_sels
+    assert ql_sels[0] == qc_sels[1]
 
 
 def test_log_section_error_degrades():
