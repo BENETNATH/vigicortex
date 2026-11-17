@@ -180,6 +180,100 @@ push_report() {  # push_report <token> <type> <json-data>
 # config depuis les sources sélectionnées (journal + fichiers + containers
 # docker), et met en place le service systemd qui pousse vers le Loki du hub.
 # Le shipper ne tient aucun secret : un endpoint de push, rien d'autre.
+#
+# Garde espace disque : l'extraction se fait dans un tmp (zip ~300 Mo + binaire
+# ~600 Mo). Sur une cible avec un /tmp petit, l'ancienne extraction (mktemp
+# bare, dans /tmp) échouait en « No space left on device » et désactivait les
+# logs silencieusement. On vérifie donc AVANT (seuil préliminaire), EXACTEMENT
+# après le téléchargement (taille décompressée), et à la DESTINATION finale,
+# et on chiffre TOUJOURS l'échec (jamais d'échec silencieux).
+#   - WT_ALLOY_MIN_FREE_KB : seuil préliminaire (KB, défaut 1200000 ≈ 1.2 Go)
+#   - WT_ALLOY_BIN_DEST    : destination du binaire (défaut /usr/local/bin/alloy)
+
+# space_free_kb <dir> : KB libres du filesystem portant <dir> (un seul df ;
+# df localise son header — d'où tail -n1 ; les tests stubent df par un shim
+# PATH qui respecte la signature `df -k --output=avail <dir>`).
+space_free_kb() {
+  df -k --output=avail "$1" 2>/dev/null | tail -n1 | tr -d '[:space:]'
+}
+
+# hum_kb <kb> : nombre lisible (Ko/Mo/Go) pour les messages chiffrés.
+hum_kb() {
+  local kb="${1:-}"
+  [[ "$kb" =~ ^[0-9]+$ ]] || { printf '? Ko'; return 0; }
+  if   (( kb >= 1048576 )); then awk -v k="$kb" 'BEGIN{printf "%.2f Go", k/1048576}'
+  elif (( kb >= 1024 ));  then awk -v k="$kb" 'BEGIN{printf "%.0f Mo", k/1024}'
+  else                          printf '%d Ko' "$kb"; fi
+}
+
+# alloy_zip_size_kb <zip> : taille DÉCOMPRESSÉE totale en KB (somme des
+# file_size des membres, via zipfile — aucun réseau).
+alloy_zip_size_kb() {
+  python3 -c 'import sys, zipfile
+print(sum(i.file_size for i in zipfile.ZipFile(sys.argv[1]).infolist()) // 1024)' "$1"
+}
+
+# alloy_pick_tmpdir : choisit le répertoire temporaire d'extraction (liste
+# EXPLICITE et déterministe /tmp puis /var/tmp — $TMPDIR hors périmètre).
+# Un candidat est éligible si mktemp -d y réussit ET si l'espace libre du
+# filesystem le portant est >= WT_ALLOY_MIN_FREE_KB. Aucun candidat éligible :
+#   - interactif (WATCHTOWER_NONINTERACTIVE != 1 + TTY lisible) : invite
+#     l'opérateur SUR LE TTY — Entrée = désactiver les logs, ou un chemin
+#     absolu (max 3 essais ; le chemin doit exister + passer mktemp + le seuil) ;
+#   - non-interactif : dégradé immédiat.
+# Émet le tmp choisi (stdout) ; renvoie 1 (dégradé chiffré) sinon.
+alloy_pick_tmpdir() {
+  local min_free="${WT_ALLOY_MIN_FREE_KB:-1200000}"
+  [[ "$min_free" =~ ^[0-9]+$ ]] || min_free=1200000   # garde : seuil non numérique
+  local cand tmp free detail
+  detail=""
+  for cand in /tmp /var/tmp; do
+    tmp="$(mktemp -d "$cand/wt-alloy.XXXXXX" 2>/dev/null)" || continue
+    free="$(space_free_kb "$cand" 2>/dev/null)" || free=""
+    detail+="$cand=$(hum_kb "$free") "
+    if [[ "$free" =~ ^[0-9]+$ ]] && (( free >= min_free )); then
+      printf '%s\n' "$tmp"
+      return 0
+    fi
+    rm -rf "$tmp"
+  done
+  detail="${detail% }"
+
+  if [[ "${WATCHTOWER_NONINTERACTIVE:-0}" != "1" && -r "${WATCHTOWER_TTY:-/dev/tty}" ]]; then
+    warn "espace insuffisant pour l'extraction alloy [$detail ; seuil $(hum_kb "$min_free")] — un autre emplacement reste possible"
+    local tty="${WATCHTOWER_TTY:-/dev/tty}"
+    exec 3<"$tty" || { warn "ouverture du terminal impossible ($tty) — logs désactivés [$detail]"; return 1; }
+    local try path
+    for (( try=1; try<=3; try++ )); do
+      tmp=""
+      printf "Entrée pour désactiver les logs, ou chemin absolu d'un autre répertoire : " >&2
+      IFS= read -r path <&3 || path=""
+      if [[ -z "$path" ]]; then
+        exec 3>&-
+        warn "logs désactivés (pas d'emplacement d'extraction suffisant : $detail)"
+        return 1
+      fi
+      if [[ -d "$path" ]]; then
+        tmp="$(mktemp -d "$path/wt-alloy.XXXXXX" 2>/dev/null)" || tmp=""
+      fi
+      if [[ -n "$tmp" && -d "$path" ]] && free="$(space_free_kb "$path" 2>/dev/null)" \
+         && [[ "$free" =~ ^[0-9]+$ ]] && (( free >= min_free )); then
+        exec 3>&-
+        printf '%s\n' "$tmp"
+        return 0
+      fi
+      if [[ -n "${tmp:-}" ]]; then rm -rf "$tmp"; fi
+      warn "chemin non éligible : $path (essai $try/3) [$detail]"
+    done
+    exec 3>&-
+    warn "3 essais épuisés — logs désactivés [$detail]"
+    return 1
+  fi
+
+  warn "espace insuffisant pour l'extraction alloy [$detail ; seuil $(hum_kb "$min_free")] — logs désactivés (vuls/état restent actifs)"
+  return 1
+}
+
 install_alloy() {
   command -v python3 >/dev/null 2>&1 || { warn "python3 requis pour l'installation alloy (extraction zip) — logs désactivés"; return 1; }
   local arch
@@ -189,24 +283,73 @@ install_alloy() {
     *) warn "arch non supportée pour alloy : $(uname -m) — logs désactivés"; return 1 ;;
   esac
   [[ -n "$LOKI_URL" ]] || { warn "WATCHTOWER_LOKI_URL non défini — logs désactivés (vuls/état restent actifs)"; return 1; }
+  local bin_dest="${WT_ALLOY_BIN_DEST:-/usr/local/bin/alloy}"
+
+  # §1 : répertoire temporaire d'extraction (liste explicite + espace vérifié
+  # AVANT ; fallback interactif). Dégradé chiffré si aucun emplacement ne passe.
+  local tmp
+  if ! tmp="$(alloy_pick_tmpdir)"; then
+    return 1
+  fi
+  log "utilisation de $tmp pour l'extraction alloy"
+
   local url
   url="$(curl -fsS https://api.github.com/repos/grafana/alloy/releases/latest \
     | sed -n 's/.*"browser_download_url": *"\([^"]*alloy-linux-'$arch'\.zip\)".*/\1/p' | head -n1)"
-  [[ -n "$url" ]] || { warn "binaire alloy ($arch) introuvable dans les releases — logs désactivés"; return 1; }
-  local tmp bin
-  tmp="$(mktemp -d)"
+  [[ -n "$url" ]] || { warn "binaire alloy ($arch) introuvable dans les releases — logs désactivés"; rm -rf "$tmp"; return 1; }
+
   if ! curl -fsSL "$url" -o "$tmp/alloy.zip"; then
     warn "téléchargement alloy échoué — logs désactivés"
     rm -rf "$tmp"; return 1
   fi
+
+  # §2 : vérification EXACTE après téléchargement — la taille décompressée du
+  # zip (somme des membres) + 10 % de marge doit tenir dans l'espace libre du
+  # tmp. Filet contre les releases futures qui grossiraient au-delà du seuil
+  # préliminaire de §1.
+  local zip_kb avail needed
+  zip_kb="$(alloy_zip_size_kb "$tmp/alloy.zip" 2>/dev/null)" || zip_kb=""
+  avail="$(space_free_kb "$tmp" 2>/dev/null)" || avail=""
+  if ! [[ "$zip_kb" =~ ^[0-9]+$ ]] || ! [[ "$avail" =~ ^[0-9]+$ ]]; then
+    warn "impossible de mesurer l'espace / la taille décompressée pour alloy — logs désactivés"
+    rm -rf "$tmp"; return 1
+  fi
+  needed=$(( zip_kb * 11 / 10 ))
+  if (( avail < needed )); then
+    warn "espace insuffisant pour l'extraction alloy : $(hum_kb "$avail") dispo / $(hum_kb "$needed") requis (besoin : $(hum_kb "$zip_kb") décompressé + 10 %) — logs désactivés"
+    rm -rf "$tmp"; return 1
+  fi
+
   if ! python3 -m zipfile -e "$tmp/alloy.zip" "$tmp/"; then
     warn "extraction alloy échouée — logs désactivés"
     rm -rf "$tmp"; return 1
   fi
+  local bin
   bin="$(find "$tmp" -name "alloy-linux-$arch" -type f | head -n1)"
   [[ -n "$bin" ]] || bin="$(find "$tmp" -name 'alloy*' -type f | head -n1)"
   [[ -n "$bin" ]] || { warn "binaire alloy absent de l'archive — logs désactivés"; rm -rf "$tmp"; return 1; }
-  install -m 755 "$bin" /usr/local/bin/alloy
+
+  # §3 : destination finale (WT_ALLOY_BIN_DEST) — l'espace libre du filesystem
+  # qui porte le répertoire de destination doit tenir le binaire + 10 %.
+  local bin_bytes bin_kb dest_dir dest_free needed3
+  bin_bytes="$(stat -c %s "$bin" 2>/dev/null || echo 0)"; bin_bytes="${bin_bytes//[!0-9]/}"; [[ "$bin_bytes" =~ ^[0-9]+$ ]] || bin_bytes=0
+  bin_kb=$(( bin_bytes / 1024 ))
+  dest_dir="$(dirname "$bin_dest")"
+  dest_free="$(space_free_kb "$dest_dir" 2>/dev/null)" || dest_free=""
+  if ! [[ "$dest_free" =~ ^[0-9]+$ ]]; then
+    warn "impossible de mesurer l'espace de la destination $bin_dest — logs désactivés"
+    rm -rf "$tmp"; return 1
+  fi
+  needed3=$(( bin_kb * 11 / 10 ))
+  if (( dest_free < needed3 )); then
+    warn "espace insuffisant à la destination $bin_dest : $(hum_kb "$dest_free") dispo / $(hum_kb "$needed3") requis (binaire $(hum_kb "$bin_kb") + 10 %) — logs désactivés"
+    rm -rf "$tmp"; return 1
+  fi
+
+  if ! install -m 755 "$bin" "$bin_dest"; then
+    warn "installation de $bin_dest a échoué — logs désactivés"
+    rm -rf "$tmp"; return 1
+  fi
   rm -rf "$tmp"
   log "alloy installé : $(alloy --version 2>/dev/null | head -n1 || echo ok)"
 

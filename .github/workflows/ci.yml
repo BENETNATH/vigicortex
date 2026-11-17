@@ -39,6 +39,7 @@ jobs:
           bash client/test_log_sources_flow.sh
           bash client/test_client_sync_flow.sh
           bash client/test_alloy_hcl_parse.sh
+          bash client/test_alloy_space_flow.sh
 
       - name: hub flows
         run: bash hub/digest/test_digest_flow.sh
