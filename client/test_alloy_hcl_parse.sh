@@ -129,6 +129,18 @@ grep -q 'loki.relabel "watchtower"' "$gen" \
 grep -q 'relabel_rules = loki.relabel.watchtower.rules' "$gen" \
   || { echo "FAIL: garde 5b — relabel_rules n'est pas une référence capsule (lorsque littérale : no-op de charge, « should be capsule, got array »)"; exit 1; }
 
+# 5c/5d. METALABEL (accident 2026-11-18, 4e forme) : la pipeline v2 de l'Alloy
+#    jette les labels __meta_* ET log_stream au push — sans replace vers un
+#    label PROPRE, tous les conteneurs d'une cible se mélangent dans un seul
+#    stream {host, service_name="unknown_service"}. La règle doit copier le
+#    nom (slash ôté) dans « container ».
+grep -q 'target_label = "container"' "$gen" \
+  || { echo "FAIL: garde 5c — pas de règle replace vers le label container (pipeline v2 : les __meta_* sont jetés au push)"; exit 1; }
+grep -qF 'regex = "^/?(.*)$"' "$gen" \
+  || { echo "FAIL: garde 5d — replace sans regex ^/?(.*)\$ (le slash préfixe doit être ôté)"; exit 1; }
+grep -qF 'replacement = "$1"' "$gen" \
+  || { echo "FAIL: garde 5e — replace sans replacement \$1"; exit 1; }
+
 # 6. CHARGE RÉELLE : « alloy run » sous timeout court. rc=124 (timeout) =
 #    la config est CHARGÉE (alloy tourne toujours = succès) ; tout autre rc =
 #    échec de charge. fmt/validate ne suffisent PAS (piège capsule, ci-dessus).

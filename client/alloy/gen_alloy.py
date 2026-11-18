@@ -161,6 +161,13 @@ def generate_alloy(sources, host, loki_url, loki_user, loki_pass):
         # configs de référence extraient le nom avec regex "/(.*)"). Un keep
         # ^(nom1|nom2)$ ne matche DONC RIEN : zéro cible, silencieux. Le
         # « /? » rend le slash optionnel — robuste avec ou sans préfixe.
+        # Piège METALABEL (accident 2026-11-18, 4e forme) : la pipeline v2
+        # (lokipipelinev2) de l'Alloy jette les labels __meta_* ET log_stream
+        # au push — les 7 conteneurs d'une cible se retrouveraient mélangés
+        # dans un seul stream {host, service_name="unknown_service"}. Une
+        # règle replace copie le nom (slash ôté) dans le label PROPRE
+        # container, qui survit (vérifié en prod : filename/app/host/job
+        # survivent, __meta_* non).
         names = '|'.join(_hcl_regex_escape(s['name']) for s in docker)
         blocks.append(
             'discovery.docker "watchtower" {\n'
@@ -172,6 +179,13 @@ def generate_alloy(sources, host, loki_url, loki_user, loki_pass):
             '    source_labels = ["__meta_docker_container_name"]\n'
             '    regex = "^/?(%s)$"\n'
             '    action = "keep"\n'
+            '  }\n'
+            '  rule {\n'
+            '    source_labels = ["__meta_docker_container_name"]\n'
+            '    target_label = "container"\n'
+            '    regex = "^/?(.*)$"\n'
+            '    replacement = "$1"\n'
+            '    action = "replace"\n'
             '  }\n'
             '}\n'
             'loki.source.docker "containers" {\n'

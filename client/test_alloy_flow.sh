@@ -118,6 +118,13 @@ loki.relabel "watchtower" {
     regex = "^/('"'"$CTR"'"')$"
     action = "keep"
   }
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    target_label = "container"
+    regex = "^/?(.*)$"
+    replacement = "$1"
+    action = "replace"
+  }
 }
 
 loki.source.docker "containers" {
@@ -165,7 +172,8 @@ for i in $(seq 1 45); do
     --data-urlencode "start=$qstart" --data-urlencode "end=$qend" 2>/dev/null || true)"
   if grep -qF "$MARK first-line" <<<"$res" \
      && grep -qF "$MARK second-line-after-wait" <<<"$res" \
-     && grep -qF "$MARK wt-e2e-docker-line" <<<"$res"; then
+     && grep -qF "$MARK wt-e2e-docker-line" <<<"$res" \
+     && grep -qF "\"container\":\"$CTR\"" <<<"$res"; then
     found=1
     break
   fi

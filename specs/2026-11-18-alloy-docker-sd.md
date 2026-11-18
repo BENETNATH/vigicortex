@@ -44,7 +44,7 @@ Si la sélection contient au moins une source `docker:<nom>` :
     host = "unix:///var/run/docker.sock"
   }
   ```
-- un bloc fournisseur de la règle de keep (capsule) :
+- un bloc fournisseur des règles (capsule) :
   ```
   loki.relabel "watchtower" {
     forward_to = []
@@ -53,6 +53,13 @@ Si la sélection contient au moins une source `docker:<nom>` :
       regex = "^/?(<nom1>|<nom2>|...)$"
       action = "keep"
     }
+    rule {
+      source_labels = ["__meta_docker_container_name"]
+      target_label = "container"
+      regex = "^/?(.*)$"
+      replacement = "$1"
+      action = "replace"
+    }
   }
   ```
   les noms sont ceux de `log-sources.conf`, dans l'ordre, échappés pour la
@@ -60,7 +67,10 @@ Si la sélection contient au moins une source `docker:<nom>` :
   (`_hcl_regex_escape` — un `re.escape` brut produit des échappements que le
   HCL2 refuse, « unknown escape sequence ») ; le slash optionnel `/?`
   en tête est OBLIGATOIRE : le label `__meta_docker_container_name` porte le
-  préfixe `/` de l'API Docker (voir §3, piège SLASH) ;
+  préfixe `/` de l'API Docker (voir §3, piège SLASH) ; la seconde règle
+  (replace) copie le nom — slash ôté — dans le label PROPRE `container`,
+  parce que la pipeline v2 jette les `__meta_*` au push (voir §3, piège
+  METALABEL) ;
 - le bloc `loki.source.docker "containers"` :
   - `host = "unix:///var/run/docker.sock"`,
   - `labels = { host = "<host>" }` (inchangé),
@@ -104,6 +114,9 @@ ajouter les assertions strictes sur le HCL généré :
 5. FORME CAPSULE : présence du composant `loki.relabel "watchtower"` ET
    `relabel_rules = loki.relabel.watchtower.rules` (une valeur littérale
    échoue à la charge — cf. §3) ;
+5c/5d/5e. METALABEL : présence de la règle `replace` vers le label propre
+   `container` (`target_label = "container"`, `regex = "^/?(.*)$"`,
+   `replacement = "$1"` — cf. §3, piège METALABEL) ;
 6. **CHARGE RÉELLE** : `alloy run` sous `timeout 15` sur le HCL généré —
    rc=124 (timeout) = config chargée (alloy tourne = succès), tout autre rc =
    échec de charge. C'est la seule garde qui attrape les formes « fmt/validate
@@ -150,6 +163,21 @@ zéro cible, aucun tailer, silence total — la config est valide et chargée.
 La regex du keep est `^/?(nom1|nom2|...)$` : slash optionnel, robuste avec ou
 sans préfixe.
 
+**Piège METALABEL (4e forme de l'accident 2026-11-18)** : la pipeline v2 de
+l'Alloy (node `lokipipelinev2`, visible au shutdown dans la log) convertit les
+entrées en OTel au push et **jette les labels `__meta_*` ET `log_stream`** —
+vérifié en prod (2026-11-18) : les entrées docker arrivaient dans Loki dans
+un stream `{host, service_name="unknown_service"}`, sans aucun identifiant de
+conteneur (les 7 conteneurs d'une cible mélangés dans le même stream), alors
+que les labels PROPRES survivent (`filename`, `app`, `host`, `job` →
+`service_name`). D'où la règle `replace` de §1 : copie du nom (slash ôté)
+dans le label propre `container`, appliquée dans le tailer AVANT la
+conversion — le label survit. Conséquence opérationnelle : le diagnostic
+« `fd | grep docker` = 0 » est SANS OBJET pour un tailer docker — le composant
+suit les logs par l'API du daemon (`/logs?follow=1`, socket unix), il ne
+d'ouvre AUCUN fichier `json.log` ; la preuve de vie est le push dans Loki
+(`container=<nom>`), pas un fd.
+
 **Piège HCL2 — échappement double** : la regex du keep est une chaîne HCL2.
 Les caractères spéciaux RE2 sont échappés d'un backslash pour la regex, et ce
 backslash doit être **doublé** dans la chaîne HCL2 (`\\.`), sinon
@@ -187,7 +215,9 @@ dans Loki, donc le même no-op y est actif).
 `test_alloy_flow.sh` (hub, root, conteneurs loki/gateway) : ajouter un
 conteneur jetable qui émet des logs (ex. `busybox sh -c 'while :; do echo
 wt-e2e; sleep 2; done'`), le déclarer dans la conf de test, et ASSERT que le
-flux arrive dans Loki (`127.0.0.1:8794`, query `{...}` sur 2 min). C'est le
+flux arrive dans Loki (`127.0.0.1:8794`, query `{...}` sur 2 min) **AVEC le
+label `container` = nom du conteneur** (piège METALABEL : sans la règle
+replace, les entrées arrivent sans identifiant de conteneur — §3). C'est le
 seul test qui prouve que le tailer docker MARCHE de bout en bout, pas juste
 que le HCL est bien formé. Gardes existantes (hub only, root only,
 restauration htpasswd/compose) inchangées.
