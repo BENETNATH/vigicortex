@@ -8,12 +8,31 @@ Usage:
 
 Format de conf (une source par ligne ; lignes vides et '#' ignorées) :
   journal            -> systemd journal
-  docker:<name>      -> logs d'un conteneur docker
+  docker:<name>      -> service discovery docker + keep sur les noms
+                        sélectionnés (les cibles viennent de
+                        discovery.docker, pas de { name = "…" } : sans le
+                        label __meta_docker_container_id le composant
+                        saute la cible en silence — accident 2026-11-18)
   <app>:<chemin>     -> fichier(s) de log, avec label app
   <chemin>           -> fichier(s) de log, sans label
 """
 import argparse
 import json
+import re
+import sys
+
+# Caractères spéciaux RE2 hors classe : chaque occurrence doit être échappée
+# d'un backslash dans la regex. Dans la chaîne HCL2 correspondante, le
+# backslash est lui-même un caractère d'échappement de chaîne : il faut donc
+# le DOUBLER (\\.) pour que la regex reçoive un \. — un re.escape brut
+# échoue ici (« - » -> « \- » = « unknown escape sequence » à la charge,
+# accident 2026-11-18 : testé sur le binaire Alloy v1.22.0).
+_RE2_SPECIAL = re.compile(r'([.+*?()\[\]{}^$\\|])')
+
+
+def _hcl_regex_escape(name):
+    """Échappe une chaîne pour l'usage double regex-RE2 + chaîne-HCL2."""
+    return _RE2_SPECIAL.sub(lambda m: '\\\\' + m.group(1), name)
 
 
 def parse_log_sources(text):
@@ -26,7 +45,17 @@ def parse_log_sources(text):
         if line == 'journal':
             sources.append({'kind': 'journal'})
         elif line.startswith('docker:'):
-            sources.append({'kind': 'docker', 'name': line[len('docker:'):].strip()})
+            name = line[len('docker:'):].strip()
+            # Allowlist : le nom est interpolé dans le HCL généré (regex du
+            # keep + chaînes). Tout caractère hors [A-Za-z0-9._-] (guillemet,
+            # backslash, espace, …) peut casser la config — au pire rendre la
+            # conf ENTIÈRE non chargeable (journal + fichiers + docker).
+            # Échec explicite ici : jamais de HCL non chargeable généré.
+            if not re.fullmatch(r'[A-Za-z0-9._-]+', name):
+                raise ValueError(
+                    'nom de conteneur docker invalide : %r '
+                    '(attendu [A-Za-z0-9._-]+)' % name)
+            sources.append({'kind': 'docker', 'name': name})
         elif ':' in line:
             app, path = line.split(':', 1)
             sources.append({'kind': 'file', 'path': path.strip(), 'app': app.strip()})
@@ -80,7 +109,8 @@ def _file_block(name, paths, app):
 
 
 def generate_alloy(sources, host, loki_url, loki_user, loki_pass):
-    """Génère la config Alloy HCL : journal + fichiers (par app) + docker + write."""
+    """Génère la config Alloy HCL : journal + fichiers (par app) + docker
+    (discovery + keep) + write."""
     blocks = []
 
     if any(s['kind'] == 'journal' for s in sources):
@@ -106,18 +136,44 @@ def generate_alloy(sources, host, loki_url, loki_user, loki_pass):
 
     docker = [s for s in sources if s['kind'] == 'docker']
     if docker:
-        # virgule après chaque élément, dernier inclus (syntaxe HCL2, voir
-        # la docstring de _file_block)
-        targets = '\n'.join('    { name = "%s"},' % s['name'] for s in docker)
+        # Les cibles par simple { name = "…" } sont un no-op SILENCIEUX :
+        # loki.source.docker ne reconnaît qu'une cible portant le label
+        # __meta_docker_container_id (sinon ErrSkip, tailer jamais démarré —
+        # accident 2026-11-18). Les cibles viennent donc de discovery.docker
+        # (ses targets portent les __meta_docker_container_*), et un keep
+        # unique filtre sur les noms sélectionnés (ordre de la conf, échappés
+        # regex-RE2 + chaîne-HCL2 : _hcl_regex_escape).
+        #
+        # Piège CAPSULE (accident 2026-11-18, 2e forme) : relabel_rules est un
+        # attribut CAPSULE — une RÉFÉRENCE loki.relabel.<comp>.rules, JAMAIS
+        # une valeur littérale (liste d'objets). La forme littérale est
+        # acceptée par « alloy fmt » ET « alloy validate », mais refusée à la
+        # charge (« should be capsule, got array ») : alloy sort, et TOUS les
+        # flux de la cible tombent (pas seulement docker). Seul le run réel
+        # (alloy run — test hcl-parse garde 6) le detecte.
+        #
+        # Piège HCL2 : le bloc rule ne porte PAS de virgules de fin de ligne
+        # (ce sont des attributs, pas une liste d'expressions).
+        names = '|'.join(_hcl_regex_escape(s['name']) for s in docker)
         blocks.append(
+            'discovery.docker "watchtower" {\n'
+            '  host = "unix:///var/run/docker.sock"\n'
+            '}\n'
+            'loki.relabel "watchtower" {\n'
+            '  forward_to = []\n'
+            '  rule {\n'
+            '    source_labels = ["__meta_docker_container_name"]\n'
+            '    regex = "^(%s)$"\n'
+            '    action = "keep"\n'
+            '  }\n'
+            '}\n'
             'loki.source.docker "containers" {\n'
             '  host = "unix:///var/run/docker.sock"\n'
             '  labels = { host = "%s" }\n'
-            '  targets = [\n'
-            '%s\n'
-            '  ]\n'
+            '  targets = discovery.docker.watchtower.targets\n'
+            '  relabel_rules = loki.relabel.watchtower.rules\n'
             '  forward_to = [loki.write.hub.receiver]\n'
-            '}\n' % (host, targets)
+            '}\n' % (names, host)
         )
 
     blocks.append(
@@ -155,7 +211,10 @@ def main():
     args = parser.parse_args()
     with open(args.conf, encoding='utf-8') as f:
         text = f.read()
-    sources = parse_log_sources(text)
+    try:
+        sources = parse_log_sources(text)
+    except ValueError as e:
+        sys.exit('erreur : %s' % e)
 
     if args.cmd == 'parse':
         print(json.dumps(sources, separators=(',', ':')))

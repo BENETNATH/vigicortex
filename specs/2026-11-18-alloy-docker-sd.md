@@ -44,33 +44,49 @@ Si la sélection contient au moins une source `docker:<nom>` :
     host = "unix:///var/run/docker.sock"
   }
   ```
+- un bloc fournisseur de la règle de keep (capsule) :
+  ```
+  loki.relabel "watchtower" {
+    forward_to = []
+    rule {
+      source_labels = ["__meta_docker_container_name"]
+      regex = "^(<nom1>|<nom2>|...)$"
+      action = "keep"
+    }
+  }
+  ```
+  les noms sont ceux de `log-sources.conf`, dans l'ordre, échappés pour la
+  regex RE2 puis les backslashes doublés pour la chaîne HCL2
+  (`_hcl_regex_escape` — un `re.escape` brut produit des échappements que le
+  HCL2 refuse, « unknown escape sequence ») ;
 - le bloc `loki.source.docker "containers"` :
   - `host = "unix:///var/run/docker.sock"`,
   - `labels = { host = "<host>" }` (inchangé),
   - `targets = discovery.docker.watchtower.targets` — les cibles viennent de
     la discovery (elles portent `__meta_docker_container_id`, que le composant
     exige) ;
-  - un bloc `relabel_rules` UNIQUE :
-    ```
-    relabel_rules {
-      source_labels = ["__meta_docker_container_name"]
-      regex = "^(<nom1>|<nom2>|...)$"
-      action = "keep"
-    }
-    ```
-    les noms sont ceux de `log-sources.conf`, dans l'ordre, échappés avec
-    `re.escape` ;
+  - `relabel_rules = loki.relabel.watchtower.rules` — une **référence
+    capsule**, JAMAIS une valeur littérale (cf. §3) ;
   - `forward_to = [loki.write.hub.receiver]` (inchangé).
 
 Si la sélection ne contient AUCUNE source docker : pas de bloc
-`discovery.docker`, pas de bloc `loki.source.docker` (comportement actuel).
+`discovery.docker`, pas de bloc `loki.relabel`, pas de bloc
+`loki.source.docker` (comportement actuel).
+
+**Allowlist des noms** : un nom de container est validé contre
+`[A-Za-z0-9._-]+` à l'analyse de la conf ; tout autre caractère (guillemet,
+backslash, espace, …) fait échouer le générateur avec un message explicite
+(rc=1) — un nom hors allowlist casserait le HCL ou la regex générés, au pire
+en rendant la config ENTIÈRE non chargeable (journal + fichiers + docker
+tombent ensemble). `wt-genlogs` n'a donc jamais à générer un HCL cassé :
+l'ancienne config reste en place.
 
 La docstring de `gen_alloy.py` est mise à jour : `docker:<nom>` → « service
 discovery docker + keep sur les noms sélectionnés » (la sémantique de la
 valeur n'a PAS changé pour l'opérateur : on écrit toujours le nom du
 conteneur).
 
-## §2 — Garde sémantique (leçon de l'accident)
+## §2 — Gardes sémantiques (leçon de l'accident)
 
 `test_alloy_hcl_parse.sh` : après `alloy fmt` + `alloy validate` (conservés),
 ajouter les assertions strictes sur le HCL généré :
@@ -78,15 +94,29 @@ ajouter les assertions strictes sur le HCL généré :
 1. présence de `discovery.docker "watchtower"` ;
 2. `targets = discovery.docker.watchtower.targets` dans le bloc
    `loki.source.docker "containers"` ;
-3. le bloc `relabel_rules` porte `action = "keep"` et la regex contient les
-   deux noms de la conf de test (`first`, `second`) ;
+3. la règle de keep porte `action = "keep"` et la regex contient les deux
+   noms de la conf de test **dans l'ordre**, comparés à l'octet (`grep -F`) ;
 4. ABSENCE de cibles par simple nom : aucun `name = "` dans la liste
    `targets` du bloc docker (c'est cette forme qui produisait le no-op
-   silencieux — c'est elle qu'on bannit formellement).
+   silencieux — c'est elle qu'on bannit formellement) ;
+5. FORME CAPSULE : présence du composant `loki.relabel "watchtower"` ET
+   `relabel_rules = loki.relabel.watchtower.rules` (une valeur littérale
+   échoue à la charge — cf. §3) ;
+6. **CHARGE RÉELLE** : `alloy run` sous `timeout 15` sur le HCL généré —
+   rc=124 (timeout) = config chargée (alloy tourne = succès), tout autre rc =
+   échec de charge. C'est la seule garde qui attrape les formes « fmt/validate
+   OK, charge KO » (cf. §3). Port aléatoire haute plage pour éviter toute
+   collision ; sans daemon docker la discovery échoue à RUNTIME, pas à la
+   charge — le test reste valide partout.
+
+Les noms de la conf de test sont RÉALISTES (tiret + point : `first-one`,
+`second.two`) pour forcer l'échappement double regex/HCL2 — des noms sans
+caractère spécial laisseraient le piège dormant.
 
 Le docstring du test est mis à jour pour expliquer : fmt/validate ne
-detectent PAS un no-op sémantique (un label sans `__meta_docker_container_id`
-est syntaxiquement légal) ; les assertions 1–4 sont LA garde sémantique.
+detectent ni le no-op sémantique (un label sans `__meta_docker_container_id`
+est syntaxiquement légal) ni le piège capsule ; les gardes 1–6 sont LA
+garde sémantique + charge.
 
 `test_log_sources_flow.sh` : l'assertion `grep 'loki.source.docker
 "containers"'` est conservée (le nom de bloc ne change pas) ; une assertion
@@ -94,19 +124,34 @@ est syntaxiquement légal) ; les assertions 1–4 sont LA garde sémantique.
 de parse (`"name":"mycontainer"`) reste valable (le parse de la conf n'est
 pas touché).
 
-## §3 — Pièges de syntaxe HCL2 (rappel pour l'implémentation)
+## §3 — Pièges de syntaxe et de charge (rappel pour l'implémentation)
 
-- `relabel_rules` est un BLOC (repeatable), pas une liste : une règle = un
-  bloc. On n'en génère qu'une (keep).
-- `source_labels` est une liste de chaînes ; à un élément :
-  `["__meta_docker_container_name"]` — pas de virgule flottante ; à n>1,
-  virgule APRÈS chaque élément, dernier inclus (piège HCL2 connu).
-- La regex est une chaîne HCL entre guillemets doubles ; les noms composés
-  (`diggypaper-backend-1`) n'ont pas de caractère spécial, mais `re.escape`
-  est appliqué sans condition (robustesse, coût nul).
-- `alloy validate` doit passer sur la forme complète : si le schéma
-  `discovery.docker` ou `relabel_rules` est mal formé, le test §2 échoue en
-  CI — c'est voulu.
+**Piège CAPSULE (le plus important, forme 2 de l'accident 2026-11-18)** :
+`relabel_rules` de `loki.source.docker` est un attribut **capsule** — une
+référence vers les règles exportées par un composant `loki.relabel`
+(`loki.relabel.<nom>.rules`), jamais une valeur littérale (bloc repeatable ni
+liste d'objets). La forme littérale est acceptée par `alloy fmt` ET
+`alloy validate`, mais refusée à la charge :
+`should be capsule, got array` → alloy sort → **tous** les flux de la cible
+tombent (journal + fichiers + docker). Conséquence : le critère « validate
+passe » est insuffisant ; la garde 6 de §2 (run réel) est obligatoire.
+Confirmation source : `RelabelRules` implémente `AlloyCapsule()`
+(`common/relabel/relabel.go`, Alloy v1.22.0).
+
+**Piège HCL2 — échappement double** : la regex du keep est une chaîne HCL2.
+Les caractères spéciaux RE2 sont échappés d'un backslash pour la regex, et ce
+backslash doit être **doublé** dans la chaîne HCL2 (`\\.`), sinon
+`unknown escape sequence` à la charge. Un `re.escape` Python brut échoue
+(`-` → `\-`, refusé par le HCL2) : d'où `_hcl_regex_escape` (spéciaux RE2
+seulement + double backslash), testé avec un nom portant un point.
+
+**Piège HCL2 — virgules** : le bloc `rule` ne porte PAS de virgules de fin de
+ligne (attributs, pas liste d'expressions) ; les listes d'expressions
+(`targets = [...]`) exigent la virgule APRÈS chaque élément, dernier inclus.
+
+**Charge sans daemon** : `alloy run` charge la config même sans docker
+daemon (la discovery échoue à runtime, pas à la charge) — c'est ce qui rend
+la garde 6 exécutable partout (CI, dev, hub).
 
 ## §4 — Migration côté cible (ops, post-déploy)
 

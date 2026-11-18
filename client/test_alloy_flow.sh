@@ -3,6 +3,10 @@
 # basic) → Loki hub → query. Le binaire alloy est mis en cache
 # (~/.hermes/cache/watchtower/alloy) pour éviter ~90 Mo de re-téléchargement.
 #
+# Couvre aussi le bloc docker GÉNÉRÉ (discovery.docker + keep, spec
+# 2026-11-18) via un conteneur jetable busybox émetteur de logs : le seul
+# test qui prouve que le tailer docker marche de bout en bout.
+#
 # ⚠ À exécuter SUR LE HUB (conteneurs loki/gateway, root pour docker compose) :
 #   il redémarre les conteneurs loki + gateway et remplace le htpasswd de la
 #   gateway pendant la durée du test (restauration en cleanup).
@@ -28,9 +32,14 @@ ALLOY_BIN="$CACHE_DIR/alloy"
 WORK="$(mktemp -d /tmp/wt-alloy-e2e.XXXX)"
 MARK="wt-alloy-marker-$(date +%s)"
 HOST_LBL="wt-alloy-e2e"
+# Conteneur jetable émetteur de logs (spec §5) : seule preuve que le tailer
+# docker discovery+keep MARCHE de bout en bout, pas juste que le HCL est
+# bien formé.
+CTR="wt-alloy-e2e-logs-$(date +%s)"
 
 cleanup() {
   [[ -n "${ALLOY_PID:-}" ]] && kill "$ALLOY_PID" 2>/dev/null || true
+  docker rm -f "$CTR" >/dev/null 2>&1 || true
   cd "$HUB_DIR" && docker compose stop loki gateway >/dev/null 2>&1 || true
   [[ -f "$GW_PASSWD" && -f "$WORK/htpasswd.mine" ]] && rm -f "$GW_PASSWD"
   rm -rf "$WORK"
@@ -81,6 +90,12 @@ echo "$MARK first-line" > "$WORK/logs/testapp.log"
 sleep 1
 echo "$MARK second-line-after-wait" >> "$WORK/logs/testapp.log"
 
+# 3bis. conteneur jetable émetteur de logs — e2e du bloc docker généré
+# (discovery + keep) : seul test qui prouve que le tailer docker MARCHE
+docker run -d --name "$CTR" busybox \
+  sh -c "while :; do echo $MARK wt-e2e-docker-line; sleep 2; done" >/dev/null \
+  || { echo "FAIL: conteneur jetable busybox non démarrable (busybox dispo ?)"; exit 1; }
+
 JOURNAL_BLOCK=""
 [[ -d /var/log/journal ]] && JOURNAL_BLOCK='loki.source.journal "journal" {
   labels = { host = "'"$HOST_LBL"'" }
@@ -88,8 +103,35 @@ JOURNAL_BLOCK=""
 }
 '
 
+# le nom du conteneur n'a pas de caractère spécial regex ; la conf de test
+# reprend la forme exacte générée par gen_alloy.py (§1 spec 2026-11-18) —
+# relabel_rules est une RÉFÉRENCE capsule (loki.relabel), jamais littérale
+# (la forme littérale échoue à la charge : « should be capsule, got array »)
+DOCKER_BLOCK='discovery.docker "watchtower" {
+  host = "unix:///var/run/docker.sock"
+}
+
+loki.relabel "watchtower" {
+  forward_to = []
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex = "^('"'"$CTR"'"')$"
+    action = "keep"
+  }
+}
+
+loki.source.docker "containers" {
+  host = "unix:///var/run/docker.sock"
+  labels = { host = "'"$HOST_LBL"'" }
+  targets = discovery.docker.watchtower.targets
+  relabel_rules = loki.relabel.watchtower.rules
+  forward_to = [loki.write.hub.receiver]
+}
+
+'
+
 cat > "$WORK/config.hcl" <<EOF
-${JOURNAL_BLOCK}loki.source.file "files" {
+${DOCKER_BLOCK}${JOURNAL_BLOCK}loki.source.file "files" {
   targets = [
     {__path__ = "$WORK/logs/testapp.log"},
   ]
@@ -121,17 +163,19 @@ for i in $(seq 1 45); do
   res="$(curl -fsS -G "$LOKI_LOCAL/loki/api/v1/query_range" \
     --data-urlencode "query={host=\"$HOST_LBL\"}" \
     --data-urlencode "start=$qstart" --data-urlencode "end=$qend" 2>/dev/null || true)"
-  if grep -qF "$MARK first-line" <<<"$res" && grep -qF "$MARK second-line-after-wait" <<<"$res"; then
+  if grep -qF "$MARK first-line" <<<"$res" \
+     && grep -qF "$MARK second-line-after-wait" <<<"$res" \
+     && grep -qF "$MARK wt-e2e-docker-line" <<<"$res"; then
     found=1
     break
   fi
 done
 if [[ "$found" != "1" ]]; then
-  echo "FAIL: lignes de marqueur absentes de Loki"
+  echo "FAIL: lignes de marqueur absentes de Loki (fichier et/ou conteneur)"
   tail -n 20 "$WORK/alloy.out" 2>/dev/null || true
   exit 1
 fi
-log "Loki contient les 2 lignes de marqueur (via gateway auth) ✓"
+log "Loki contient les marqueurs fichier + les logs du conteneur docker (via gateway auth) ✓"
 
 # 5. vérif : pas d'erreur de push côté alloy
 if grep -qiE 'error.*(push|refus|4[0-9][0-9]|5[0-9][0-9])' "$WORK/alloy.out"; then
@@ -162,6 +206,6 @@ if ! "$ALLOY_BIN" fmt "$WORK/gen.hcl" > "$WORK/gen.fmt" 2> "$WORK/gen.fmt.err"; 
 fi
 log "HCL généré (journal + 2 fichiers + app + 2 docker) parsé par le vrai Alloy ✓"
 
-PASS_MSG="PASS: alloy -> gateway (auth) -> loki (journal, fichier, marqueur retrouvé, zéro erreur push, HCL généré valide)"
-if [[ -d /var/log/journal ]]; then PASS_MSG="PASS: alloy -> gateway (auth) -> loki (journal+fichier, marqueur retrouvé, zéro erreur push, HCL généré valide)"; fi
+PASS_MSG="PASS: alloy -> gateway (auth) -> loki (journal, fichier, conteneur docker discovery+keep, marqueurs retrouvés, zéro erreur push, HCL généré valide)"
+if [[ -d /var/log/journal ]]; then PASS_MSG="PASS: alloy -> gateway (auth) -> loki (journal+fichier+docker, marqueurs retrouvés, zéro erreur push, HCL généré valide)"; fi
 echo "$PASS_MSG"
