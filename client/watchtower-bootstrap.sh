@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Watchtower — bootstrap one-shot d'une CIBLE (modèle push, sans scanner).
-# Revision client embarquée : 747f36b (repo BENETNATH/watchtower)
+# Revision client embarquée : 6ca8f1e (repo BENETNATH/watchtower)
 #
 # AUCUN GitHub / AUCUN OAuth sur la cible : le script embarque les fichiers
 # client (enroll, collect, alloy) et ne télécharge que le binaire PUBLIC
@@ -1285,6 +1285,12 @@ Type=oneshot
 # non fatale : le push de données (watchtower-collect) est un service séparé.
 # root : lecture de /etc/watchtower/agent.conf (mode 600) et écriture dans
 # /opt/watchtower/client.
+# Filet incident 18/11 : le script a été distribué 0644 (mode faux dans le repo
+# 11/14→11/17, d42c76d) — une fois 0644 côté cible, il ne peut PLUS se réparer
+# lui-même (la convergence de mode vit DANS le script ; systemd renvoie
+# 203/EXEC). ExecStartPre rend le script exécutable à chaque trigger du timer :
+# le chicken-and-egg est clos, quel que soit l'historique du mode.
+ExecStartPre=/usr/bin/chmod 0755 /opt/watchtower/client/watchtower-sync.sh
 ExecStart=/opt/watchtower/client/watchtower-sync.sh
 User=root
 NoNewPrivileges=true
@@ -1605,14 +1611,14 @@ a3d219df32ccbea454d12f873c7f1394f41bbec220248a0137390263ffb68544  watchtower-col
 b9cc8189bf1704189624692ceb73f0be5cb2eade4222f84e20651ccd7bbfcf94  watchtower-collect.service
 742a43dcf538aa1dded72bf60549d8d52a08f13da1c12ae5f95402217ba73068  watchtower-collect.timer
 da7f9a440509a73aa0181d3954d5f0d9397049578b1d14da9fd84a556df2a892  watchtower-sync.sh
-8085f6013a19afbf3b37ba2e239260722313909493569daa1ffcdb94e165b569  watchtower-sync.service
+b19872af17200f1ea8eb1e3a3fc2da833fc82889ee98217561d366417ba193af  watchtower-sync.service
 65ba459116748baca5e3390f981555ada996b5938c0bb44993f4d836536c27e3  watchtower-sync.timer
 aad0681cbab5fe4a92d68cc7a108fb88950d10342663d62a4d5e6e4650af7123  alloy/watchtower-alloy.hcl
 b07a2573da3662287b599f2cad2a1c4c00e66561bf06e007af8efedf88fb2e7f  alloy/gen_alloy.py
 6c52bc713f7bb2319b072d279a518a17f64a20c98030755c9b53570e63770a6a  alloy/watchtower-alloy.service
 WTBOOT_CHECKSUMS
 ) || die "fichier(s) embarqué(s) altéré(s) — le script a mal été copié/collé : recopier tout le contenu (bash -n ne suffit pas à le détecter)"
-log "client déployé dans ${CLIENT_DIR} (rev 747f36b, intégrité OK)"
+log "client déployé dans ${CLIENT_DIR} (rev 6ca8f1e, intégrité OK)"
 
 # ------------------ 2. enrollment (non-interactif) --------------------------
 if [[ "${INSTALL_ALLOY}" == "1" ]] && ! command -v python3 >/dev/null 2>&1; then
