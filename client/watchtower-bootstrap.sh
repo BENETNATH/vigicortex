@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Watchtower — bootstrap one-shot d'une CIBLE (modèle push, sans scanner).
-# Revision client embarquée : 6ca8f1e (repo BENETNATH/watchtower)
+# Revision client embarquée : 8adf2bd (repo BENETNATH/watchtower)
 #
 # AUCUN GitHub / AUCUN OAuth sur la cible : le script embarque les fichiers
 # client (enroll, collect, alloy) et ne télécharge que le binaire PUBLIC
@@ -1503,6 +1503,13 @@ def generate_alloy(sources, host, loki_url, loki_user, loki_pass):
         # configs de référence extraient le nom avec regex "/(.*)"). Un keep
         # ^(nom1|nom2)$ ne matche DONC RIEN : zéro cible, silencieux. Le
         # « /? » rend le slash optionnel — robuste avec ou sans préfixe.
+        # Piège METALABEL (accident 2026-11-18, 4e forme) : la pipeline v2
+        # (lokipipelinev2) de l'Alloy jette les labels __meta_* ET log_stream
+        # au push — les 7 conteneurs d'une cible se retrouveraient mélangés
+        # dans un seul stream {host, service_name="unknown_service"}. Une
+        # règle replace copie le nom (slash ôté) dans le label PROPRE
+        # container, qui survit (vérifié en prod : filename/app/host/job
+        # survivent, __meta_* non).
         names = '|'.join(_hcl_regex_escape(s['name']) for s in docker)
         blocks.append(
             'discovery.docker "watchtower" {\n'
@@ -1514,6 +1521,13 @@ def generate_alloy(sources, host, loki_url, loki_user, loki_pass):
             '    source_labels = ["__meta_docker_container_name"]\n'
             '    regex = "^/?(%s)$"\n'
             '    action = "keep"\n'
+            '  }\n'
+            '  rule {\n'
+            '    source_labels = ["__meta_docker_container_name"]\n'
+            '    target_label = "container"\n'
+            '    regex = "^/?(.*)$"\n'
+            '    replacement = "$1"\n'
+            '    action = "replace"\n'
             '  }\n'
             '}\n'
             'loki.source.docker "containers" {\n'
@@ -1614,11 +1628,11 @@ da7f9a440509a73aa0181d3954d5f0d9397049578b1d14da9fd84a556df2a892  watchtower-syn
 b19872af17200f1ea8eb1e3a3fc2da833fc82889ee98217561d366417ba193af  watchtower-sync.service
 65ba459116748baca5e3390f981555ada996b5938c0bb44993f4d836536c27e3  watchtower-sync.timer
 aad0681cbab5fe4a92d68cc7a108fb88950d10342663d62a4d5e6e4650af7123  alloy/watchtower-alloy.hcl
-b07a2573da3662287b599f2cad2a1c4c00e66561bf06e007af8efedf88fb2e7f  alloy/gen_alloy.py
+e44626bf712319dd0c41048947b7e1e0ff7325965f87be3c2a5a652a458822c1  alloy/gen_alloy.py
 6c52bc713f7bb2319b072d279a518a17f64a20c98030755c9b53570e63770a6a  alloy/watchtower-alloy.service
 WTBOOT_CHECKSUMS
 ) || die "fichier(s) embarqué(s) altéré(s) — le script a mal été copié/collé : recopier tout le contenu (bash -n ne suffit pas à le détecter)"
-log "client déployé dans ${CLIENT_DIR} (rev 6ca8f1e, intégrité OK)"
+log "client déployé dans ${CLIENT_DIR} (rev 8adf2bd, intégrité OK)"
 
 # ------------------ 2. enrollment (non-interactif) --------------------------
 if [[ "${INSTALL_ALLOY}" == "1" ]] && ! command -v python3 >/dev/null 2>&1; then
