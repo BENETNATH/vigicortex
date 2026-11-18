@@ -154,6 +154,13 @@ def generate_alloy(sources, host, loki_url, loki_user, loki_pass):
         #
         # Piège HCL2 : le bloc rule ne porte PAS de virgules de fin de ligne
         # (ce sont des attributs, pas une liste d'expressions).
+        # Piège SLASH (accident 2026-11-18, 3e forme) : __meta_docker_container_name
+        # porte un barre oblique PRÉFIXE — l'API Docker renvoie Name = "/nom" et le
+        # composant discovery.docker ne l'ôte pas (doc officielle : « Docker
+        # container names often appear with a leading slash » ; toutes les
+        # configs de référence extraient le nom avec regex "/(.*)"). Un keep
+        # ^(nom1|nom2)$ ne matche DONC RIEN : zéro cible, silencieux. Le
+        # « /? » rend le slash optionnel — robuste avec ou sans préfixe.
         names = '|'.join(_hcl_regex_escape(s['name']) for s in docker)
         blocks.append(
             'discovery.docker "watchtower" {\n'
@@ -163,7 +170,7 @@ def generate_alloy(sources, host, loki_url, loki_user, loki_pass):
             '  forward_to = []\n'
             '  rule {\n'
             '    source_labels = ["__meta_docker_container_name"]\n'
-            '    regex = "^(%s)$"\n'
+            '    regex = "^/?(%s)$"\n'
             '    action = "keep"\n'
             '  }\n'
             '}\n'

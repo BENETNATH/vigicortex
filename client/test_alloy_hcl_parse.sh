@@ -108,8 +108,8 @@ grep -q 'targets = discovery.docker.watchtower.targets' "$gen" \
 #    octets exacts, sans interprétation regex du motif lui-même.
 grep -q 'action = "keep"' "$gen" \
   || { echo "FAIL: garde 3a — aucune relabel_rules avec action = \"keep\""; exit 1; }
-grep -qF 'regex = "^(first-one|second\\.two)$"' "$gen" \
-  || { echo "FAIL: garde 3b — regex du keep sans les deux noms de la conf (first-one, second.two, dans l'ordre ; point échappé \\.)"; exit 1; }
+grep -qF 'regex = "^/?(first-one|second\\.two)$"' "$gen" \
+  || { echo "FAIL: garde 3b — regex du keep sans les deux noms de la conf (first-one, second.two, dans l'ordre ; point échappé \\\\., slash optionnel /?)" ; exit 1; }
 
 # 4. ABSENCE : cibles par simple name = « … » dans le bloc docker — la forme
 #    qui produisait le no-op silencieux (bannie formellement)

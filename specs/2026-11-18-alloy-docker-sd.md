@@ -50,7 +50,7 @@ Si la sélection contient au moins une source `docker:<nom>` :
     forward_to = []
     rule {
       source_labels = ["__meta_docker_container_name"]
-      regex = "^(<nom1>|<nom2>|...)$"
+      regex = "^/?(<nom1>|<nom2>|...)$"
       action = "keep"
     }
   }
@@ -58,7 +58,9 @@ Si la sélection contient au moins une source `docker:<nom>` :
   les noms sont ceux de `log-sources.conf`, dans l'ordre, échappés pour la
   regex RE2 puis les backslashes doublés pour la chaîne HCL2
   (`_hcl_regex_escape` — un `re.escape` brut produit des échappements que le
-  HCL2 refuse, « unknown escape sequence ») ;
+  HCL2 refuse, « unknown escape sequence ») ; le slash optionnel `/?`
+  en tête est OBLIGATOIRE : le label `__meta_docker_container_name` porte le
+  préfixe `/` de l'API Docker (voir §3, piège SLASH) ;
 - le bloc `loki.source.docker "containers"` :
   - `host = "unix:///var/run/docker.sock"`,
   - `labels = { host = "<host>" }` (inchangé),
@@ -137,6 +139,16 @@ tombent (journal + fichiers + docker). Conséquence : le critère « validate
 passe » est insuffisant ; la garde 6 de §2 (run réel) est obligatoire.
 Confirmation source : `RelabelRules` implémente `AlloyCapsule()`
 (`common/relabel/relabel.go`, Alloy v1.22.0).
+
+**Piège SLASH (3e forme de l'accident 2026-11-18)** : le label
+`__meta_docker_container_name` produit par `discovery.docker` porte le
+préfixe barre oblique de l'API Docker (le champ `Name` renvoyé par le daemon
+est `/nom` ; doc officielle : « Docker container names often appear with a
+leading slash » — toutes les configs de référence extraient le nom propre
+avec la regex `/(.*)`). Un keep `^(nom1|nom2)$` ne matche donc RIEN :
+zéro cible, aucun tailer, silence total — la config est valide et chargée.
+La regex du keep est `^/?(nom1|nom2|...)$` : slash optionnel, robuste avec ou
+sans préfixe.
 
 **Piège HCL2 — échappement double** : la regex du keep est une chaîne HCL2.
 Les caractères spéciaux RE2 sont échappés d'un backslash pour la regex, et ce

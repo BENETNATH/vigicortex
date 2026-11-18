@@ -115,7 +115,7 @@ loki.relabel "watchtower" {
   forward_to = []
   rule {
     source_labels = ["__meta_docker_container_name"]
-    regex = "^('"'"$CTR"'"')$"
+    regex = "^/('"'"$CTR"'"')$"
     action = "keep"
   }
 }
