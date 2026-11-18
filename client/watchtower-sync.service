@@ -12,6 +12,12 @@ Type=oneshot
 # non fatale : le push de données (watchtower-collect) est un service séparé.
 # root : lecture de /etc/watchtower/agent.conf (mode 600) et écriture dans
 # /opt/watchtower/client.
+# Filet incident 18/11 : le script a été distribué 0644 (mode faux dans le repo
+# 11/14→11/17, d42c76d) — une fois 0644 côté cible, il ne peut PLUS se réparer
+# lui-même (la convergence de mode vit DANS le script ; systemd renvoie
+# 203/EXEC). ExecStartPre rend le script exécutable à chaque trigger du timer :
+# le chicken-and-egg est clos, quel que soit l'historique du mode.
+ExecStartPre=/usr/bin/chmod 0755 /opt/watchtower/client/watchtower-sync.sh
 ExecStart=/opt/watchtower/client/watchtower-sync.sh
 User=root
 NoNewPrivileges=true
