@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Watchtower — bootstrap one-shot d'une CIBLE (modèle push, sans scanner).
-# Revision client embarquée : 3959d59 (repo BENETNATH/watchtower)
+# Revision client embarquée : 747f36b (repo BENETNATH/watchtower)
 #
 # AUCUN GitHub / AUCUN OAuth sur la cible : le script embarque les fichiers
 # client (enroll, collect, alloy) et ne télécharge que le binaire PUBLIC
@@ -1490,6 +1490,13 @@ def generate_alloy(sources, host, loki_url, loki_user, loki_pass):
         #
         # Piège HCL2 : le bloc rule ne porte PAS de virgules de fin de ligne
         # (ce sont des attributs, pas une liste d'expressions).
+        # Piège SLASH (accident 2026-11-18, 3e forme) : __meta_docker_container_name
+        # porte un barre oblique PRÉFIXE — l'API Docker renvoie Name = "/nom" et le
+        # composant discovery.docker ne l'ôte pas (doc officielle : « Docker
+        # container names often appear with a leading slash » ; toutes les
+        # configs de référence extraient le nom avec regex "/(.*)"). Un keep
+        # ^(nom1|nom2)$ ne matche DONC RIEN : zéro cible, silencieux. Le
+        # « /? » rend le slash optionnel — robuste avec ou sans préfixe.
         names = '|'.join(_hcl_regex_escape(s['name']) for s in docker)
         blocks.append(
             'discovery.docker "watchtower" {\n'
@@ -1499,7 +1506,7 @@ def generate_alloy(sources, host, loki_url, loki_user, loki_pass):
             '  forward_to = []\n'
             '  rule {\n'
             '    source_labels = ["__meta_docker_container_name"]\n'
-            '    regex = "^(%s)$"\n'
+            '    regex = "^/?(%s)$"\n'
             '    action = "keep"\n'
             '  }\n'
             '}\n'
@@ -1601,11 +1608,11 @@ da7f9a440509a73aa0181d3954d5f0d9397049578b1d14da9fd84a556df2a892  watchtower-syn
 8085f6013a19afbf3b37ba2e239260722313909493569daa1ffcdb94e165b569  watchtower-sync.service
 65ba459116748baca5e3390f981555ada996b5938c0bb44993f4d836536c27e3  watchtower-sync.timer
 aad0681cbab5fe4a92d68cc7a108fb88950d10342663d62a4d5e6e4650af7123  alloy/watchtower-alloy.hcl
-21b6cde48d513e6abcb46b55e82abb38a0fe7a7f82785c9217972781d695fbc5  alloy/gen_alloy.py
+b07a2573da3662287b599f2cad2a1c4c00e66561bf06e007af8efedf88fb2e7f  alloy/gen_alloy.py
 6c52bc713f7bb2319b072d279a518a17f64a20c98030755c9b53570e63770a6a  alloy/watchtower-alloy.service
 WTBOOT_CHECKSUMS
 ) || die "fichier(s) embarqué(s) altéré(s) — le script a mal été copié/collé : recopier tout le contenu (bash -n ne suffit pas à le détecter)"
-log "client déployé dans ${CLIENT_DIR} (rev 3959d59, intégrité OK)"
+log "client déployé dans ${CLIENT_DIR} (rev 747f36b, intégrité OK)"
 
 # ------------------ 2. enrollment (non-interactif) --------------------------
 if [[ "${INSTALL_ALLOY}" == "1" ]] && ! command -v python3 >/dev/null 2>&1; then
