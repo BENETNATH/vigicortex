@@ -9,7 +9,9 @@
 #
 # ⚠ À exécuter SUR LE HUB (conteneurs loki/gateway, root pour docker compose) :
 #   il redémarre les conteneurs loki + gateway et remplace le htpasswd de la
-#   gateway pendant la durée du test (restauration en cleanup).
+#   gateway pendant le test — l'original est sauvegardé avant, restauré et les
+#   conteneurs REPARTIS en cleanup (le hub ne doit jamais rester muet après,
+#   ni le htpasswd prod détruit — accident 2026-11-18).
 set -euo pipefail
 
 HUB_DIR="${WATCHTOWER_HUB_DIR:-/opt/watchtower/hub}"
@@ -40,8 +42,21 @@ CTR="wt-alloy-e2e-logs-$(date +%s)"
 cleanup() {
   [[ -n "${ALLOY_PID:-}" ]] && kill "$ALLOY_PID" 2>/dev/null || true
   docker rm -f "$CTR" >/dev/null 2>&1 || true
-  cd "$HUB_DIR" && docker compose stop loki gateway >/dev/null 2>&1 || true
-  [[ -f "$GW_PASSWD" && -f "$WORK/htpasswd.mine" ]] && rm -f "$GW_PASSWD"
+  # Restaurer l'état PRODUCTION : htpasswd d'origine (sinon suppression du
+  # htpasswd de test si aucun existait avant) + loki/gateway REPARTIS
+  # (la gateway force-recreate pour recharger le htpasswd restauré) — le
+  # hub ne doit jamais rester muet après le test.
+  cd "$HUB_DIR" 2>/dev/null || true
+  if [[ -f "$WORK/htpasswd.orig" ]]; then
+    cp "$WORK/htpasswd.orig" "$GW_PASSWD" 2>/dev/null || true
+    chmod 600 "$GW_PASSWD" 2>/dev/null || true
+  elif [[ -f "$GW_PASSWD" && -f "$WORK/htpasswd.mine" ]]; then
+    rm -f "$GW_PASSWD"
+  fi
+  docker compose up -d loki >/dev/null 2>&1 || true
+  # force-recreate : la gateway charge son htpasswd (copie) AU STARTUP —
+  # sans recreate, elle servirait le htpasswd de test déjà copié.
+  docker compose up -d --force-recreate gateway >/dev/null 2>&1 || true
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -51,6 +66,11 @@ log() { echo "[alloy-e2e] $*"; }
 cd "$HUB_DIR"
 
 # 1. gateway + loki (la gateway protège le push Loki par HTTP basic)
+# Sauvegarde du htpasswd PRODUCTION AVANT de l'écraser : le test ne doit
+# jamais détruire le secret de prod (restauration en cleanup).
+if [[ -f "$GW_PASSWD" ]]; then
+  cp "$GW_PASSWD" "$WORK/htpasswd.orig"
+fi
 GW_PASS="$(openssl rand -base64 18)"
 printf '%s\n' "$GW_USER:$(openssl passwd -apr1 "$GW_PASS")" > "$GW_PASSWD"
 chmod 600 "$GW_PASSWD"
@@ -72,10 +92,23 @@ log "gateway refuse le push sans credentials (401) ✓"
 if [[ ! -x "$ALLOY_BIN" ]]; then
   mkdir -p "$CACHE_DIR"
   log "téléchargement alloy (premier run)…"
-  url="$(curl -fsS https://api.github.com/repos/grafana/alloy/releases/latest \
-    | sed -n 's/.*"browser_download_url": *"\([^"]*alloy-linux-amd64\.zip\)".*/\1/p' | head -n1)"
-  [[ -n "$url" ]] || { echo "FAIL: asset alloy-linux-amd64 introuvable"; exit 1; }
-  curl -fsSL "$url" -o "$WORK/alloy.zip"
+  # 4 tentatives : le 403 sur l'asset de release est fréquent et TRANSITOIRE
+  # (rate-limit GitHub) — sans retry, set -e tue le test au premier échec.
+  url=""
+  for tent in 1 2 3 4; do
+    url=""
+    if url="$(curl -fsS --max-time 60 https://api.github.com/repos/grafana/alloy/releases/latest \
+        | sed -n 's/.*"browser_download_url": *"\([^"]*alloy-linux-amd64\.zip\)".*/\1/p' | head -n1)" \
+       && [[ -n "$url" ]] \
+       && curl -fsSL --max-time 600 "$url" -o "$WORK/alloy.zip"; then
+      break
+    fi
+    if (( tent < 4 )); then
+      log "tentative $tent échouée (403 rate-limit, transitoire) — nouvelle tentative dans $((tent*20)) s…"
+      sleep $((tent*20))
+    fi
+  done
+  [[ -n "$url" && -s "$WORK/alloy.zip" ]] || { echo "FAIL: téléchargement binaire alloy (4 tentatives — asset alloy-linux-amd64)"; exit 1; }
   python3 -m zipfile -e "$WORK/alloy.zip" "$WORK/"
   bin="$(find "$WORK" -name "alloy-linux-amd64" -type f | head -n1)"
   [[ -n "$bin" ]] || bin="$(find "$WORK" -name 'alloy*' -type f | head -n1)"

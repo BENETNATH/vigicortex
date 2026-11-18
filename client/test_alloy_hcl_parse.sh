@@ -33,10 +33,24 @@ trap 'rm -rf "$WORK"' EXIT
 if [[ ! -x "$ALLOY_BIN" ]]; then
   mkdir -p "$CACHE_DIR"
   echo "[alloy-hcl] téléchargement du binaire alloy (premier run)…"
-  url="$(curl -fsS https://api.github.com/repos/grafana/alloy/releases/latest \
-    | sed -n 's/.*"browser_download_url": *"\([^"]*alloy-linux-amd64\.zip\)".*/\1/p' | head -n1)"
-  [[ -n "$url" ]] || { echo "FAIL: asset alloy-linux-amd64 introuvable"; exit 1; }
-  curl -fsSL "$url" -o "$WORK/alloy.zip"
+  # 4 tentatives : le 403 sur l'asset de release (objects.githubusercontent)
+  # est fréquent et TRANSITOIRE sur les runners GitHub (rate-limit) — sans
+  # retry, set -e tue le job au premier échec (CI rouge sans code en cause).
+  url=""
+  for tent in 1 2 3 4; do
+    url=""
+    if url="$(curl -fsS --max-time 60 https://api.github.com/repos/grafana/alloy/releases/latest \
+        | sed -n 's/.*"browser_download_url": *"\([^"]*alloy-linux-amd64\.zip\)".*/\1/p' | head -n1)" \
+       && [[ -n "$url" ]] \
+       && curl -fsSL --max-time 600 "$url" -o "$WORK/alloy.zip"; then
+      break
+    fi
+    if (( tent < 4 )); then
+      echo "[alloy-hcl] tentative $tent échouée (403 rate-limit GitHub, transitoire) — nouvelle tentative dans $((tent*20)) s…"
+      sleep $((tent*20))
+    fi
+  done
+  [[ -n "$url" && -s "$WORK/alloy.zip" ]] || { echo "FAIL: téléchargement binaire alloy (4 tentatives — asset alloy-linux-amd64)"; exit 1; }
   python3 -m zipfile -e "$WORK/alloy.zip" "$WORK/"
   bin="$(find "$WORK" -name 'alloy-linux-amd64' -type f | head -n1)"
   [[ -n "$bin" ]] || bin="$(find "$WORK" -name 'alloy*' -type f | head -n1)"
