@@ -150,12 +150,25 @@ def classify_vuln(v: dict) -> str:
         return "debian-wont-fix"
     if fs == "unfixed":
         return "unfixed"
-    m = _BS_RE.search(fs) or _BR_RE.search(fs)
-    if m:
-        fixed_v = m.group(1)
+    m_bs = _BS_RE.search(fs)
+    m_br = _BR_RE.search(fs)
+    if m_bs:
+        fixed_v = m_bs.group(1)
+        if m_br and vercmp(m_br.group(1), fixed_v) > 0:
+            # L'archive est devant la version security (cas réel : containerd
+            # 1.6.20~ds1-1+deb12u3 > +deb12u2, tracker status open) : la
+            # « version » security n'est pas une version de correction pour
+            # cette CVE — rien dans apt ne la corrige sur la release.
+            return "unfixable-release"
         if vercmp(inst, fixed_v) < 0 and not _lineage_conflict(inst, fixed_v):
             return "update-available"
         return "fixed"
+    if m_br:
+        # « upstream fixed version: U, bookworm version: B » (sans
+        # bookworm-security) : fix amont uniquement, tracker open sur la
+        # release (vérifié 1198/1198 entrées réelles) — B est la version
+        # présente dans l'archive, pas une version de correction.
+        return "unfixable-release"
     fixed = v.get("fixed")
     if fixed:
         if vercmp(inst, fixed) < 0 and not _lineage_conflict(inst, fixed):

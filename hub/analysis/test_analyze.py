@@ -59,6 +59,38 @@ def test_classify_update_available_vs_fixed():
     assert analyze.classify_vuln(base) == "fixed"
 
 
+def test_classify_upstream_only_bookworm():
+    # Pattern réel (tracker open, 1198 entrées réelles vérifiées) : fix
+    # amont uniquement, « bookworm version » = version présente dans
+    # l'archive, pas une version de correction → pas un « fixed »
+    # (ex. apparmor CVE-2016-1585, inst 3.0.8-3, archive 3.0.8-3,
+    # fix amont 3.0.12-1).
+    v = {"id": "CVE-2016-1585", "severity": "high", "package": "apparmor",
+         "installed": "3.0.8-3", "fixed": None,
+         "fixedState": 'upstream fixed version: "3.0.12-1", bookworm version: "3.0.8-3"'}
+    assert analyze.classify_vuln(v) == "unfixable-release"
+    # Même verdict si installé < archive : l'upgrade d'archive ne corrige
+    # pas la CVE (tracker open sur la release).
+    v["installed"] = "3.0.7-1"
+    assert analyze.classify_vuln(v) == "unfixable-release"
+
+
+def test_classify_archive_ahead_of_security():
+    # Cas réel containerd CVE-2026-46680 : l'archive (u3) est devant
+    # bookworm-security (u2) et le tracker est open — la CVE n'est fixée
+    # ni dans l'archive ni en security.
+    v = {"id": "CVE-2026-46680", "severity": "high", "package": "containerd",
+         "installed": "1.6.20~ds1-1+deb12u3", "fixed": None,
+         "fixedState": ('upstream fixed version: "2.1.9+ds1-1", '
+                        'bookworm version: "1.6.20~ds1-1+deb12u3", '
+                        'bookworm-security version: "1.6.20~ds1-1+deb12u2"')}
+    assert analyze.classify_vuln(v) == "unfixable-release"
+    # Même verdict quand installé < security : l'upgrade vers u2/u3 ne
+    # corrige pas la CVE.
+    v["installed"] = "1.6.20~ds1-1+deb12u1"
+    assert analyze.classify_vuln(v) == "unfixable-release"
+
+
 def test_classify_trixie_only():
     # Fix dispo seulement en trixie (pas de version bookworm) → jamais
     # actionnable sur bookworm.
