@@ -16,36 +16,11 @@ services:
       - "127.0.0.1:8794:3100"
     restart: unless-stopped
 
-  # Vuls server — détection des CVEs côté hub (la DB CVE reste centralisée,
-  # 0 scanner / 0 DB côté cible). Le job hub/vulns/detect.py (timer 15 min)
-  # lit l'inventaire de paquets poussé par la cible, construit le ScanResult
-  # et le POSTe ici.
-  # DB vuls2 (~15 Go) auto-téléchargée au 1er request depuis ghcr.io/vulsio/
-  # vuls-nightly-db, rafraîchie ≤6 h.
-  # Le serveur n'a PAS d'auth intégrée : il n'est reachable QUE depuis
-  # 127.0.0.1 de l'hôte (boucle locale du job de détection), jamais le réseau.
-  # La DB (~15 Go) vit sur /data (LV dédié 39 Go), JAMAIS sur / (LV root 6,7 Go) :
-  # le download échoue en "no space left on device" sur le LV root.
-  vuls:
-    # Image PINNÉE : le tag :latest + `compose pull` à chaque hub-deploy
-    # recréait le conteneur dès qu'un nouveau vuls sortait → le téléchargement
-    # de la DB CVE (~15 Go) repartait de zéro à chaque déploiement.
-    # Attention : les tags Docker ont un préfixe `v` (v0.42.0, pas 0.42.0).
-    # Pour monter de version : changer ici + relire les breaking changes.
-    image: vuls/vuls:v0.42.0
-    container_name: wt-vuls
-    # PAS de -to-localfile (D25) : les résultats bruts (~20 Go, purge 7 j)
-    # étaient morts — le job detect.py consomme la réponse HTTP du scan, pas
-    # les fichiers /vuls/results. La DB CVE (~15 Go) reste (nécessaire pendant
-    # la phase ombre où Vuls est la référence) ; elle part au cutover natif.
-    command: server -listen 0.0.0.0:8791
-    volumes:
-      - /data/watchtower/vuls-data:/vuls
-    ports:
-      # 127.0.0.1 uniquement : le réseau passe par `gateway` (auth basic).
-      - "127.0.0.1:8791:8791"
-    restart: unless-stopped
-
+  # Cutover natif (D25) : le serveur Vuls est RETIRÉ du hub — la détection est
+  # assurée par le job vulns/detect.py (moteur natif) sur données focalisées
+  # (Security Tracker + OVAL, refreshées par watchtower-vulns-data-refresh).
+  # Le conteneur Vuls + sa DB CVE (~15 Go, /data/watchtower/vuls-data) ne sont
+  # plus nécessaires : arrêtés + supprimés au cutover.
   # Gateway nginx — seul point d'entrée réseau du hub pour les cibles
   # (route /loki, push des logs Alloy). Protégée par HTTP basic auth.
   # Le fichier htpasswd est GÉNÉRÉ au déploiement (deploy/hub-deploy.sh) :

@@ -11,12 +11,12 @@ UMask=027
 WorkingDirectory=/opt/watchtower/hub
 Environment=WATCHTOWER_DATA_DIR=/opt/watchtower/hub/data
 Environment=WATCHTOWER_VULS_URL=http://127.0.0.1:8791
-# Moteur de détection (D25) :
-#   shadow = Vuls → vuls.latest.json (référence consommée) + natif →
-#            vuls-native-shadow.json (pas consommé, pour la validation par diff)
-#   native = natif → vuls.latest.json (cutover ; le serveur Vuls est arrêté)
-# Pendant la phase ombre, garder "shadow" ; au cutover basculer "native".
-Environment=WATCHTOWER_CVE_ENGINE=shadow
+# Moteur de détection (D25) — cutover natif opéré :
+#   native = natif → vuls.latest.json (source des données focalisées :
+#            Security Tracker + OVAL, refreshées par watchtower-vulns-data-refresh).
+#   (shadow, historique = Vuls + natif en ombre, pour la validation par diff ;
+#    plus utilisé — le serveur Vuls et sa DB sont retirés au cutover.)
+Environment=WATCHTOWER_CVE_ENGINE=native
 ExecStart=/opt/watchtower/hub/enrollment/.venv/bin/python vulns/detect.py
 # Un 1er run sur grand inventaire peut prendre plusieurs minutes
 TimeoutStartSec=1800

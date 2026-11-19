@@ -9,7 +9,7 @@
 #   3. clone/pull du repo dans /opt/watchtower
 #   4. venv enrollment + digest (requirements.txt)
 #   5. credentials gateway (htpasswd aléatoire, HORS git) + secrets pour les cibles
-#   6. capteurs compose : Loki, Vuls, gateway nginx (D22 : Kuma retiré)
+#   6. capteurs compose : Loki, gateway nginx (D22 : Kuma retiré ; D25 : Vuls retiré)
 #   7. unités systemd : enrollment (8790) + digest horaire
 #   8. smoke tests de bout en bout
 #
@@ -159,8 +159,8 @@ GW_PASS_EFFECTIF="${GW_PASS:-$GW_PASS_OLD}"
   echo "# Générés par deploy/hub-deploy.sh le $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "# (D22 : plus de secrets Kuma — la santé du hub est portée par l'analyseur)"
   echo "# --- credentials à transmettre aux CIBLES à l'enrollment ---"
-  echo "# (la cible ne parle qu'à l'enrollment + à la gateway /loki ;"
-  echo "#  le serveur Vuls reste 127.0.0.1 côté hub, jamais dans ces secrets)"
+  echo "# (la cible ne parle qu'à l'enrollment + à la gateway /loki ;)"
+  echo "#  le reste du hub est 127.0.0.1 local, jamais dans ces secrets)"
   echo "WATCHTOWER_HUB=http://$HUB_IP:8790"
   echo "WATCHTOWER_LOKI_URL=http://$HUB_IP:8792/loki"
   echo "WATCHTOWER_LOKI_USER=vuls"
@@ -170,35 +170,17 @@ chmod 600 "$SECRETS_FILE"
 log "secrets consolidés dans $SECRETS_FILE (mode 600)"
 
 # --------------------------------------------------- 6. capteurs (compose)
-# La DB CVE Vuls (~15 Go) est sur /data (LV dédié) — jamais sur le LV root :
-# le download échoue en "no space left on device" sur / (6,7 Go).
-if [[ "$IS_ROOT" == "1" ]]; then
-  mkdir -p /data/watchtower/vuls-data
-  # config.toml REQUIS par `vuls server` (sinon crash loop au démarrage —
-  # config.Load error → ExitUsageError). Idempotent : le repo est la source
-  # de vérité, re-copy à chaque run.
-  cp -f "$WT_HOME/hub/vulns/config.toml" /data/watchtower/vuls-data/config.toml
-fi
+# Cutover natif (D25) : le serveur Vuls est retiré — plus de DB CVE à provisionner
+# (le job detect.py, moteur natif, lit le Security Tracker + OVAL, refreshés par
+# watchtower-vulns-data-refresh).
 docker compose pull
 docker compose up -d
 # La gateway charge son htpasswd (copie) et sa config AU STARTUP : si le
 # fichier a changé entre deux runs, il faut la relancer pour que l'auth
 # suive (sinon les cibles gardent un 401 avec les nouveaux secrets).
 docker compose restart gateway
-log "capteurs lancés : loki(8794 local), vuls(8791 local), gateway(8792 réseau)"
+log "capteurs lancés : loki(8794 local), gateway(8792 réseau)"
 
-# attente santé Vuls : /health répond dès que le serveur est up — le
-# téléchargement de la DB CVE (~15 Go) n'a lieu qu'au PREMIER SCAN
-# (job detect.py), pas au boot.
-for _ in $(seq 1 60); do
-  curl -fsS http://127.0.0.1:8791/health >/dev/null 2>&1 && break
-  sleep 1
-done
-if curl -fsS http://127.0.0.1:8791/health >/dev/null 2>&1; then
-  log "Vuls server healthy"
-else
-  log "ATTENTION: Vuls pas healthy — voir: sudo docker logs --tail 20 wt-vuls (config.toml manquant = cause historique)"
-fi
 # attente santé Loki (1er boot lent : init tsdb + volumes)
 for _ in $(seq 1 120); do
   curl -fsS http://127.0.0.1:8794/ready >/dev/null 2>&1 && break
@@ -318,7 +300,7 @@ $(printf '━%.0s' $(seq 1 60))
    http://$HUB_IP:8790   enrollment / ingestion (token par cible)
    http://$HUB_IP:8792   gateway cibles (auth basic) — /loki uniquement
  Local hub :
-   127.0.0.1:8794 loki · 127.0.0.1:8791 vuls
+   127.0.0.1:8794 loki
 
  Prochaines étapes :
    1. Récupérer les secrets :  cat $SECRETS_FILE
