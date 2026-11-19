@@ -66,11 +66,37 @@ def test_kernel_open_below_security_is_update_available():
 
 
 def test_kernel_at_security_is_fixed():
-    """kernel AU niveau security → fixed (pas d'update-available)."""
-    scan = _scan([{"name": "linux-image-6.1.0-54-amd64", "version": "6.1.0-54",
+    """Le noyau est À la version de correction → fixed (PAS update-available)."""
+    scan = _scan([{"name": "linux-image-6.1.0-54-amd64", "version": "6.1.192-2",
                    "source": "linux", "srcversion": "6.1.192-2"}])
     vulns = stmatcher.match_debian(scan, COMPACT, "bookworm")
     assert _find(vulns, "CVE-2003-1604", "linux")["classification"] == "fixed"
+
+
+def test_kernel_linux_signed_source_matches_st_linux():
+    """Cas RÉEL (le tueur Trivy) : le paquet du noyau installé a pour source
+    `linux-signed-amd64`, ABSENT du ST (qui clé le noyau sous `linux`) — le
+    parcours des srcPackages ne le trouve jamais → 0 CVE kernel sans le cas
+    dédié. _kernel_vulns matche le noyau EN COURS contre la série ST :
+    recall kernel = 100 % (test décisif du gate)."""
+    scan = _scan([
+        # noyau EN COURS : binaire version = package version (6.1.190-1 < sec)
+        {"name": "linux-image-6.1.0-54-amd64", "version": "6.1.190-1",
+         "source": "linux-signed-amd64", "srcversion": "6.1.190-1"},
+        # dernier noyau installé (= security → fixed) : ne doit PAS masquer
+        # le noyau en cours
+        {"name": "linux-image-amd64", "version": "6.1.192-2",
+         "source": "linux-signed-amd64", "srcversion": "6.1.192-2"},
+    ])
+    vulns = stmatcher.match_debian(scan, COMPACT, "bookworm")
+    v = _find(vulns, "CVE-2003-1604", "linux-image-6.1.0-54-amd64")
+    assert v["classification"] == "update-available"
+    assert v["installed"] == "6.1.190-1"
+    assert v["fixed"] == "6.1.192-2"
+    # aucune vuln keyée sous le source linux-signed-amd64 (absent du ST) ni en
+    # double sous `linux` (le parcours principal ne le trouve pas ici)
+    assert not any(v["package"] == "linux-signed-amd64" for v in vulns)
+    assert sum(1 for v in vulns if v["id"] == "CVE-2003-1604") == 1
 
 
 def test_version_resolution_no_fp():

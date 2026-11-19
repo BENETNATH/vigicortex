@@ -28,6 +28,12 @@ def _fix(sec, arc):
     return sec or arc
 
 
+def _major_minor(ver: str) -> str:
+    """'6.1.192-2' → '6.1' (matcher la source ST du noyau par série)."""
+    parts = (ver or "").split(".")
+    return ".".join(parts[:2]) if len(parts) >= 2 else (ver or "")
+
+
 def classify_release(status, sec, arc, inst, fver) -> str:
     """Classe une CVE pour une suite (la release target) → catégorie.
 
@@ -77,6 +83,78 @@ def to_normalized(host, vulns) -> dict:
     return {"host": host, "vulns": norm}
 
 
+def _kernel_vulns(scan: dict, st: dict, suite: str, seen: set) -> list[dict]:
+    """Les CVEs du noyau EN COURS.
+
+    Le ST clé le noyau sous `linux` (mainline, la série de la suite) ou
+    `linux-<maj.min>` (backport), mais le paquet installé a pour source
+    `linux-signed-*` (non présent au ST) : le parcours des srcPackages ne le
+    trouve jamais → zéro CVE kernel sans ce cas dédié. On matche le binaire du
+    noyau en cours (linux-image-<rel>) contre la série du ST (par major.minor de
+    la version de correction) et on classe par vercmp — le test fiable (cf.
+    réf. sources de données), qui est aussi ce que fait le scanner Debian de
+    Vuls (runningKernelSrcPacks). `seen` déduplique au cas où le lot serait
+    aussi reachable par un srcPackage.
+    """
+    running = (scan.get("runningKernel") or {}).get("release") or ""
+    if not running:
+        return []
+    pkgs = scan.get("packages") or {}
+    kb = pkgs.get(f"linux-image-{running}")
+    inst = (kb or {}).get("version") or ""
+    if not inst:
+        return []
+    mm = _major_minor(inst)
+    src = None
+    for s in st:
+        if s != "linux" and not s.startswith("linux-"):
+            continue
+        cves = st.get(s)
+        if not cves:
+            continue
+        # la version de correction est identique pour tout le lot kernel ; un
+        # sample suffit pour la reconnaître par série.
+        sample_sec = next((per.get(suite, {}).get("sec")
+                           for per in cves.values()
+                           if per.get(suite, {}).get("sec")), None)
+        if sample_sec and _major_minor(sample_sec) == mm:
+            src = s
+            break
+    if not src:
+        src = "linux"
+    cves = st.get(src)
+    if not cves:
+        return []
+    # Si la source ST du noyau est déjà un srcPackage (ex. source `linux`), le
+    # parcours principal de match_debian l'a déjà émise → on ne duplique pas
+    # (le cas réel est source linux-signed-* : la source ST n'est PAS un
+    # srcPackage, d'où la nécessité de ce cas dédié).
+    if src in (scan.get("srcPackages") or {}):
+        return []
+    pkg = f"linux-image-{running}"
+    vulns: list[dict] = []
+    for cid, per in cves.items():
+        r = per.get(suite)
+        if not r:
+            continue
+        key = (cid, pkg)
+        if key in seen:
+            continue
+        seen.add(key)
+        cls = classify_release(r.get("status"), r.get("sec"), r.get("arc"),
+                               inst, r.get("fver"))
+        vulns.append({
+            "id": cid,
+            "cvss": None,
+            "severity": None,
+            "package": pkg,
+            "installed": inst,
+            "fixed": _fix(r.get("sec"), r.get("arc")),
+            "classification": cls,
+        })
+    return vulns
+
+
 def match_debian(scan: dict, st: dict, suite: str) -> list[dict]:
     """scan (build_scan_result) + ST compact → liste de vulns normalisées.
 
@@ -113,6 +191,7 @@ def match_debian(scan: dict, st: dict, suite: str) -> list[dict]:
                 "fixed": _fix(r.get("sec"), r.get("arc")),
                 "classification": cls,
             })
+    vulns.extend(_kernel_vulns(scan, st, suite, seen))
     return vulns
 
 
