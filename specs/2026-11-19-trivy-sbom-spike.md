@@ -1,6 +1,7 @@
 # Spec : Spike Trivy — fidélité du matching SBOM vs baseline Vuls
 
-Date : 2026-11-19 — Statut : validée (direction actée user : Trivy retenu, spike à exécuter)
+Date : 2026-11-19 — Statut : exécutée — verdict KO en moteur unique Debian
+(rapport : specs/e2e/2026-11-19-trivy-sbom-spike/report.md, commit a6ee0f8)
 
 ## Contexte
 
