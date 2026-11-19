@@ -344,5 +344,83 @@ def test_scan_on_change_skips_repost(tmp_path):
     assert r2["changed"] is False
 
 
+def test_engine_native_ubuntu(tmp_path):
+    import xml.etree.ElementTree as ET
+    import ovaldata  # noqa: F401 (vérif import)
+    host_dir = tmp_path / "data" / "host-b"
+    host_dir.mkdir(parents=True)
+    payload = {
+        "os": {"name": "Ubuntu", "id": "ubuntu", "version": "24.04",
+               "kernel": "6.8.0-40-generic"},
+        "packages": [{"name": "curl", "version": "8.5.0-2ubuntu10.0",
+                      "arch": "amd64"}],
+    }
+    with open(host_dir / "packages.latest.json", "w") as f:
+        json.dump(payload, f)
+    cve_dir = tmp_path / "data" / "_cve"
+    cve_dir.mkdir(parents=True)
+    oval = {"curl": {"CVE-2024-2004": {"noble": {"sec": "8.5.0-2ubuntu10.1"}}}}
+    with open(cve_dir / "oval_noble.json", "w") as f:
+        json.dump(oval, f)
+    r = detect.detect_host("host-b", str(host_dir), "http://127.0.0.1:1", 30,
+                           engine="native")
+    assert r["status"] == "ok" and r["engine"] == "native"
+    assert r["vulns"] == 1
+    latest = json.loads((host_dir / "vuls.latest.json").read_text())
+    assert latest["vulns"][0]["id"] == "CVE-2024-2004"
+    assert latest["vulns"][0]["classification"] == "update-available"
+
+
+_OVAL_MIN = """<?xml version="1.0"?>
+<oval_definitions xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5">
+  <definitions>
+    <definition id="oval:t:def:1" class="patch" version="1">
+      <metadata><title>t</title><reference source="CVE" ref_id="CVE-1"/></metadata>
+      <criteria><criterion test_ref="oval:t:tst:1"/></criteria>
+    </definition>
+  </definitions>
+  <tests>
+    <dpkginfo_test xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                   id="oval:t:tst:1" version="1">
+      <object object_ref="oval:t:obj:1"/><state state_ref="oval:t:ste:1"/>
+    </dpkginfo_test>
+  </tests>
+  <objects>
+    <dpkginfo_object xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                     id="oval:t:obj:1" version="1"><name var_ref="oval:t:var:1"/>
+    </dpkginfo_object>
+  </objects>
+  <states>
+    <dpkginfo_state xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                    id="oval:t:ste:1" version="1">
+      <evr datatype="debian_evr_string" operation="less than">1.0</evr>
+    </dpkginfo_state>
+  </states>
+  <variables>
+    <constant_variable id="oval:t:var:1" datatype="string"><value>curl</value>
+    </constant_variable>
+  </variables>
+</oval_definitions>
+"""
+
+
+def test_refresh_all_fresh_no_network(tmp_path):
+    """refresh_all : caches fraîches → fresh (aucun fetch réseau)."""
+    import xml.etree.ElementTree as ET
+    import cve_data
+    import ovaldata
+    d = str(tmp_path)
+    st_raw = {"curl": {"CVE-1": {"releases": {"bookworm": {
+        "status": "resolved", "repositories": {"bookworm-security": "1.0"}}}}}}
+    cve_data.refresh(d, fetch=lambda url: st_raw)
+    ovaldata.refresh(d, "noble", fetch=lambda _c: ET.fromstring(_OVAL_MIN))
+    ovaldata.refresh(d, "jammy", fetch=lambda _c: ET.fromstring(_OVAL_MIN))
+    ovaldata.refresh(d, "focal", fetch=lambda _c: ET.fromstring(_OVAL_MIN))
+    res = detect.refresh_all(d)
+    assert res["debian-st"]["status"] == "fresh"
+    for cn in ("focal", "jammy", "noble"):
+        assert res[f"ubuntu-{cn}"]["status"] == "fresh"
+
+
 if __name__ == "__main__":
     sys.exit(os.system(f"{sys.executable} -m pytest {os.path.abspath(__file__)} -v"))

@@ -136,3 +136,58 @@ def test_no_srcpackages():
     assert scan is not None
     assert "srcPackages" not in scan
     assert stmatcher.match_debian(scan, COMPACT, "bookworm") == []
+
+
+# --- match_ubuntu (OVAL, keyé par paquet BINAIRE) ---------------------------
+
+OVAL_COMPACT = {
+    "curl": {"CVE-2024-2004": {"noble": {"sec": "8.5.0-2ubuntu10.1"}}},
+    "libssl3": {"CVE-2023-38545": {"noble": {"sec": "3.0.2-0ubuntu1.9"}}},
+}
+
+
+def _scan_ubuntu(packages, release="24.04"):
+    inv = {"host": "h",
+           "os": {"name": "Ubuntu", "id": "ubuntu", "version": release,
+                  "kernel": "6.8.0-40-generic"},
+           "packages": packages}
+    scan = detect.build_scan_result("h", inv)
+    assert scan is not None
+    return scan
+
+
+def test_ubuntu_below_fix_is_update_available():
+    scan = _scan_ubuntu([{"name": "curl", "version": "8.5.0-2ubuntu10.0",
+                          "arch": "amd64"}])
+    v = _find(stmatcher.match_ubuntu(scan, OVAL_COMPACT, "noble"),
+              "CVE-2024-2004", "curl")
+    assert v["classification"] == "update-available"
+    assert v["fixed"] == "8.5.0-2ubuntu10.1"
+
+
+def test_ubuntu_at_fix_is_fixed():
+    scan = _scan_ubuntu([{"name": "curl", "version": "8.5.0-2ubuntu10.1",
+                          "arch": "amd64"}])
+    v = _find(stmatcher.match_ubuntu(scan, OVAL_COMPACT, "noble"),
+              "CVE-2024-2004", "curl")
+    assert v["classification"] == "fixed"
+
+
+def test_ubuntu_above_fix_is_fixed():
+    scan = _scan_ubuntu([{"name": "curl", "version": "8.5.0-2ubuntu10.2",
+                          "arch": "amd64"}])
+    v = _find(stmatcher.match_ubuntu(scan, OVAL_COMPACT, "noble"),
+              "CVE-2024-2004", "curl")
+    assert v["classification"] == "fixed"
+
+
+def test_ubuntu_wrong_codename_no_match():
+    # le paquet est keyé noble ; chercher sur focal → rien.
+    scan = _scan_ubuntu([{"name": "curl", "version": "8.5.0-2ubuntu10.0",
+                          "arch": "amd64"}])
+    assert stmatcher.match_ubuntu(scan, OVAL_COMPACT, "focal") == []
+
+
+def test_ubuntu_package_not_in_oval_no_vulns():
+    scan = _scan_ubuntu([{"name": "somepkg", "version": "1.0-1", "arch": "amd64"}])
+    assert stmatcher.match_ubuntu(scan, OVAL_COMPACT, "noble") == []

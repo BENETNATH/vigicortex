@@ -114,3 +114,43 @@ def match_debian(scan: dict, st: dict, suite: str) -> list[dict]:
                 "classification": cls,
             })
     return vulns
+
+
+def match_ubuntu(scan: dict, oval: dict, codename: str) -> list[dict]:
+    """scan (build_scan_result) + OVAL compact (Ubuntu) → vulns normalisées.
+
+    L'OVAL est keyé par paquet BINAIRE (le nom est dans une variable) ; on
+    parcourt donc scan['packages'] (binaire → version installée), PAS
+    srcPackages. Le vercmp contre la version de correction (evr 'less than')
+    décide : inst < sec → update-available, inst ≥ sec → fixed. (Pas de status
+    côté OVAL — la version de correction EST la donnée fiable.)
+    """
+    vulns: list[dict] = []
+    seen: set = set()
+    for name, p in (scan.get("packages") or {}).items():
+        inst = (p or {}).get("version") or ""
+        cves = oval.get(name)
+        if not cves:
+            continue
+        for cve, per in cves.items():
+            r = per.get(codename)
+            if not r:
+                continue
+            sec = r.get("sec")
+            if not sec:
+                continue
+            key = (cve, name)
+            if key in seen:
+                continue
+            seen.add(key)
+            cls = "update-available" if vercmp(inst, sec) < 0 else "fixed"
+            vulns.append({
+                "id": cve,
+                "cvss": None,
+                "severity": None,
+                "package": name,
+                "installed": inst,
+                "fixed": sec,
+                "classification": cls,
+            })
+    return vulns

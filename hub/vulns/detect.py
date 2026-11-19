@@ -33,6 +33,7 @@ from datetime import datetime, timezone
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "enrollment"))
 from vuls_normalize import normalize_vuls_scan  # noqa: E402  # pyright: ignore[reportMissingImports]
 import cve_data  # noqa: E402
+import ovaldata  # noqa: E402
 import stmatcher  # noqa: E402
 
 # Release → suite/codename (cibles Debian/Ubuntu enrôlées). Maps fixes :
@@ -47,18 +48,29 @@ SUITE_BY_RELEASE = {
 
 
 def native_match(scan: dict, data_dir: str):
-    """Scan → vulns natives normalisées (Debian ST pour l'instant).
+    """Scan → vulns natives normalisées (Debian ST + Ubuntu OVAL).
 
-    None si la release n'est pas mappée (suite inconnue) ou si le cache ST
-    compact est absent (le job cve-data refresh doit avoir tourné).
+    None si la release n'est pas mappée (suite/codename inconnu) ou si le cache
+    correspondant est absent (le job refresh des données doit avoir tourné).
+    Debian → match_debian (ST, keyé par source) ; Ubuntu → match_ubuntu (OVAL,
+    keyé par binaire).
     """
     suite = SUITE_BY_RELEASE.get(scan.get("release") or "")
     if not suite:
         return None
-    st = cve_data.load_compact(data_dir)
-    if st is None:
+    family = scan.get("family") or ""
+    if family == "ubuntu":
+        oval = ovaldata.load_oval(data_dir, suite)  # suite = codename
+        if oval is None:
+            return None
+        vulns = stmatcher.match_ubuntu(scan, oval, suite)
+    elif family == "debian":
+        st = cve_data.load_compact(data_dir)
+        if st is None:
+            return None
+        vulns = stmatcher.match_debian(scan, st, suite)
+    else:
         return None
-    vulns = stmatcher.match_debian(scan, st, suite)
     return stmatcher.to_normalized(scan.get("serverName"), vulns)
 
 
@@ -296,6 +308,20 @@ def _read_json(path: str):
         return None
 
 
+def refresh_all(data_dir: str, codenames: tuple | list | None = None) -> dict:
+    """Refresh les sources de données (Debian ST + OVAL par codename), par-source.
+
+    Chaque source a son propre max_age (~24 h) et son propre cache ; une source
+    en erreur de fetch garde son cache existant (stale mais servi). Retourne un
+    résumé {source: statut} pour le journal (le timer de refresh l'affiche).
+    """
+    codenames = tuple(codenames) if codenames else ovaldata.DEFAULT_CODENAMES
+    res = {"debian-st": cve_data.refresh(data_dir)}
+    for cn in codenames:
+        res[f"ubuntu-{cn}"] = ovaldata.refresh(data_dir, cn)
+    return res
+
+
 def detect_host(host: str, host_dir: str, vuls_url: str, timeout_s: int,
                 engine: str = "vuls") -> dict:
     """Détecte une cible. Retourne un statut lisible (jamais d'exception).
@@ -399,7 +425,15 @@ def main(argv: list[str] | None = None) -> int:
                     default=os.environ.get("WATCHTOWER_CVE_ENGINE", "vuls"),
                     help="vuls (défaut) | shadow (Vuls + natif en ombre) | "
                          "native (cutover : natif → vuls.latest.json)")
+    ap.add_argument("--refresh", action="store_true",
+                    help="refresh les sources de données (ST + OVAL par "
+                         "codename) puis quitte — pas de détection")
     args = ap.parse_args(argv)
+
+    if args.refresh:
+        res = refresh_all(args.data_dir)
+        print(json.dumps({"refresh": res}, indent=2))
+        return 0
 
     results = run(args.data_dir, args.vuls_url, args.timeout, args.engine)
     print(json.dumps({"results": results}, indent=2))
