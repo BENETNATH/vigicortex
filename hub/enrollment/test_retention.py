@@ -206,3 +206,46 @@ def test_compression_disabled(tmp_path):
         assert not (hd / (_ts_rel(3.0, "state") + ".gz")).exists()
     finally:
         del os.environ["WATCHTOWER_COMPRESS_DAYS"]
+
+
+def test_prune_vulns_snapshots_bounded_by_count(tmp_path):
+    """Spec D25 : les snapshots change-only vuls-<ts>.json sont bornés par
+    COMPTE (les N≈5 plus récents), PAS par durée."""
+    d = tmp_path / "host"
+    d.mkdir()
+    # 8 snapshots RÉCENTS (0-0.7 j) → la purge par âge (7 j) ne les touche pas,
+    # mais le compte les borne à VULNS_SNAPSHOT_KEEP.
+    names = [_ts(0.1 * i, "vuls") for i in range(8)]
+    for n in names:
+        (d / n).write_text("{}")
+    (d / "vuls.latest.json").write_text("{}")
+    deleted = retention.prune_vulns_snapshots(str(d))
+    keep = retention.VULNS_SNAPSHOT_KEEP
+    assert len(deleted) == len(names) - keep
+    remaining = sorted(n for n in os.listdir(d) if n.startswith("vuls-"))
+    assert len(remaining) == keep
+    assert (d / names[0]).exists()      # le plus récent (i=0) est gardé
+    assert not (d / names[-1]).exists()  # le plus ancien (i=7) est purgé
+    assert (d / "vuls.latest.json").exists()  # invariant : .latest.json intact
+
+
+def test_prune_vulns_snapshots_under_limit_noop(tmp_path):
+    d = tmp_path / "host"
+    d.mkdir()
+    names = [_ts(0.1 * i, "vuls") for i in range(retention.VULNS_SNAPSHOT_KEEP)]
+    for n in names:
+        (d / n).write_text("{}")
+    assert retention.prune_vulns_snapshots(str(d)) == []
+    assert all((d / n).exists() for n in names)
+
+
+def test_prune_host_history_bounds_vulns_snapshots(tmp_path):
+    """prune_host_history applique la borne par compte aux snapshots vuls."""
+    d = tmp_path / "host"
+    d.mkdir()
+    names = [_ts(0.05 * i, "vuls") for i in range(8)]  # 8 récents (< 2 j)
+    for n in names:
+        (d / n).write_text("{}")
+    retention.prune_host_history(str(d), retention_days=7, now=NOW)
+    remaining = [n for n in os.listdir(d) if n.startswith("vuls-")]
+    assert len(remaining) == retention.VULNS_SNAPSHOT_KEEP

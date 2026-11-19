@@ -1,0 +1,13 @@
+[Unit]
+Description=Watchtower hub — CVE data refresh (24 h, par source)
+# Le matcheur natif lit les caches compacts (ST + OVAL). Ce timer les maintient
+# frais (max_age ~24 h). Le refresh est idempotent : si les caches sont déjà
+# frais, il ne re-fetch pas (pas de charge réseau inutile).
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=24h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

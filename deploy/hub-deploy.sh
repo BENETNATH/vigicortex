@@ -252,6 +252,8 @@ if [[ "$IS_ROOT" == "1" ]]; then
   install -m 644 "$WT_HOME/deploy/systemd/watchtower-digest.timer" /etc/systemd/system/
   install -m 644 "$WT_HOME/deploy/systemd/watchtower-vulns-detect.service" /etc/systemd/system/
   install -m 644 "$WT_HOME/deploy/systemd/watchtower-vulns-detect.timer" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/watchtower-vulns-data-refresh.service" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/watchtower-vulns-data-refresh.timer" /etc/systemd/system/
   install -m 644 "$WT_HOME/deploy/systemd/watchtower-retention.service" /etc/systemd/system/
   install -m 644 "$WT_HOME/deploy/systemd/watchtower-retention.timer" /etc/systemd/system/
   install -m 644 "$WT_HOME/deploy/systemd/watchtower-analyze.service" /etc/systemd/system/
@@ -267,6 +269,7 @@ if [[ "$IS_ROOT" == "1" ]]; then
   systemctl enable --now watchtower-enrollment.service
   systemctl enable --now watchtower-digest.timer
   systemctl enable --now watchtower-vulns-detect.timer
+  systemctl enable --now watchtower-vulns-data-refresh.timer
   systemctl enable --now watchtower-retention.timer
   systemctl enable --now watchtower-analyze.timer
   systemctl enable --now watchtower-alert.timer

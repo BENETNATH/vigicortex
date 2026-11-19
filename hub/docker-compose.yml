@@ -34,7 +34,11 @@ services:
     # Pour monter de version : changer ici + relire les breaking changes.
     image: vuls/vuls:v0.42.0
     container_name: wt-vuls
-    command: server -listen 0.0.0.0:8791 -to-localfile -results-dir /vuls/results
+    # PAS de -to-localfile (D25) : les résultats bruts (~20 Go, purge 7 j)
+    # étaient morts — le job detect.py consomme la réponse HTTP du scan, pas
+    # les fichiers /vuls/results. La DB CVE (~15 Go) reste (nécessaire pendant
+    # la phase ombre où Vuls est la référence) ; elle part au cutover natif.
+    command: server -listen 0.0.0.0:8791
     volumes:
       - /data/watchtower/vuls-data:/vuls
     ports:

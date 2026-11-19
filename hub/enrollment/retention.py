@@ -34,6 +34,12 @@ from datetime import datetime, timezone
 # state-20261113T213000Z.json[.gz] → type + horodatage UTC
 _TS_RE = re.compile(r"^(?P<type>[A-Za-z0-9._-]+)-(?P<ts>\d{8}T\d{6}Z)\.json(\.gz)?$")
 
+# Nombre de snapshots change-only Vuls (vuls-<ts>.json) conservés par cible,
+# au-delà de la purge par âge (spec D25 : borné par COMPTE, pas par durée ni
+# en intégralité). Le dernier + quelques changements récents suffisent pour le
+# diff/audit ; le reste est borné par le compte.
+VULNS_SNAPSHOT_KEEP = 5
+
 
 def compress_after_days() -> float:
     """Âge (jours) au-delà duquel l'historique horodaté est compressé en
@@ -64,6 +70,39 @@ def default_retention_days() -> float:
         return float(os.environ.get("WATCHTOWER_RETENTION_DAYS", "7"))
     except ValueError:
         return 7.0
+
+
+def prune_vulns_snapshots(host_dir: str, keep: int = VULNS_SNAPSHOT_KEEP) -> list[str]:
+    """Borne les snapshots change-only Vuls par COMPTE (les `keep` plus récents).
+
+    Complément de prune_host_history (purge par ÂGE) : même récents, on ne garde
+    que `keep` fichiers vuls-<ts>.json par cible (spec D25 : borné par COMPTE,
+    pas par durée ni en intégralité). Le dernier + quelques changements
+    récents suffisent pour le diff/audit. Ne touche jamais vuls.latest.json
+    (jamais de -<ts>). Les .json.gz (arche froide) comptent aussi.
+    """
+    if not os.path.isdir(host_dir):
+        return []
+    snaps: list[tuple[str, str, str]] = []
+    for name in os.listdir(host_dir):
+        m = _TS_RE.match(name)
+        if not m or m.group("type") != "vuls":
+            continue
+        path = os.path.join(host_dir, name)
+        if not os.path.isfile(path):
+            continue
+        snaps.append((m.group("ts"), name, path))
+    if len(snaps) <= keep:
+        return []
+    snaps.sort(key=lambda x: x[0], reverse=True)  # les plus récents d'abord
+    deleted: list[str] = []
+    for _, name, path in snaps[keep:]:
+        try:
+            os.remove(path)
+            deleted.append(name)
+        except OSError:
+            pass
+    return deleted
 
 
 def prune_host_history(host_dir: str, retention_days: float, now: float | None = None) -> list[str]:
@@ -109,6 +148,7 @@ def prune_host_history(host_dir: str, retention_days: float, now: float | None =
                     os.remove(path + ".gz.tmp")
                 except OSError:
                     pass
+    deleted.extend(prune_vulns_snapshots(host_dir))
     return deleted
 
 
