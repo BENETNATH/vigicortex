@@ -29,8 +29,8 @@ jobs:
           # D24 : pytest a déménagé dans requirements-dev.txt — les unit tests en ont besoin
           hub/enrollment/.venv/bin/pip install -r hub/enrollment/requirements-dev.txt
 
-      - name: "unit tests (hub: digest, report, enrollment, analysis, alert)"
-        run: hub/enrollment/.venv/bin/python -m pytest hub/digest hub/report hub/enrollment hub/analysis hub/alert -q
+      - name: "unit tests (hub: digest, report, enrollment, analysis, alert, vulns)"
+        run: hub/enrollment/.venv/bin/python -m pytest hub/digest hub/report hub/enrollment hub/analysis hub/alert hub/vulns -q
 
       - name: client flows
         run: |

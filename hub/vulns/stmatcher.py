@@ -28,11 +28,16 @@ def _fix(sec, arc):
     return sec or arc
 
 
-def classify_release(status, sec, arc, inst) -> str:
+def classify_release(status, sec, arc, inst, fver) -> str:
     """Classe une CVE pour une suite (la release target) → catégorie.
 
-    Sémantique du classifieur Vuls (analyze.classify_vuln), mais depuis les
-    champs STRUCTURÉS du ST, pas le fixedState string.
+    Sémantique alignée sur la référence sources de données (vuln-data-sources) :
+    le TEST FIABLE est le vercmp contre la version de correction — le status peut
+    laguer (un paquet à la version security exacte est « fixed » au sens
+    pragmatique même si status=open ; les lots kernel portent leur fix en
+    `repositories.<suite>-security` avec status restant `open`). Le status sert
+    SEULEMENT aux buckets dédiés (wontfix / undetermined / removed) ; le reste se
+    règle par vercmp contre la version de correction (security, sinon archive).
     """
     if status == "removed":
         return "package-removed"
@@ -40,20 +45,36 @@ def classify_release(status, sec, arc, inst) -> str:
         return "debian-wont-fix"
     if status == "undetermined":
         return "undetermined"
-    if status == "resolved":
-        if sec and arc and vercmp(arc, sec) > 0:
-            # archive devant la version security : la version security n'est pas
-            # une correction pour cette CVE sur la release (cas réel containerd).
-            return "unfixable-release"
-        fix = _fix(sec, arc)
-        if not fix:
-            # resolved sans version connue = corrigé sur la release.
-            return "fixed"
-        if vercmp(inst, fix) < 0 and not _lineage_conflict(inst, fix):
-            return "update-available"
-        return "fixed"
-    # open / autre : non corrigé sur la release (le fix est ailleurs ou n'existe pas).
-    return "unfixed"
+    # resolved / open / autre : le vercmp décide
+    if sec and arc and vercmp(arc, sec) > 0:
+        # archive devant la version security : la version security n'est pas une
+        # correction pour cette CVE sur la release (pattern piège, cf. réf.).
+        return "unfixable-release"
+    fix = sec or arc
+    if not fix:
+        # pas de version sur la release : corrigé ailleurs (upstream / suite plus
+        # récente) si un fixed_version amont existe, sinon nulle part.
+        return "unfixable-release" if fver else "unfixed"
+    if vercmp(inst, fix) < 0 and not _lineage_conflict(inst, fix):
+        return "update-available"
+    return "fixed"
+
+
+def to_normalized(host, vulns) -> dict:
+    """vulns natives (sortie match_debian) → schéma vuls.latest.json.
+
+    Ajoute fixedState (sémantique Vuls, pour la compat schéma) ; `classification`
+    reste le champ de vérité (le digest / les alertes le lisent via
+    analyze.classify_vuln, qui le respecte en priorité).
+    """
+    norm = []
+    for v in vulns:
+        nv = dict(v)
+        nv["fixedState"] = ("fixed"
+                            if v.get("classification") == "update-available"
+                            else "unfixed")
+        norm.append(nv)
+    return {"host": host, "vulns": norm}
 
 
 def match_debian(scan: dict, st: dict, suite: str) -> list[dict]:
@@ -81,15 +102,15 @@ def match_debian(scan: dict, st: dict, suite: str) -> list[dict]:
                 continue
             seen.add(key)
             status = r.get("status")
-            cls = classify_release(status, r.get("sec"), r.get("arc"), inst)
-            fix = _fix(r.get("sec"), r.get("arc")) if status == "resolved" else None
+            cls = classify_release(status, r.get("sec"), r.get("arc"), inst,
+                                   r.get("fver"))
             vulns.append({
                 "id": cid,
                 "cvss": None,
                 "severity": None,
                 "package": src,
                 "installed": inst,
-                "fixed": fix,
+                "fixed": _fix(r.get("sec"), r.get("arc")),
                 "classification": cls,
             })
     return vulns

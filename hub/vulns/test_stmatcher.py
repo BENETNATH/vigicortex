@@ -55,12 +55,14 @@ def test_kernel_update_available():
     assert v["installed"] == "6.1.190-1"
 
 
-def test_kernel_open_is_unfixed():
-    """status open → unfixed, MÊME si une version security est listée."""
+def test_kernel_open_below_security_is_update_available():
+    """Lots kernel : le fix est porté par `repositories.<suite>-security` avec
+    status restant `open`. Le test fiable est le vercmp (pas le status) :
+    inst 6.1.190-1 < sec 6.1.192-2 → update-available (réf. vuln-data-sources)."""
     scan = _scan([{"name": "linux-image-6.1.0-54-amd64", "version": "6.1.0-54",
                    "source": "linux", "srcversion": "6.1.190-1"}])
     vulns = stmatcher.match_debian(scan, COMPACT, "bookworm")
-    assert _find(vulns, "CVE-2004-0230", "linux")["classification"] == "unfixed"
+    assert _find(vulns, "CVE-2004-0230", "linux")["classification"] == "update-available"
 
 
 def test_kernel_at_security_is_fixed():

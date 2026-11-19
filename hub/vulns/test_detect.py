@@ -265,5 +265,84 @@ def test_main_exit_codes(tmp_path, capsys):
     assert rc2 == 0
 
 
+# --- Moteurs natif / shadow + scan-on-change (tâches 2-3, spec D25) ----------
+
+ST_COMPACT = {
+    "nginx": {"CVE-2024-50001": {"bookworm": {
+        "status": "resolved", "sec": "1.25.3-1", "arc": "all", "fver": ""}}},
+    "bash": {"CVE-2025-49576": {"bookworm": {
+        "status": "resolved", "sec": "5.2.37-2", "arc": "all",
+        "fver": "5.2.37-2"}}},
+}
+
+PAYLOAD_12 = {
+    "os": {"name": "Debian GNU/Linux", "id": "debian", "version": "12",
+           "kernel": "6.1.0-21"},
+    "packages": [
+        {"name": "nginx", "version": "1.22.1-1+deb12u1", "arch": "amd64",
+         "source": "nginx", "srcversion": "1.22.1-1+deb12u1"},
+        {"name": "bash", "version": "5.1-2", "arch": "amd64",
+         "source": "bash", "srcversion": "5.1-2"},
+    ],
+}
+
+
+def _host_with_st(payload, tmp_path, st_compact):
+    """host_dir + inventory + ST compact (pour les tests moteur natif)."""
+    host_dir = tmp_path / "data" / "host-a"
+    host_dir.mkdir(parents=True)
+    with open(host_dir / "packages.latest.json", "w") as f:
+        json.dump(payload, f)
+    cve_dir = tmp_path / "data" / "_cve"
+    cve_dir.mkdir(parents=True)
+    with open(cve_dir / "st.json", "w") as f:
+        json.dump(st_compact, f)
+    return host_dir
+
+
+def test_engine_native_writes_vuls_latest(tmp_path):
+    host_dir = _host_with_st(PAYLOAD_12, tmp_path, ST_COMPACT)
+    # Le match natif est local : aucune URL Vuls valide n'est requise.
+    r = detect.detect_host("host-a", str(host_dir), "http://127.0.0.1:1", 30,
+                           engine="native")
+    assert r["status"] == "ok"
+    assert r["engine"] == "native"
+    assert r["vulns"] == 2  # nginx + bash, tous deux < fix
+    latest = json.loads((host_dir / "vuls.latest.json").read_text())
+    assert latest["host"] == "host-a"
+    classes = {v["id"]: v["classification"] for v in latest["vulns"]}
+    assert classes["CVE-2024-50001"] == "update-available"
+    assert classes["CVE-2025-49576"] == "update-available"
+    assert all("fixedState" in v for v in latest["vulns"])  # compat schéma
+
+
+def test_engine_shadow_writes_both_files(tmp_path):
+    host_dir = _host_with_st(PAYLOAD_12, tmp_path, ST_COMPACT)
+    srv, url = _start_stub()
+    try:
+        r = detect.detect_host("host-a", str(host_dir), url, 30, engine="shadow")
+    finally:
+        srv.shutdown()
+    assert r["status"] == "ok"
+    assert r["note"] == "scanned"
+    assert (host_dir / "vuls.latest.json").exists()  # Vuls (consommé)
+    shadow = json.loads((host_dir / "vuls-native-shadow.json").read_text())
+    assert len(shadow["vulns"]) == 2  # natif : nginx + bash (kernel absent du fixture)
+
+
+def test_scan_on_change_skips_repost(tmp_path):
+    host_dir = _host_with_st(PAYLOAD_12, tmp_path, ST_COMPACT)
+    srv, url = _start_stub()
+    r1 = detect.detect_host("host-a", str(host_dir), url, 30)
+    assert r1["note"] == "scanned"
+    srv.shutdown()
+    # 2e run : inventaire inchangé → le POST Vuls est sauté (l'URL morte n'est
+    # pas contactée, car on réutilise le résultat précédent).
+    r2 = detect.detect_host("host-a", str(host_dir), "http://127.0.0.1:1", 30)
+    assert r2["status"] == "ok"
+    assert r2["note"] == "reused"
+    assert r2["changed"] is False
+
+
 if __name__ == "__main__":
     sys.exit(os.system(f"{sys.executable} -m pytest {os.path.abspath(__file__)} -v"))
