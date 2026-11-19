@@ -142,6 +142,11 @@ def classify_vuln(v: dict) -> str:
     Debian — elles restent signalées pour toujours. Seuls les
     « update-available » sont actionnables via apt.
     """
+    # Le matcheur natif (stmatcher) fournit la classification directement :
+    # on la respecte (sortie native) — sinon on dérive du fixedState Vuls.
+    cls = v.get("classification")
+    if cls:
+        return cls
     fs = v.get("fixedState") or ""
     inst = v.get("installed") or ""
     if fs == "removed":
@@ -191,7 +196,10 @@ def _lineage_conflict(inst: str, fixed: str) -> bool:
     """
     _, inst_up, _ = _epoch_up_rev(inst)
     _, fixed_up, _ = _epoch_up_rev(fixed)
-    return len(fixed_up) >= 6 and fixed_up in inst_up
+    # Le fixed est une AUTRE lignée (fixed_up != inst_up) EMBARQUÉ dans la
+    # version installée. Si fixed_up == inst_up (même paquet), ce n'est pas un
+    # conflit : c'est une mise à jour normale du paquet — le vercmp décide.
+    return len(fixed_up) >= 6 and fixed_up != inst_up and fixed_up in inst_up
 
 
 def _read_json(path):

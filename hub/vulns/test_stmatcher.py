@@ -1,0 +1,136 @@
+"""Tests de stmatcher.py — matcheur natif ST Debian (le cœur de la tâche 1).
+
+Cas couverts (fixture RÉEL testdata/st_debian.json) :
+- kernel : installed < version security → update-available ; status open → unfixed ;
+- résolution de version : paquet AU niveau security → fixed (PAS update-available) ;
+- fix archive (pas de security) → update-available vers l'archive (a2ps) ;
+- lignée samba/libldb2 : source-to-source → fixed, PAS faux positif ;
+- bucket `undetermined` dédié ;
+- source absente du ST → aucune vuln.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import stdata  # noqa: E402
+import stmatcher  # noqa: E402
+import detect  # noqa: E402
+
+FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "testdata", "st_debian.json")
+ST = json.load(open(FIXTURE))
+COMPACT = stdata.compact_st(ST, ["bookworm"])
+
+
+def _scan(packages, kernel="6.1.0-54-amd64"):
+    inv = {
+        "host": "h",
+        "os": {"name": "Debian GNU/Linux 12", "id": "debian", "version": "12",
+               "kernel": kernel},
+        "packages": packages,
+    }
+    scan = detect.build_scan_result("h", inv)
+    assert scan is not None
+    return scan
+
+
+def _find(vulns, cid, pkg=None):
+    for v in vulns:
+        if v["id"] == cid and (pkg is None or v["package"] == pkg):
+            return v
+    raise AssertionError(f"vuln introuvable: {cid} pkg={pkg} "
+                         f"(a: {sorted({v['id'] for v in vulns})})")
+
+
+def test_kernel_update_available():
+    """Le tueur Trivy : le kernel résolu par le ST. inst 6.1.190-1 < sec 6.1.192-2."""
+    scan = _scan([{"name": "linux-image-6.1.0-54-amd64", "version": "6.1.0-54",
+                   "source": "linux", "srcversion": "6.1.190-1"}])
+    vulns = stmatcher.match_debian(scan, COMPACT, "bookworm")
+    v = _find(vulns, "CVE-2003-1604", "linux")
+    assert v["classification"] == "update-available"
+    assert v["fixed"] == "6.1.192-2"
+    assert v["installed"] == "6.1.190-1"
+
+
+def test_kernel_open_is_unfixed():
+    """status open → unfixed, MÊME si une version security est listée."""
+    scan = _scan([{"name": "linux-image-6.1.0-54-amd64", "version": "6.1.0-54",
+                   "source": "linux", "srcversion": "6.1.190-1"}])
+    vulns = stmatcher.match_debian(scan, COMPACT, "bookworm")
+    assert _find(vulns, "CVE-2004-0230", "linux")["classification"] == "unfixed"
+
+
+def test_kernel_at_security_is_fixed():
+    """kernel AU niveau security → fixed (pas d'update-available)."""
+    scan = _scan([{"name": "linux-image-6.1.0-54-amd64", "version": "6.1.0-54",
+                   "source": "linux", "srcversion": "6.1.192-2"}])
+    vulns = stmatcher.match_debian(scan, COMPACT, "bookworm")
+    assert _find(vulns, "CVE-2003-1604", "linux")["classification"] == "fixed"
+
+
+def test_version_resolution_no_fp():
+    """Paquet AU niveau security → fixed ; AUCUN update-available (le bug Vuls)."""
+    scan = _scan([{"name": "nginx", "version": "1.22.1-9+deb12u10",
+                   "source": "nginx", "srcversion": "1.22.1-9+deb12u10"}])
+    vulns = stmatcher.match_debian(scan, COMPACT, "bookworm")
+    assert _find(vulns, "CVE-2009-2629")["classification"] == "fixed"
+    assert [v for v in vulns if v["package"] == "nginx"
+            and v["classification"] == "update-available"] == []
+
+
+def test_below_security_is_update_available():
+    scan = _scan([{"name": "nginx", "version": "1.22.1-9+deb12u9",
+                   "source": "nginx", "srcversion": "1.22.1-9+deb12u9"}])
+    vulns = stmatcher.match_debian(scan, COMPACT, "bookworm")
+    v = _find(vulns, "CVE-2009-2629")
+    assert v["classification"] == "update-available"
+    assert v["fixed"] == "1.22.1-9+deb12u10"
+
+
+def test_archive_fix_update_available():
+    """a2ps : resolved, archive 1:4.14-8, pas de security → fix = archive."""
+    scan = _scan([{"name": "a2ps", "version": "1:4.14-1.1",
+                   "source": "a2ps", "srcversion": "1:4.14-1.1"}])
+    vulns = stmatcher.match_debian(scan, COMPACT, "bookworm")
+    v = _find(vulns, "CVE-2001-1593")
+    assert v["classification"] == "update-available"
+    assert v["fixed"] == "1:4.14-8"
+
+
+def test_samba_lineage_no_fp():
+    """libldb2 (source samba) : le matching source-to-source évite le FP de lignée.
+
+    Le binaire libldb2 est d'une autre lignée (2:2.6.2+…) mais le SOURCE samba
+    est au niveau security (2:4.17.12+dfsg-0+deb12u4) → fixed, pas update-available.
+    """
+    scan = _scan([{"name": "libldb2", "version": "2:2.6.2+samba4.17.12+dfsg-0+deb12u4",
+                   "source": "samba", "srcversion": "2:4.17.12+dfsg-0+deb12u4"}])
+    vulns = stmatcher.match_debian(scan, COMPACT, "bookworm")
+    assert _find(vulns, "CVE-2002-1318", "samba")["classification"] == "fixed"
+
+
+def test_undetermined_bucket():
+    scan = _scan([{"name": "adplug", "version": "2.3.3+dfsg-1",
+                   "source": "adplug", "srcversion": "2.3.3+dfsg-1"}])
+    vulns = stmatcher.match_debian(scan, COMPACT, "bookworm")
+    assert _find(vulns, "CVE-2026-110875")["classification"] == "undetermined"
+
+
+def test_source_not_in_st_no_vulns():
+    scan = _scan([{"name": "somepkg", "version": "1.0-1",
+                   "source": "somepkg", "srcversion": "1.0-1"}])
+    assert stmatcher.match_debian(scan, COMPACT, "bookworm") == []
+
+
+def test_no_srcpackages():
+    """Legacy payload (sans source) : pas de srcPackages → aucune vuln native."""
+    inv = {"host": "h",
+           "os": {"id": "debian", "version": "12", "kernel": "6.1.0-54-amd64"},
+           "packages": [{"name": "bash", "version": "5.2-2"}]}
+    scan = detect.build_scan_result("h", inv)
+    assert scan is not None
+    assert "srcPackages" not in scan
+    assert stmatcher.match_debian(scan, COMPACT, "bookworm") == []
