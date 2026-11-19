@@ -275,6 +275,18 @@ ST_COMPACT = {
         "fver": "5.2.37-2"}}},
 }
 
+# Dataset v2 : une NOUVELLE CVE est publiée pour bash (refresh du ST) —
+# packages.latest.json reste inchangé (bash toujours 5.1-2 < 5.2.38-1).
+ST_COMPACT_V2 = dict(ST_COMPACT)
+ST_COMPACT_V2 = {
+    "nginx": ST_COMPACT["nginx"],
+    "bash": dict(ST_COMPACT["bash"]) | {
+        "CVE-2025-99999": {"bookworm": {
+            "status": "open", "sec": "5.2.38-1", "arc": "all",
+            "fver": "5.2.38-1"}},
+    },
+}
+
 PAYLOAD_12 = {
     "os": {"name": "Debian GNU/Linux", "id": "debian", "version": "12",
            "kernel": "6.1.0-21"},
@@ -314,6 +326,32 @@ def test_engine_native_writes_vuls_latest(tmp_path):
     assert classes["CVE-2024-50001"] == "update-available"
     assert classes["CVE-2025-49576"] == "update-available"
     assert all("fixedState" in v for v in latest["vulns"])  # compat schéma
+
+
+def test_native_rematches_on_data_change_packages_unchanged(tmp_path):
+    """Le scan-on-change ne saute QUE le POST Vuls coûteux : le match natif
+    est cheap et re-couru à CHAQUE run. Une NOUVELLE CVE publiée (refresh du
+    dataset ST/OVAL) est donc détectée même si packages.latest.json n'a PAS
+    changé — pas de faux négatif (validation E2E, spec D25)."""
+    host_dir = _host_with_st(PAYLOAD_12, tmp_path, ST_COMPACT)
+    data_dir = str(host_dir.parent)
+    st_json = os.path.join(data_dir, "_cve", "st.json")
+    # Run 1 : dataset v1 → 2 vulns (nginx + bash), packages.latest.json écrit.
+    r1 = detect.detect_host("host-a", str(host_dir), "http://127.0.0.1:1", 30,
+                            engine="native")
+    assert r1["status"] == "ok" and r1["vulns"] == 2
+    inv_before = (host_dir / "packages.latest.json").read_text()
+    # Refresh du dataset (nouvelle CVE pour bash) — inventaire INTACT.
+    with open(st_json, "w") as f:
+        json.dump(ST_COMPACT_V2, f)
+    assert (host_dir / "packages.latest.json").read_text() == inv_before
+    # Run 2 : même inventaire, dataset v2 → la nouvelle CVE est bien vue.
+    r2 = detect.detect_host("host-a", str(host_dir), "http://127.0.0.1:1", 30,
+                           engine="native")
+    assert r2["vulns"] == 3  # la nouvelle CVE-2025-99999 est détectée
+    assert r2["changed"]    # le contenu a changé → snapshot change-only écrit
+    latest = json.loads((host_dir / "vuls.latest.json").read_text())
+    assert "CVE-2025-99999" in {v["id"] for v in latest["vulns"]}
 
 
 def test_engine_shadow_writes_both_files(tmp_path):
