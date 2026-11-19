@@ -10,12 +10,13 @@ Le hub tourne sur la VM Hermes IGBMC (2 CPU / 8 Go / 59 Go). Périmètre **pro/I
  │ collect.sh (timer)  │ ────────► │ 8790 enrollment (token/cible)       │
  │  - état services    │           │ 8792 gateway nginx (auth basic)     │
  │  - inventaire dpkg  │           │   /loki  → wt-loki (127.0.0.1)      │
- │ Alloy (logs)        │ ────────► │ Loki 8794 · Vuls 8791             │
+ │ Alloy (logs)        │ ────────► │ Loki 8794                          │
  │ (journal/fichiers/  │           │ (hub-local uniquement)              │
  │  containers docker) │           │                                    │
  └─────────────────────┘           │ vulns-detect (timer 15 min) :       │
-                                   │   inventaire → ScanResult →         │
-                                   │   serveur Vuls local (DB 15 Go)     │
+                                   │   inventaire → match natif (ST+OVAL)│
+                                   │ vulns-data-refresh (24 h) :         │
+                                   │   ST + OVAL par codename            │
                                    │ data/ : inventaires + vulns         │
                                    │ digest horaire → baseline           │
                                    │ Hermes : acteur = rapport FR        │
@@ -25,7 +26,8 @@ Le hub tourne sur la VM Hermes IGBMC (2 CPU / 8 Go / 59 Go). Périmètre **pro/I
 **La cible ne porte AUCUN scanner** : pas de binaire vuls, pas de clé SSH,
 pas de connexion (même locale). Elle pousse de l'état, de l'inventaire de
 paquets (dpkg, lecture seule, sans root) et des logs. Toute la détection
-CVE se fait côté hub, en boucle, sur le serveur Vuls local (DB CVE ~15 Go).
+CVE se fait côté hub, en boucle, **sur des données focalisées** (Security
+Tracker Debian + OVAL Ubuntu, refreshées quotidiennement, moteur natif — D25).
 Les cibles sont sous gestion d'un admin réseau (sshd durci, comptes AD) :
 rien n'est modifié sur leurs `/etc/ssh`, groupes ou profils.
 
@@ -37,10 +39,11 @@ protégée par HTTP basic (1 seul jeu de credentials, généré au déploiement)
 **Contrat inventaire paquets (important)** : le collecteur pousse, pour
 chaque paquet installé, le **mapping binaire→paquet source** (`source` +
 `srcversion`, via `dpkg-query`). Ce champ est **obligatoire** pour la
-détection Debian/Ubuntu : les données CVE du moteur vuls2 sont keyées par
-paquet source — un inventaire sans source donne des scans **toujours 0 CVE**
-(silence factice, même sur une machine vulnérable). Voir la décision **D18**
-du README racine pour le détail (sécurité contrat, filtre noyau, preuve).
+détection : les données CVE (Security Tracker, moteur natif) sont keyées par
+paquet **source** — un inventaire sans source donne des résultats **toujours
+0 CVE** (silence factice, même sur une machine vulnérable). Voir la décision
+**D18** du README racine pour le détail (sécurité contrat, filtre noyau,
+preuve).
 
 ## Ports
 
@@ -49,21 +52,16 @@ du README racine pour le détail (sécurité contrat, filtre noyau, preuve).
 | 8790  | enrollment / ingestion | réseau labo (token par cible)  |
 | 8792  | gateway (loki seul)    | réseau labo (auth basic)       |
 | 8794  | Loki                   | 127.0.0.1 uniquement           |
-| 8791  | Vuls server            | 127.0.0.1 uniquement           |
 
 ## Préparation de la VM (disque)
 
-Le hub exige **≥ 60 Go de disque** : la DB CVE Vuls pèse **15 Go réels**
-(mesuré en E2E), plus Loki, images docker, Hermes et le code.
-Une VM de 26 Go ne rentre pas, même après réorganisation LVM.
+Le hub est **léger** (D25 : plus de DB CVE omnibus). Le lourd est Loki
+(rétention 7 j) + les images docker + le code. Les données CVE focalisées
+(Security Tracker compacté ~16 Mo + OVAL Ubuntu ~2 Mo/release) pèsent quelques
+Mo, pas des dizaines. Le hub tient sur le LV root + `/data` ; il n'y a plus
+de DB de 15 Go à placer sur `/data`.
 
-**La DB Vuls vit sur `/data`, jamais sur le LV root** : le conteneur
-`wt-vuls` monte le bind `/data/watchtower/vuls-data:/vuls` (chemin absolu
-dans `hub/docker-compose.yml`). Sur le LV root (6,7 Go) le download échoue
-en `no space left on device` dès l'extraction. Le deploy fait
-`mkdir -p /data/watchtower/vuls-data` (idempotent).
-
-Le **data-root Docker ne doit jamais rester sur `/var/lib/docker`** :
+**Le data-root Docker ne doit jamais rester sur `/var/lib/docker`** :
 sur les VM Debian typiques `/var` est un LV de ~2 Go (le stack y meurt
 en quelques heures). Toujours le déplacer sur le LV/data dédié :
 
@@ -73,7 +71,7 @@ sudo systemctl restart docker
 docker info | grep "Docker Root"   # → /data/docker
 ```
 
-### Cas A — nouveau disque (ex. /dev/vdb, 60 Go)
+### Cas A — nouveau disque (ex. /dev/vdb, 30 Go — le hub est léger, D25)
 
 ```bash
 sudo parted /dev/vdb mklabel gpt
@@ -99,7 +97,7 @@ sudo mkdir -p /data && sudo mount -a
 ```
 
 Puis le data-root Docker (voir plus haut). Vérif finale :
-`df -h /data` (≥ 56 Go) + `docker info | grep "Docker Root"`.
+`df -h /data` (≥ 28 Go) + `docker info | grep "Docker Root"`.
 
 ## Déploiement (1ᵉʳ run)
 
@@ -118,17 +116,19 @@ Le script est **idempotent** (re-lançable : pull + up + enable). Il :
 4. crée le venv python (fastapi, uvicorn, httpx)
 5. génère les secrets : htpasswd gateway
    → `/root/watchtower-hub-secrets.env` (mode 600, **hors git**)
-6. lance le stack compose (loki, vuls, gateway — D22 : Kuma retiré)
+6. lance le stack compose (loki, gateway — D22 : Kuma retiré, D25 : Vuls retiré)
 7. installe les unités systemd (enrollment, digest horaire, vulns-detect
-   15 min, analyse structurée 15 min, rétention horaire, alertes)
+   15 min, vulns-data-refresh 24 h, analyse structurée 15 min, rétention
+   horaire, alertes)
 8. smoke tests de bout en bout (8790, gateway 401 sur /loki, loki,
    les timers)
 
-**Au 1ᵉʳ run uniquement** : la DB CVE Vuls (~15 Go) est téléchargée
-automatiquement par le conteneur `wt-vuls` depuis
-`ghcr.io/vulsio/vuls-nightly-db` (rafraîchie ≤ 6 h). Le service est healthy
-pendant le téléchargement ; les scans fonctionnent une fois la DB prête
-(vérifier `docker logs wt-vuls`).
+**Données CVE (moteur natif, D25)** : au 1ᵉʳ run, le timer
+`watchtower-vulns-data-refresh` télécharge les données focalisées (Security
+Tracker Debian compacté ~16 Mo + OVAL Ubuntu par codename ~2 Mo/release) dans
+`hub/vulns/data/` et les refresh ensuite toutes les 24 h (par source,
+`max_age` ~24 h). Un fetch mort garde le cache existant — la détection ne
+s'arrête jamais à cause d'une source momentanément indisponible.
 
 ## Secrets
 
@@ -138,10 +138,11 @@ Tout est dans `/root/watchtower-hub-secrets.env` (mode 600) :
 - `WATCHTOWER_LOKI_USER/PASS` — credentials gateway (à transmettre aux
   cibles à l'enrollment ; seul usage réseau du hub par les cibles)
 
-Le serveur Vuls n'apparaît **jamais** dans ces secrets : il reste
-127.0.0.1 côté hub (la détection se fait en boucle, la cible ne le touche
-pas). D22 : plus de secrets Kuma — la santé du hub vient de l'analyse
-15 min (`data/analysis/latest.json`), lue par l'acteur.
+Le hub n'expose **aucun** service sensible dans ces secrets : la détection
+CVE se fait en boucle côté hub (moteur natif, D25), la cible ne touche que
+l'enrollment (8790) + la gateway /loki (8792). D22 : plus de secrets Kuma —
+la santé du hub vient de l'analyse 15 min (`data/analysis/latest.json`), lue
+par l'acteur.
 
 ## Ajouter une cible (enrollment)
 
@@ -238,10 +239,11 @@ enrollment/.venv/bin/python report/actor.py report --data-dir data
 ## Ops courantes (Hermes du hub)
 
 ```bash
-# État du stack (4 conteneurs + 5 timers/services systemd)
+# État du stack (2 conteneurs : loki + gateway, + 6 timers/services systemd)
 docker ps --filter name=wt-
 systemctl is-active watchtower-enrollment \
   watchtower-digest.timer watchtower-vulns-detect.timer \
+  watchtower-vulns-data-refresh.timer \
   watchtower-analyze.timer watchtower-retention.timer
 
 # Dernier rapport digest (baseline) + rapport FR de l'acteur
@@ -265,15 +267,15 @@ systemctl start watchtower-analyze && journalctl -u watchtower-analyze --no-page
   --data-dir /opt/watchtower/hub/data --dry-run
 
 # Santé des briques du hub (l'acteur le fait déjà ; en direct)
-# → section hub de data/analysis/latest.json (sondes loki/vuls/enrollment/gateway)
+# → section hub de data/analysis/latest.json (sondes loki/enrollment/gateway)
 
-# Vuls server : état (crash loop = config.toml manquant, cause historique)
-sudo docker logs --tail 20 wt-vuls          # "Listening on 0.0.0.0:8791" attendu
-curl -s http://127.0.0.1:8791/health       # "ok"
-# DB CVE (~15 Go, dézippée) : téléchargée au PREMIER SCAN par le serveur
-# (pas au boot), déposée sur /data, auto-refresh si > 1 h d'ancienneté
-sudo du -sh /data/watchtower/vuls-data/
-sudo ls -lah /data/watchtower/vuls-data/vuls.db 2>/dev/null
+# Données CVE (moteur natif, D25) : caches ST + OVAL (petits, refresh 24 h)
+ls -lah /opt/watchtower/hub/vulns/data/   # de.json.gz (~16 Mo) + *.oval (par codename)
+# le timer les refresh ; un fetch mort garde le cache (fraîcheur = age_s)
+systemctl status watchtower-vulns-data-refresh.timer --no-pager
+
+# détection : moteur natif (le job detect.py lit l'inventaire + les caches)
+systemctl status watchtower-vulns-detect.service --no-pager
 
 # Logs d'une cible dans Loki (via l'API locale 8794, timestamps ns absolus)
 curl -s -G http://127.0.0.1:8794/loki/api/v1/query_range \
@@ -340,8 +342,9 @@ curl -s -H "Authorization: Bearer ${TOKEN}" \
 sudo cp -a /etc/watchtower/client-lastgood/. /opt/watchtower/client/
 ```
 
-Les données (stockage Loki, DB Vuls, inventaires) sont en volumes
-docker persistants + `/opt/watchtower/hub/data` : survivent au re-déploiement.
+Les données (stockage Loki, données CVE focalisées, inventaires) sont en
+volumes docker persistants + `/opt/watchtower/hub/data` : survivent au
+re-déploiement.
 
 ## Rétention (ne pas laisser les données s'accumuler)
 
@@ -356,20 +359,21 @@ Trois surfaces, trois mécanismes :
   un **timer horaire** `watchtower-retention` (filet de sécurité pour les
   cibles qui ne poussent plus). Fenêtre : `WATCHTOWER_RETENTION_DAYS`
   (défaut 7 j, aligné Loki).
-- **Results Vuls `/data/watchtower/vuls-data/results/`** (un fichier par scan,
-  root-owned ; la DB CVE ~15 Go est dans le même dossier, sur le LV `/data`)
-  : purgé par le même timer `watchtower-retention` (qui tourne root).
+- **Snapshots CVE `data/<host>/vuls-<ts>.json`** (un fichier par scan,
+  **change-only** : écrit uniquement si le résultat a changé) : purgés par le
+  même timer `watchtower-retention` (qui tourne root) **et bornés à N≈5 par
+  cible** (`prune_vulns_snapshots`, en plus de la purge par âge) — D25 : plus
+  de results bruts Vuls (fin de `-to-localfile`).
 
 **Invariants** : `*.latest.json`, `_last_report.json`, `baseline.json`,
 `watchtower.db` ne sont **jamais** supprimés ; la purge porte sur
 l'horodatage du **nom de fichier** (UTC), pas le mtime. Le job de détection
 n'écrit un `vuls-<ts>.json` qu'**uniquement si le résultat a changé**
-(les fichiers vuls sont les plus volumineux).
+(change-only) ; au-delà de N≈5 par cible, les plus anciens sont purgés.
 
 ```bash
 # vérifier ce qui serait purgé (rien n'est supprimé) :
-enrollment/.venv/bin/python enrollment/retention.py --data-dir data \
-  --vuls-results /data/watchtower/vuls-data/results --dry-run
+enrollment/.venv/bin/python enrollment/retention.py --data-dir data --dry-run
 # forcer une purge maintenant :
 systemctl start watchtower-retention
 ```
@@ -382,8 +386,8 @@ systemctl start watchtower-retention
   restent sous gestion de l'admin réseau (sshd durci, comptes AD) : rien
   de modifié sur leur /etc/ssh, groupes ou profils.
 - **Un seul point d'entrée réseau** (gateway 8792, route /loki uniquement)
-  avec auth basic ; Loki/Vuls restent en 127.0.0.1. Le serveur Vuls
-  n'est jamais exposé au réseau (la détection tourne en boucle locale).
+  avec auth basic ; Loki reste en 127.0.0.1. La détection CVE est locale
+  (moteur natif, D25) — aucun serveur de scan n'est exposé au réseau.
 - **Tokens par cible** pour l'ingestion (rotation = re-approval).
 - **Secrets hors git** : htpasswd, mot de passe gateway, tokens cibles.
 - **Pas de secret dans les backups** : les données `data/` sont de l'état,

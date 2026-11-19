@@ -20,6 +20,48 @@ a été fait**.
 
 ---
 
+## Ce que le hub fait, et ce que les cibles poussent
+
+**En une phrase** : le hub est un centre de supervision + de sécurité des
+VMs du labo. Chaque cible **pousse** son état (lecture seule) vers le hub ;
+le hub ne détient aucun moyen de les atteindre. Le hub croise ces inventaires
+avec les bases de données de sécurité, **détecte les CVEs actionnables**,
+analyse les logs, et **prévient par email** quand il y a un risque nouveau ou
+une dégradation. Il n'y a pas de dashboard : le bot Hermes (email) est
+l'interface opérateur unique.
+
+**Ce que chaque cible pousse** (collecteur systemd, 15 min, token par cible —
+tout est *change-only* sauf les métriques volatiles, pour tenir la bande
+passante labo ~à 0) :
+
+| Quoi | Contenu poussé | Cadence | Pousé quand |
+|---|---|---|---|
+| **Services** | état up/down des services sélectionnés (systemd, lecture seule) | 15 min | si l'état a changé |
+| **Paquets** | inventaire des paquets installés (`dpkg-query`) + OS (id, version, kernel, arch) — c'est la donnée qui pilote la détection CVE | 15 min | si l'inventaire a changé |
+| **Disques** | occupation des partitions (`df -P`, en %) | 15 min | si l'occupation a changé |
+| **Métriques** | charge, mémoire, reboot-requis (~200 octets) | **chaque run** | toujours (la charge est volatile) |
+| **Drift** | ports ouverts, containers docker | 15 min | si le contenu a changé |
+| **Logs** | journal systemd, fichiers applicatifs, logs containers (Grafana Alloy) | continu | en continu (Loki, rétention 7 j) |
+| **OS** | inventaire initial (baseline) | 1× | à l'approbation |
+
+**Ce que le hub en fait** :
+- **Détection CVE — moteur natif (D25)** : le hub croise l'inventaire
+  `packages` de chaque cible avec les données focalisées de sécurité
+  (**Security Tracker Debian** + **OVAL Ubuntu**, refreshées quotidiennement
+  par `watchtower-vulns-data-refresh`) et compare les versions par *vercmp*
+  de suite. Résultat trié : `update-available` (mise à jour réellement
+  dispo), `fixed`, `unfixable`, `undetermined`. Côté cible : 0 scanner, 0 DB.
+- **Analyse structurée** (15 min) : triage CVE Debian-aware, signaux sécurité
+  dans les logs (bruteforce SSH, sudo, auth fail, ENOSPC…), fraîcheur des
+  pushes, santé des sondes hub → `data/analysis/latest.json`.
+- **Digest** (horaire) : diff par cible (nouveaux risques / escalades /
+  levées) + baseline.
+- **Alertes** (15 min) : nouveaux CVE, disques au-dessus des seuils, moniteurs
+  down → **email** (repli Matrix).
+- **Rapport** (quotidien) : état des lieux par email.
+
+---
+
 ## Architecture
 
 ```
@@ -43,21 +85,23 @@ a été fait**.
   │ 8792  gateway nginx (route      │ réseau labo, auth basic        │
   │         /loki UNIQUE)           │                               │
   │ 8794  Loki (logs, rétention 7 j)│ 127.0.0.1 uniquement           │
-  │ 8791  serveur Vuls (DB CVE ~15 Go)│ 127.0.0.1 uniquement         │
+  │  (serveur Vuls retiré — CVE : moteur natif, timer ci-dessous)    │
   │                                                                          │
   │ timers systemd :                                                        │
-  │   watchtower-digest       horaire   → digest de l'état + baseline       │
-  │   watchtower-vulns-detect 15 min    → inventaire → ScanResult → Vuls    │
-  │   watchtower-analyze      15 min    → analyse structurée (triage CVE,   │
-  │                                   │   signaux logs, fraîcheur)          │
-  │   watchtower-retention    horaire   → purge 7 j (data + results Vuls)   │
-  │   watchtower-alert        15 min    → CVE : alerte email (repli Matrix) │
-  │   watchtower-disk-alert   15 min    → disques : seuil + levées (email)  │
-  │   watchtower-report-mail  quotidien → état des lieux par email         │
+  │   watchtower-digest        horaire → digest de l'état + baseline        │
+  │   watchtower-vulns-detect  15 min  → inventaire → match natif (ST+OVAL) │
+  │   watchtower-vulns-data-refresh 24 h → refresh données CVE (ST + OVAL)  │
+  │   watchtower-analyze       15 min  → analyse structurée (triage CVE,   │
+  │                                       signaux logs, fraîcheur)        │
+  │   watchtower-retention     horaire → purge 7 j (historique) + N≈5 snap │
+  │   watchtower-alert         15 min  → CVE : alerte email (repli Matrix) │
+  │   watchtower-disk-alert    15 min  → disques : seuil + levées (email)  │
+  │   watchtower-report-mail   quotidien → état des lieux par email        │
   │                                                                          │
   │ /opt/watchtower/hub/data/<host>/  : *.latest.json + historique horodaté │
   │ /opt/watchtower/hub/data/analysis/ : latest.json (analyse structurée)   │
-  │ /data/watchtower/vuls-data        : DB CVE 15 Go + results/             │
+  │ /opt/watchtower/hub/vulns/data/    : caches ST + OVAL compacts (16 Mo + │
+  │                                       ~2 Mo/release)                    │
   └──────────────────────────────┬───────────────────────────────────────────┘
                                  │ lecture (digest + analyse hub)
                                  ▼
@@ -75,15 +119,15 @@ a été fait**.
 | Hub | `enrollment` (FastAPI, 8790) | Enregistrement des cibles, approbation opérateur, tokens, ingestion `/report` |
 | Hub | gateway nginx (8792) | Seule route réseau : `/loki` → Loki local, auth basic |
 | Hub | Loki | Logs des cibles, rétention 7 jours |
-| Hub | Vuls (0.42.0, conteneur) | Serveur de détection CVE, DB CVE ~15 Go sur `/data`, jamais exposé |
-| Hub | `vulns/detect.py` (timer 15 min) | Construit le ScanResult Vuls à partir de l'inventaire dpkg poussé par la cible, l'envoie au serveur local, stocke le résultat enrichi |
+| Hub | `vulns/detect.py` (timer 15 min) | **Match natif CVE** : croise l'inventaire dpkg poussé par la cible avec les données focalisées (Security Tracker Debian + OVAL Ubuntu), compare par *vercmp* de suite, stocke `vuls.latest.json` trié (update-available / fixed / unfixable / undetermined). Zéro scanner côté cible. |
+| Hub | `vulns/detect.py --refresh` (timer 24 h) | Refresh des données CVE par source (ST + OVAL par codename, `max_age` ~24 h) ; un fetch mort garde le cache existant. |
 | Hub | `digest/digest.py` (timer horaire) | Croise les derniers rapports par cible (état, vulns, disques) + les partitions du hub lui-même, produit un diff (nouveaux / escalades / levées) et un résumé |
 | Hub | `analysis/analyze.py` (timer 15 min) | Analyse structurée du rapport de chaque cible : **triage CVE Debian-aware** (sépare « mise à jour réellement dispo » du bruit scanner : déjà corrigé, non-backporté, fix en release supérieure), **signaux sécurité dans les logs** (bruteforce SSH, sudo, auth fail, ENOSPC… avec verdicts calibrés pour les fenêtres 4 h / 24 h et l'activité du labo), **fraîcheur des données** (âge des pushes), santé des sondes hub. Sortie `data/analysis/latest.json` + `previous.json` (diffs entre runs) |
 | Hub | `report/actor.py` | Interprète le diff + la santé hub (analyse) et rédige le rapport français |
 | Hub | `report/query.py` | Répond à « qui est touché par CVE-X ? » : scan local + croisement OSV × inventaires + EPSS |
 | Hub | `alert/pending_health.py` | Chien de garde de la chaîne d'alerte : signale les alertes en pending (> 1 h) ou perdues (> 24 h) |
 | Hub | `report/push_stats.py` | Surveille le volume push par cible (fenêtre glissante) ; ligne « bande passante » au rapport si le seuil est dépassé |
-| Hub | `retention` (timer horaire) | Purge l'historique de push (> 7 j) et les results Vuls ; les `.latest.json` et la baseline ne sont jamais purgés |
+| Hub | `retention` (timer horaire) | Purge l'historique de push (> 7 j) **et borne les snapshots CVE `vuls-<ts>.json` à N≈5 par cible** (change-only) ; les `.latest.json` et la baseline ne sont jamais purgés |
 | Hermes | bot de supervision | Fait tourner l'acteur ; veille + rapports riches (dialogue opérateur : CLI) |
 
 ### Flux de données
@@ -92,9 +136,10 @@ a été fait**.
 |---|---|---|---|---|
 | `os` | enrollment (inventaire initial) | 1× à l'approbation | `os.latest.json` | digest (baseline) |
 | `state` | collecteur cible | 15 min | `state.latest.json` | digest |
-| `packages` | collecteur cible (dpkg-query) | 15 min (**push seulement si l'inventaire a changé**) | `packages.latest.json` | detect.py → Vuls |
+| `packages` | collecteur cible (dpkg-query) | 15 min (**push seulement si l'inventaire a changé**) | `packages.latest.json` | detect.py → match natif |
 | `disk` | collecteur cible (df) | 15 min | `disk.latest.json` | digest (seuils) |
-| `vuls` | detect.py (résultat Vuls) | 15 min | `vuls.latest.json` (+ horodaté si changé) | digest, analyseur |
+| `cve` | detect.py (**match natif** ST + OVAL, vercmp par suite) | 15 min | `vuls.latest.json` (+ snapshot change-only, N≈5) | digest, analyseur |
+| `cve-data` | Security Tracker Debian + OVAL Ubuntu (refresh par source) | 24 h | `vulns/data/` (caches compacts, ~16 Mo + ~2 Mo/release) | detect.py |
 | `analysis` | analyseur (hub) | 15 min | `data/analysis/latest.json` (+ `previous.json`) | veille / acteur (lecture directe) |
 | logs | Alloy | continu | Loki (rétention 7 j) | analyseur (signaux sécurité) / requêtes manuelles |
 
@@ -150,6 +195,10 @@ sans root) + OS courant ; la détection CVE se fait entièrement côté hub**
 DB CVE ~15 Go rafraîchie ≤ 6 h). La cible ne porte plus que le collecteur
 (et Alloy pour les logs).
 
+> *(D25 : le serveur Vuls est retiré — la détection est désormais le
+> **moteur natif** (match des paquets contre les données focalisées ST/OVAL),
+> toujours côté hub, toujours zéro scanner sur la cible. Le principe tient.)*
+
 ### D4 — Installation côté cible : utilisateur normal + un seul `sudo`
 L'utilisateur ne veut pas travailler avec le compte root sur les cibles, et
 **root ne peut pas SSH**. Le bootstrap one-shot s'exécute en utilisateur
@@ -180,6 +229,10 @@ par `enroll.sh` (et vérifiée par le bootstrap et le repair rc1). C'était le
 dernier trou de couverture, corrigé le 13 nov. 2026 (commit `2c0bbf0`).
 
 ### D7 — Le hub a très peu de disque : tout le lourd va sur `/data`
+> *(D25 : la DB Vuls (~15 Go) est retirée — le « lourd » est maintenant Loki
+> (rétention 7 j). Le principe demeure : le volumineux va sur `/data`, jamais
+> sur le LV root.)*
+
 La VM hub a un LV root de 6,7 Go. La DB CVE Vuls pèse ~15 Go réels :
 - bind mount **absolu** `/data/watchtower/vuls-data:/vuls` dans
   `docker-compose.yml` (jamais relatif, jamais sur le LV root — un download
@@ -191,6 +244,10 @@ Le runbook décrit les deux cas de préparation du disque (nouveau disque ou
 LVM, `deploy/README.md`).
 
 ### D8 — Un seul point d'entrée réseau, Vuls jamais exposé
+> *(D25 : le serveur Vuls est retiré du hub — plus de brique de scan à
+> exposer. Le principe tient : une seule route réseau, la détection est
+> locale.)*
+
 Seuls deux ports sont exposés au réseau labo : 8790 (enrollment, token par
 cible) et 8792 (gateway, **route `/loki` uniquement**, auth basic). Loki
 et Vuls restent en 127.0.0.1 ; le serveur Vuls n'apparaît dans aucun
@@ -272,6 +329,9 @@ grosses quantités. Trois règles :
   `push_stats.py --data-dir <dir> [--window 3600] [--json]`.
 
 ### D17 — Vuls server : config requise + image pinnée (trouvé 14 nov. 2026)
+> *(D25 : le serveur Vuls est retiré du hub — cette décision est historique,
+> le moteur natif ne repose plus sur un serveur Vuls.)*
+
 Symptôme vécu : « la DB est en train de télécharger » depuis des jours —
 en réalité le conteneur était en **crash loop depuis le 1ᵉʳ deploy** :
 `vuls server` quitte immédiatement sans `config.toml` lisible
@@ -292,6 +352,10 @@ le répertoire de données restait vide (4 Ko).
   → téléchargement DB interrompu et reparti de zéro.
 
 ### D18 — Contrat ScanResult : le mapping binaire→source est OBLIGATOIRE (trouvé 14 nov. 2026)
+> *(D25 : le moteur natif ne passe plus par un ScanResult Vuls — il lit
+> l'inventaire de paquets directement contre les données focalisées ST/OVAL.
+> La leçon demeure : le mapping binaire→source est essentiel pour le match.)*
+
 Symptôme vécu : scans « 0 CVEs detected » sur une cible Debian 12 saine
 (617 paquets, nginx, sssd…) — **silence factice**, pas une machine saine.
 Cause (vérifiée contre le serveur réel + DB 15 Go) : les données CVE
@@ -461,6 +525,35 @@ un cas normal.
   `hub/alert/pending_health.py` : le rapport signale les alertes en pending
   > 1 h (et perdues > 24 h) — chien de garde de la chaîne d'alerte.
 
+### D25 — Matcheur natif CVE, retrait de Vuls (19 nov. 2026)
+- **Pourquoi** : la DB Vuls omnibus (~15 Go, re-fetch 70×/jour, latence de
+  scan) servait à lire ~100 entrées actionnables par cible. Le labo
+  (Debian + Ubuntu, ~10 cibles) est un cas **focalisé** : on peut matcher
+  natif sur des données focalisées.
+- **Données focalisées** : Security Tracker Debian (90 Mo → **16 Mo
+  compacté**) + OVAL Ubuntu par codename (~2 Mo/release). Refresh **par
+  source** (`watchtower-vulns-data-refresh`, 24 h, `max_age` ~24 h ; un
+  fetch mort garde le cache existant).
+- **Classification** : le test fiable est le ***vercmp* contre la version de
+  correction de la suite** — pas le statut ST seul (aligné sur
+  `vuln-data-sources.md`). Résultat trié : `update-available` / `fixed` /
+  `unfixable` / `undetermined`.
+- **Noyau** : cas dédié — le ST clé le noyau sous `linux`, le paquet installé
+  a pour source `linux-signed-*` (absent du ST) ; le matcher re-matche le
+  noyau en cours par *major.minor* contre la série ST.
+- **Scan-on-change** : le hub ne rescanne une cible que si
+  `packages.latest.json` a changé (pushes change-only).
+- **Rétention** : les `vuls-<ts>.json` change-only sont bornés à **N≈5** par
+  cible ; fin de `-to-localfile` (20 Go de résultats bruts, morts).
+- **Cutover opéré** : moteur natif → `vuls.latest.json`, serveur Vuls + DB
+  (~15 Go) retirés du hub. **Rollback** : restaurer le service Vuls +
+  `WATCHTOWER_CVE_ENGINE=shadow`.
+- **Gate** (2 cibles réelles, ST live) : recall noyau 100 %, recall
+  update-available ~100 % (1 artefact d'ID d'avis Debian) ; FP expliqués
+  (lot kernel ST + vrais positifs du ST live).
+
+Spécification : [specs/2026-11-19-d25-native-cve-matcher.md](specs/2026-11-19-d25-native-cve-matcher.md).
+
 ## Arborescence du repo
 
 ```
@@ -470,8 +563,8 @@ watchtower/
 │   ├── README.md              ← runbook ops (déploiement, cibles, sécurité)
 │   ├── hub-deploy.sh          ← déploiement idempotent du hub
 │   ├── test_prereqs.sh
-│   └── systemd/               ← 5 unités hub (enrollment, digest, vulns-detect,
-│                                 retention, analyse)
+│   └── systemd/               ← 6 unités hub (enrollment, digest, vulns-detect,
+│                                 vulns-data-refresh, retention, analyse)
 ├── client/
 │   ├── watchtower-bootstrap.sh← one-shot auto-portant (régénéré, révisé)
 │   ├── watchtower-enroll.sh   ← enrollment + config + timers collecteur/sync
@@ -485,7 +578,7 @@ watchtower/
 │   ├── regen_bootstrap.py     ← régénérateur du bootstrap (embed + sha256)
 │   └── test_*.sh              ← tests bootstrap + flux client
 ├── hub/
-│   ├── docker-compose.yml     ← loki, vuls, gateway (bind /data)
+│   ├── docker-compose.yml     ← loki, gateway (le conteneur Vuls est retiré, D25)
 │   ├── gateway/nginx.conf     ← route /loki uniquement, auth basic
 │   ├── loki/loki-config.yaml  ← rétention 168 h
 │   ├── enrollment/            ← service (FastAPI) + rétention.py + tests
@@ -493,7 +586,11 @@ watchtower/
 │   ├── analysis/              ← analyze.py (analyse structurée : triage CVE
 │   │                            Debian-aware + signaux logs + fraîcheur) + tests
 │   ├── report/                ← actor.py (rapport FR) + push_stats.py (bande passante) + tests
-│   ├── vulns/                 ← detect.py (ScanResult → Vuls) + config.toml (requis par le serveur) + tests
+│   ├── vulns/                 ← detect.py (match natif CVE : 3 moteurs vuls/
+│   │                            shadow/native) + stmatcher.py (vercmp par suite,
+│   │                            kernel) + stdata.py (compact ST) + ovaldata.py
+│   │                            (OVAL Ubuntu) + cve_data.py (refresh) + data/
+│   │                            (caches) + tests
 │   └── sensors/               ← sensors-up.sh + test (Loki)
 └── docs/                      ← spécification et revues de conception
                                 (historique, traçabilité des décisions)
@@ -503,8 +600,8 @@ watchtower/
 
 | Test | Où | Preuve |
 |---|---|---|
-| `pytest hub/digest hub/report hub/enrollment hub/analysis hub/alert hub/vulns` | poste dev + **CI** | digest, acteur, push stats, enrollment (gardes D23, rate-limit, change-only), rétention (compression), analyse, pending health, query CVE, détection Vuls |
-| `pytest hub/vulns` | poste dev | détection ScanResult → Vuls |
+| `pytest hub/digest hub/report hub/enrollment hub/analysis hub/alert hub/vulns` | poste dev + **CI** | digest, acteur, push stats, enrollment (gardes D23, rate-limit, change-only), rétention (compression + borne snapshots CVE), analyse, pending health, query CVE, **détection natif CVE** |
+| `pytest hub/vulns` | poste dev + **CI** | **match natif CVE** : Security Tracker (Debian) + OVAL (Ubuntu), vercmp par suite, kernel, 3 moteurs, scan-on-change, refresh par source |
 | `client/test_bootstrap_embed.sh` | poste dev + **CI** | les 9 fichiers embarqués = sources (anti-dérive) |
 | `client/test_bootstrap_interactive.sh` | poste dev + **CI** | 5 scénarios : validation gateway, saisie masquée, terminal absent, guard re-run |
 | `client/test_enroll_flow.sh` | poste dev + **CI** | enroll → approbation → push → 401 sur token falsifié |
