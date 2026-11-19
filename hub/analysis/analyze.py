@@ -437,6 +437,7 @@ def render_summary(report: dict, diff: dict | None) -> str:
             f"  actionable (update dispo): {c.get('update_available', {}).get('count', 0)} "
             f"| fixed: {cc.get('fixed', 0)} | jamais sur cette release: "
             f"{cc.get('unfixable-release', 0) + cc.get('debian-wont-fix', 0) + cc.get('unfixed', 0)} "
+            f"| à évaluer (undetermined): {cc.get('undetermined', 0)} "
             f"| unknown: {cc.get('unknown', 0)}")
         up_pkgs = c.get("update_available", {}).get("top_packages", {})
         if up_pkgs:
