@@ -213,7 +213,7 @@ print(hashlib.sha256(repr(q).encode()).hexdigest())')"
   rm -f "$disk_tmp"
 fi
 
-# --- metrics : charge + mémoire + reboot-required + boot (chaque run) --------
+# --- metrics : charge + mémoire + nb cœurs + reboot-required + boot (chaque run)
 # ~200 octets, poussé à CHAQUE run : la charge est volatile, un change-only
 # masquerait les pics. Le hub déduplique l'historique de son côté.
 METRICS_JSON="?"
@@ -242,6 +242,7 @@ m = {
     "swap_free_kb": kb(swap.get("SwapFree", "")),
 }
 import os, subprocess
+m["nproc"] = os.cpu_count()  # nb cœurs → seuils charge côté hub (2×/4×)
 try:
     m["boot_at"] = subprocess.run(["uptime", "-s"], capture_output=True,
                                   text=True, timeout=5).stdout.strip() or None

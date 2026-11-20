@@ -39,7 +39,7 @@ passante labo ~à 0) :
 | **Services** | état up/down des services sélectionnés (systemd, lecture seule) | 15 min | si l'état a changé |
 | **Paquets** | inventaire des paquets installés (`dpkg-query`) + OS (id, version, kernel, arch) — c'est la donnée qui pilote la détection CVE | 15 min | si l'inventaire a changé |
 | **Disques** | occupation des partitions (`df -P`, en %) | 15 min | si l'occupation a changé |
-| **Métriques** | charge, mémoire, reboot-requis (~200 octets) | **chaque run** | toujours (la charge est volatile) |
+| **Métriques** | charge, mémoire, nb cœurs, reboot-requis (~200 octets) | **chaque run** | toujours (la charge est volatile) |
 | **Drift** | ports ouverts, containers docker | 15 min | si le contenu a changé |
 | **Logs** | journal systemd, fichiers applicatifs, logs containers (Grafana Alloy) | continu | en continu (Loki, rétention 7 j) |
 | **OS** | inventaire initial (baseline) | 1× | à l'approbation |
@@ -56,8 +56,8 @@ passante labo ~à 0) :
   pushes, santé des sondes hub → `data/analysis/latest.json`.
 - **Digest** (horaire) : diff par cible (nouveaux risques / escalades /
   levées) + baseline.
-- **Alertes** (15 min) : nouveaux CVE, disques au-dessus des seuils, moniteurs
-  down → **email** (repli Matrix).
+- **Alertes** (15 min) : nouveaux CVE, disques au-dessus des seuils,
+  charge/mémoire/swap au-dessus des seuils (D26) → **email** (repli Matrix).
 - **Rapport** (quotidien) : état des lieux par email.
 
 ---
@@ -156,6 +156,12 @@ rebram.
 - **Disques** — cibles ET hub : seuils `WATCHTOWER_DISK_WARN_PCT` (85 %) et
   `WATCHTOWER_DISK_CRIT_PCT` (95 %). L'alerte part **au franchissement**,
   pas à chaque run tant que le niveau ne change pas.
+- **Charge / mémoire / swap** — cibles ET hub (D26) : load15 ≥
+  `WATCHTOWER_LOAD_WARN_FACTOR` (2) × nproc (warn) / `…_CRIT_FACTOR` (4) ×
+  nproc (critical), mémoire ≥ 90/95 %, swap ≥ 50/90 %. Même mécanique de
+  franchissement/levée que les disques ; une cible muette (metrics > 1 h)
+  n'est ni alertée ni levée — le silence est tranché par la ligne `push:`
+  de la veille.
 - **CVE** — nouveaux risques critical/high par cible, niveau par package.
 - **Santé hub** — l'analyseur 15 min sonde loki/enrollment/gateway + fraîcheur
   des caches CVE (ST + OVAL, max_age 24 h) (D22 : remplace les moniteurs Kuma,
@@ -266,10 +272,10 @@ Fenêtre 7 jours, alignée sur la rétention Loki (`retention_period: 168h`) :
   `watchtower.db` ne sont jamais supprimés.
 
 ### D10 — Alerte à la franchisse, pas de rebram horaire
-Les seuils (disques 85/95 %, env `WATCHTOWER_DISK_*_PCT`) alertent au
-**franchissement** (nouveau ou escalade) et signalent la **levée** au retour
-sous le seuil. Tant que le niveau ne change pas, le destinataire n'est pas
-respammé à chaque run.
+Les seuils (disques 85/95 %, env `WATCHTOWER_DISK_*_PCT` ; charge/mémoire/
+swap, D26) alertent au **franchissement** (nouveau ou escalade) et signalent
+la **levée** au retour sous le seuil. Tant que le niveau ne change pas, le
+destinataire n'est pas respammé à chaque run.
 
 ### D11 — Toute l'interface opérateur = le bot Hermes (révisé par D20)
 Pas de dashboard web. À l'origine, tout partait dans le groupe RC
@@ -434,8 +440,10 @@ canal de dialogue opérateur passe au CLI.
   - `watchtower-alert` (15 min) — CVE : nouveaux risques / escalades,
     email-premier, repli Matrix (D21).
   - `watchtower-disk-alert` (15 min) — disques cibles ET hub : alerte au
-    franchissement (85/95 %) et signal de **levée** ; dedup par niveau
-    (pas de rebram), état dans `alerts/disk_state.json`.
+    franchissement (85/95 %) et signal de **levée** ; depuis D26, charge /
+    mémoire / swap des cibles ET du hub dans le même notifieur (même
+    mécanique de franchissement/levée) ; dedup par niveau (pas de rebram),
+    état dans `alerts/disk_state.json`.
   - `watchtower-report-mail` (quotidien) — état des lieux ; ne s'exprime que si
     quelque chose a changé (ou `--always`).
 - **Config** : les balises `EMAIL_*` de l'.env Hermes (même infra SMTP que
@@ -556,6 +564,31 @@ un cas normal.
   (lot kernel ST + vrais positifs du ST live).
 
 Spécification : [specs/2026-11-19-d25-native-cve-matcher.md](specs/2026-11-19-d25-native-cve-matcher.md).
+
+### D26 — Alertes charge / mémoire / swap, cibles + hub (20 nov. 2026)
+- **Pourquoi** : la charge était collectée et rendue dans les rapports,
+  jamais alertée — une cible à forte charge, mémoire saturée ou en swap ne
+  déclenchait rien (seule la cible muette > 1 h sortait du lot, via la
+  ligne `push:` de la veille).
+- **Mécanique** : le notifieur `watchtower-disk-alert` (15 min) est
+  généralisé « disques + métriques » — MÊME boucle, MÊME état
+  (`disk_state.json`, clés `host|load|mem|swap`), MÊME livraison gated
+  (warn stagié → revue agent ; critical immédiat ; levées directes). Pas de
+  second notifieur, un seul email consolidé « santé ».
+- **Seuils** : load15 ≥ 2×nproc (warn) / 4×nproc (critical) — env
+  `WATCHTOWER_LOAD_{WARN,CRIT}_FACTOR` ; mémoire 90/95 % ; swap 50/90 %
+  (env `WATCHTOWER_{MEM,SWAP}_{WARN,CRIT}_PCT`). Hub inclus (`/proc` local,
+  comme ses disques).
+- **load15, pas load1** : le lissé 15 min évite le flapping sur les pics
+  courts (apt, scan).
+- **`nproc` dans le payload metrics** (client) : seuil de charge relatif au
+  matériel ; cible au client pré-`nproc` → charge non évaluée (pas de faux
+  seuil statique), mémoire/swap évaluées quand même.
+- **Cible muette** : metrics > 1 h → ni alerte ni levée (le silence est
+  tranché par la ligne `push:` de la veille) ; cible retirée (dossier
+  absent) → levée.
+
+Spécification : [specs/2026-11-20-d26-load-mem-swap-alerts.md](specs/2026-11-20-d26-load-mem-swap-alerts.md).
 
 ## Arborescence du repo
 

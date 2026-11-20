@@ -13,10 +13,25 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent))
 
 import disk_alert  # noqa: E402
 import gate        # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _pin_local_metrics(monkeypatch):
+    """local_metrics() lit le /proc RÉEL de la machine de test : le verrou
+    pour que la charge du hub au moment du test ne pique pas les assertions
+    (mêmes canaux/capteurs injectés que partout — jamais de /proc réel)."""
+    monkeypatch.setattr(disk_alert, "local_metrics",
+                        lambda: {"load1": 0.1, "load5": 0.1, "load15": 0.1,
+                                 "mem_total_kb": 8 * 1024 * 1024,
+                                 "mem_avail_kb": 4 * 1024 * 1024,
+                                 "swap_total_kb": 0, "swap_free_kb": 0,
+                                 "nproc": 4})
 
 
 def _alert(mount, pct, level, avail_kb=1024 * 1024):
