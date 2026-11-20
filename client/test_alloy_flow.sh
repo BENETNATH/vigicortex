@@ -31,7 +31,7 @@ GW_PASSWD="$HUB_DIR/gateway/htpasswd"
 GW_USER="vuls"
 CACHE_DIR="$HOME/.hermes/cache/watchtower"
 ALLOY_BIN="$CACHE_DIR/alloy"
-WORK="$(mktemp -d /tmp/wt-alloy-e2e.XXXX)"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}"/wt-alloy-e2e.XXXX)"
 MARK="wt-alloy-marker-$(date +%s)"
 HOST_LBL="wt-alloy-e2e"
 # Conteneur jetable émetteur de logs (spec §5) : seule preuve que le tailer

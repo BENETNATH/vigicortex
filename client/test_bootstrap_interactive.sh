@@ -24,7 +24,7 @@ BOOT="$HERE/watchtower-bootstrap.sh"
 PASS="goodpass-123"
 ENROLL_PORT=18790
 GW_PORT=18792
-TMP="$(mktemp -d /tmp/wt-boot-interactive.XXXXXX)"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}"/wt-boot-interactive.XXXXXX)"
 HUB_PID=""
 FAIL=0
 

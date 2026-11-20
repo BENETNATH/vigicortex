@@ -23,7 +23,7 @@ if [[ -z "$VENV" ]]; then
 fi
 [[ -n "$VENV" ]] || { echo "venv hub introuvable — WATCHTOWER_VENV=<chemin> (python3 -m venv .venv && .venv/bin/pip install -r hub/enrollment/requirements.txt)" >&2; exit 1; }
 
-WORK="$(mktemp -d /tmp/wt-collect.XXXX)"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}"/wt-collect.XXXX)"
 DB="$WORK/db.sqlite"; DATA="$WORK/data"; CONF="$WORK/watchtower"
 mkdir -p "$DATA" "$CONF"
 PORT=8796; HUB="http://127.0.0.1:$PORT"

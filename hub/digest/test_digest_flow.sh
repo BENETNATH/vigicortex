@@ -15,7 +15,7 @@ if [[ -z "$VENV" ]]; then
 fi
 [[ -n "$VENV" ]] || { echo "venv hub introuvable — WATCHTOWER_VENV=<chemin>" >&2; exit 1; }
 HUBPY="$VENV/bin/python"
-WORK="$(mktemp -d /tmp/wt-digest.XXXX)"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}"/wt-digest.XXXX)"
 DB="$WORK/db.sqlite"; DATA="$WORK/data"; mkdir -p "$DATA"
 PORT=8795; HUB="http://127.0.0.1:$PORT"   # port dédié : pas sur 8791 (Vuls prod)
 cd "$HUBDIR"
