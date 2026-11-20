@@ -1,17 +1,22 @@
-"""Unit tests du notifieur disque par email (hub/alert/disk_alert.py).
+"""Unit tests du notifieur disque (hub/alert/disk_alert.py) — livraison gated.
 
-Couvre : détection (nouvelle / escalade / pas de rebrame), levées, dedup
-d'état, retry pending, repli Matrix, rétention, dry-run. Le capteur
-(current_alerts) est monkeypatché : on teste la logique d'état/livraison,
-pas le df réel.
+Couvre : warn (85 %) stagié en item gate (critical: false, aucun canal
+appelé, dedup niveau), critical (95 %) envoyé IMMÉDIATEMENT (jamais gated,
+audit reviewed_by "direct"), repli Matrix, retry canal down des envois
+directs (disk_state pending, cap 24 h), levées envoyées directement (info,
+pas un alerte, pas stagié), escalade/dé-escalade, dry-run, rétention.
+Le capteur (current_alerts) est monkeypatché : on teste la logique d'état/
+livraison, pas le df réel. Canaux TOUJOURS injectés — jamais de vrai SMTP.
 """
 import os
+import json
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
 import disk_alert  # noqa: E402
+import gate        # noqa: E402
 
 
 def _alert(mount, pct, level, avail_kb=1024 * 1024):
@@ -46,108 +51,180 @@ class _Matrix:
         self.calls.append(text)
 
 
-def test_new_alert_emails(tmp_path, monkeypatch):
+# ----------------------------------------------------------------- warn ----
+def test_warn_staged_not_sent(tmp_path, monkeypatch):
+    """warn (85 %) → item stagié (critical: false) : aucun canal appelé,
+    dedup marqué dans disk_state (pas de rebrame)."""
+    _patch(monkeypatch, {("vm-a", "/data"): _alert("/data", 86, "warn")})
+    smtp, rc = _SMTP(), _Matrix()
+    disk_alert.run(str(tmp_path), smtp_send_fn=smtp, fallback_post_fn=rc)
+    assert smtp.sent == [] and rc.calls == []
+    items = gate.list_pending(str(tmp_path))
+    assert len(items) == 1
+    it = items[0]
+    assert it["kind"] == "disk" and it["critical"] is False
+    assert "/data" in it["message"] and "86%" in it["message"]
+    assert it["hosts"] == ["vm-a"]
+    st = disk_alert.load_state(str(tmp_path))
+    assert st["delivered"]["vm-a|/data"]["level"] == "warn"
+
+
+def test_no_rebrame_same_level(tmp_path, monkeypatch):
+    """Même niveau déjà stagié → pas de re-stage (dedup par niveau)."""
+    _patch(monkeypatch, {("vm-a", "/data"): _alert("/data", 86, "warn")})
+    disk_alert.run(str(tmp_path), smtp_send_fn=_SMTP(), fallback_post_fn=_Matrix())
+    assert len(gate.list_pending(str(tmp_path))) == 1
+    disk_alert.run(str(tmp_path), smtp_send_fn=_SMTP(), fallback_post_fn=_Matrix())
+    assert len(gate.list_pending(str(tmp_path))) == 1
+
+
+# -------------------------------------------------------------- critical ----
+def test_critical_sent_immediately_audit_direct(tmp_path, monkeypatch):
+    """critical (95 %) → envoi immédiat (jamais gated) + audit reviewed_by
+    "direct" : aucun item stagié, SMTP est le canal primaire."""
     _patch(monkeypatch, {("vm-a", "/data"): _alert("/data", 96, "critical")})
     smtp, rc = _SMTP(), _Matrix()
     disk_alert.run(str(tmp_path), smtp_send_fn=smtp, fallback_post_fn=rc)
-    assert len(smtp.sent) == 1
+    assert len(smtp.sent) == 1 and rc.calls == []
     subject, body = smtp.sent[0]
     assert "disque" in subject and "/data" in body and "96%" in body and "critical" in body
-    assert rc.calls == []
+    assert gate.list_pending(str(tmp_path)) == []  # jamais gated
+    audit = gate.load_audit(str(tmp_path))
+    a = audit["delivered"]["vm-a|/data"]
+    assert a["via"] == "smtp" and a["reviewed_by"] == "direct"
     st = disk_alert.load_state(str(tmp_path))
     assert st["delivered"]["vm-a|/data"]["level"] == "critical"
     assert st["pending"] == {}
 
 
-def test_no_rebrame_same_level(tmp_path, monkeypatch):
+def test_critical_smtp_fail_matrix_fallback(tmp_path, monkeypatch):
+    _patch(monkeypatch, {("vm-a", "/data"): _alert("/data", 96, "critical")})
+    disk_alert.run(str(tmp_path), smtp_send_fn=_SMTP(fail=True), fallback_post_fn=_Matrix())
+    audit = gate.load_audit(str(tmp_path))
+    assert audit["delivered"]["vm-a|/data"]["via"] == "matrix"
+
+
+def test_critical_both_down_pending_then_recovers(tmp_path, monkeypatch):
+    """Envois directs, canaux down : retry via disk_state.pending (cap 24 h,
+    abandonné + log), puis livraison + audit au retour du canal."""
+    _patch(monkeypatch, {("vm-a", "/data"): _alert("/data", 96, "critical")})
+    disk_alert.run(str(tmp_path), smtp_send_fn=_SMTP(fail=True),
+                   fallback_post_fn=_Matrix(fail=True))
+    st = disk_alert.load_state(str(tmp_path))
+    assert st["pending"]["vm-a|/data"]["attempts"] == 1
+    assert st["delivered"] == {}
+    assert gate.load_audit(str(tmp_path))["delivered"] == {}  # rien de livré
+    disk_alert.run(str(tmp_path), smtp_send_fn=_SMTP(),
+                   fallback_post_fn=_Matrix(fail=True))
+    st = disk_alert.load_state(str(tmp_path))
+    assert st["pending"] == {} and st["delivered"]["vm-a|/data"]["level"] == "critical"
+    assert gate.load_audit(str(tmp_path))["delivered"]["vm-a|/data"]["reviewed_by"] == "direct"
+
+
+# ---------------------------------------------------------------- levées ----
+def test_cleared_direct_no_gate(tmp_path, monkeypatch):
+    """Levées : envoyées directement (info, pas une alerte) — jamais
+    stagiées, retirées de l'état une fois livrées."""
     _patch(monkeypatch, {("vm-a", "/data"): _alert("/data", 86, "warn")})
+    disk_alert.run(str(tmp_path), smtp_send_fn=_SMTP(), fallback_post_fn=_Matrix())
+    it = gate.list_pending(str(tmp_path))[0]  # l'item warn, en attente de revue
+    _patch(monkeypatch, {})  # la partition revient sous le seuil
     smtp = _SMTP()
     disk_alert.run(str(tmp_path), smtp_send_fn=smtp, fallback_post_fn=_Matrix())
-    assert len(smtp.sent) == 1
-    smtp2 = _SMTP()
-    disk_alert.run(str(tmp_path), smtp_send_fn=smtp2, fallback_post_fn=_Matrix())
-    assert smtp2.sent == []  # même niveau, déjà livré -> pas de rebrame
+    assert len(smtp.sent) == 1 and "LEVÉES" in smtp.sent[0][1]
+    assert gate.list_pending(str(tmp_path)) == [it]  # la levée n'est PAS stagiée
+    st = disk_alert.load_state(str(tmp_path))
+    assert st["delivered"] == {} and st["pending"] == {}
+    # run suivant : plus rien (ni alerte, ni levée, ni nouveau stage)
+    disk_alert.run(str(tmp_path), smtp_send_fn=_SMTP(), fallback_post_fn=_Matrix())
+    assert gate.list_pending(str(tmp_path)) == [it]
 
 
-def test_escalation_alerts(tmp_path, monkeypatch):
+# ------------------------------------------------------------- escalade ----
+def test_escalation_warn_to_critical_immediate(tmp_path, monkeypatch):
+    """warn → critical : l'escalade est envoyée immédiatement (pas stagiée)."""
     _patch(monkeypatch, {("vm-a", "/data"): _alert("/data", 86, "warn")})
     disk_alert.run(str(tmp_path), smtp_send_fn=_SMTP(), fallback_post_fn=_Matrix())
     _patch(monkeypatch, {("vm-a", "/data"): _alert("/data", 96, "critical")})
     smtp = _SMTP()
     disk_alert.run(str(tmp_path), smtp_send_fn=smtp, fallback_post_fn=_Matrix())
     assert len(smtp.sent) == 1 and "critical" in smtp.sent[0][1]
+    assert gate.load_audit(str(tmp_path))["delivered"]["vm-a|/data"]["reviewed_by"] == "direct"
 
 
 def test_deescalation_no_alert(tmp_path, monkeypatch):
-    """crit -> warn : déjà notifié au niveau plus grave, pas de nouvelle alerte."""
+    """crit -> warn : déjà notifié au niveau plus grave, rien de nouveau
+    (ni envoi, ni stage)."""
     _patch(monkeypatch, {("vm-a", "/data"): _alert("/data", 96, "critical")})
     disk_alert.run(str(tmp_path), smtp_send_fn=_SMTP(), fallback_post_fn=_Matrix())
     _patch(monkeypatch, {("vm-a", "/data"): _alert("/data", 86, "warn")})
     smtp = _SMTP()
     disk_alert.run(str(tmp_path), smtp_send_fn=smtp, fallback_post_fn=_Matrix())
     assert smtp.sent == []
+    assert gate.list_pending(str(tmp_path)) == []
 
 
-def test_cleared_notified_once(tmp_path, monkeypatch):
-    _patch(monkeypatch, {("vm-a", "/data"): _alert("/data", 86, "warn")})
-    disk_alert.run(str(tmp_path), smtp_send_fn=_SMTP(), fallback_post_fn=_Matrix())
-    _patch(monkeypatch, {})  # la partition revient sous le seuil
-    smtp = _SMTP()
-    disk_alert.run(str(tmp_path), smtp_send_fn=smtp, fallback_post_fn=_Matrix())
-    assert len(smtp.sent) == 1 and "LEVÉES" in smtp.sent[0][1]
-    st = disk_alert.load_state(str(tmp_path))
-    assert st["delivered"] == {}  # levée retirée de l'état
-    # run suivant : plus rien (ni alerte, ni levée)
-    smtp2 = _SMTP()
-    disk_alert.run(str(tmp_path), smtp_send_fn=smtp2, fallback_post_fn=_Matrix())
-    assert smtp2.sent == []
-
-
-def test_both_fail_pending_then_smtp_recovers(tmp_path, monkeypatch):
-    _patch(monkeypatch, {("vm-a", "/data"): _alert("/data", 86, "warn")})
-    disk_alert.run(str(tmp_path), smtp_send_fn=_SMTP(fail=True), fallback_post_fn=_Matrix(fail=True))
-    st = disk_alert.load_state(str(tmp_path))
-    assert "vm-a|/data" in st["pending"]
-    assert st["pending"]["vm-a|/data"]["attempts"] == 1
-    # run suivant : SMTP OK -> livré
-    disk_alert.run(str(tmp_path), smtp_send_fn=_SMTP(), fallback_post_fn=_Matrix(fail=True))
-    st = disk_alert.load_state(str(tmp_path))
-    assert "vm-a|/data" in st["delivered"]
-    assert st["pending"] == {}
-
-
-def test_smtp_fail_rc_fallback(tmp_path, monkeypatch):
-    _patch(monkeypatch, {("vm-a", "/data"): _alert("/data", 86, "warn")})
-    smtp, rc = _SMTP(fail=True), _Matrix()
-    disk_alert.run(str(tmp_path), smtp_send_fn=smtp, fallback_post_fn=rc)
-    assert len(rc.calls) == 1 and "/data" in rc.calls[0]
-    st = disk_alert.load_state(str(tmp_path))
-    assert "vm-a|/data" in st["delivered"]
-
-
-def test_multi_mounts_and_hub(tmp_path, monkeypatch):
+def test_warn_and_critical_same_run_two_paths(tmp_path, monkeypatch):
+    """Un run peut prendre les deux chemins : warn stagié, critical envoyé
+    directement — deux messages distincts, pas de confusion."""
     _patch(monkeypatch, {
-        ("vm-a", "/"): _alert("/", 90, "warn"),
-        ("hub", "/data"): _alert("/data", 97, "critical"),
+        ("vm-a", "/data"): _alert("/data", 86, "warn"),
+        ("hub", "/"): _alert("/", 97, "critical"),
     })
     smtp = _SMTP()
     disk_alert.run(str(tmp_path), smtp_send_fn=smtp, fallback_post_fn=_Matrix())
     assert len(smtp.sent) == 1
-    body = smtp.sent[0][1]
-    assert "vm-a:/" in body and "hub:/data" in body
+    assert "97%" in smtp.sent[0][1] and "86%" not in smtp.sent[0][1]
+    items = gate.list_pending(str(tmp_path))
+    assert len(items) == 1 and "86%" in items[0]["message"]
+    assert gate.load_audit(str(tmp_path))["delivered"]["hub|/"]["reviewed_by"] == "direct"
 
 
+# --------------------------------------------------------------- dry-run ----
 def test_dry_run_sends_nothing(tmp_path, monkeypatch, capsys):
     _patch(monkeypatch, {("vm-a", "/data"): _alert("/data", 96, "critical")})
-    disk_alert.run(str(tmp_path), dry_run=True, smtp_send_fn=_SMTP(), fallback_post_fn=_Matrix())
+    disk_alert.run(str(tmp_path), dry_run=True, smtp_send_fn=_SMTP(),
+                   fallback_post_fn=_Matrix())
     assert not os.path.exists(disk_alert.state_path(str(tmp_path)))
+    assert gate.list_pending(str(tmp_path)) == []
     out = capsys.readouterr().out
     assert "96%" in out
 
 
+# ----------------------------------------------------------------- état ----
 def test_retention_purge(tmp_path):
-    now = 1_700_000_000.0
+    now = 1_794_800_000.0
     state = {"delivered": {"vm-a|/": {"level": "warn", "ts": now - 8 * 24 * 3600}},
              "pending": {"vm-b|/": {"level": "crit", "first": now - 25 * 3600, "attempts": 3}}}
     saved = disk_alert.purge_state(state, now=now)
     assert saved["delivered"] == {} and saved["pending"] == {}
+
+
+# ---------------- état tamponné corrompu (run/purge ne doivent plus lever
+# d'exception — même famille que le bug du gate, corrigé dans le diff) ----------------
+def _write_disk_state(tmp_path, payload):
+    p = os.path.join(str(tmp_path), "alerts", "disk_state.json")
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w") as f:
+        json.dump(payload, f)
+
+
+def test_run_pending_first_corrupt_no_crash(tmp_path, monkeypatch):
+    # champ first de mauvais type dans la section pending de disk_state.json
+    # (calcul abandonnés + purge) : run ne crashe plus.
+    _write_disk_state(tmp_path, {"delivered": {},
+                                 "pending": {"vm-a|/":
+                                             {"first": "zzz",
+                                              "level": "critical"}}})
+    _patch(monkeypatch, {})
+    assert disk_alert.run(str(tmp_path), smtp_send_fn=_SMTP(fail=True),
+                          fallback_post_fn=_Matrix(fail=True)) == 0
+
+
+def test_purge_state_corrupt_ts_no_crash(tmp_path):
+    # ts/first de mauvais type : purge défensive (valeur par défaut = now →
+    # âge 0 → conservé), jamais d'exception.
+    state = {"delivered": {"k1": {"ts": "zzz"}},
+             "pending": {"p1": {"first": "zzz"}}}
+    saved = disk_alert.purge_state(state)
+    assert "k1" in saved["delivered"] and "p1" in saved["pending"]

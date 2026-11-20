@@ -1,17 +1,27 @@
 #!/usr/bin/env python3
-"""Watchtower — notifieur disque par email (systemd, sans agent).
+"""Watchtower — notifieur disque (systemd, sans agent) — livraison gated.
 
-Surveille les partitions des cibles (push) ET du hub (local), et notifie par
-email les NOUVELLES alertes (franchisse de seuil ou escalade warn→critical)
-+ les levées (retour sous le seuil). Repli Matrix si email down (D21).
+Surveille les partitions des cibles (push) ET du hub (local). Trois chemins
+(spec 2026-11-17-gated-delivery) :
+  - seuil warn (85 %)   → item STAGIÉ (gate.py, critical: false) — l'agent
+                          approuve ou écarte (filet SLA 2 h) ;
+  - seuil critical (95 %) → envoi IMMÉDIAT (jamais gated — c'est l'urgence
+                          qui doit passer) + trace en audit reviewed_by
+                          "direct" ;
+  - levées (retour sous le seuil) → envoyées directement (info, pas une
+                          alerte) — comme avant.
 
 Une partition n'est re-notifiée qu'à la franchisse/escalade de niveau : tant
-qu'elle reste au même niveau, pas de rebrame horaire. Les levées sont notifiées
-une fois, puis retirées de l'état.
+qu'elle reste au même niveau, pas de rebrame. Les levées sont notifiées une
+fois, puis retirées de l'état.
 
-État (dedup + retry) dans <data-dir>/alerts/disk_state.json :
-  delivered : host|mount -> {level, use_pct, ts}            (rétention 7 j)
-  pending   : host|mount -> {level, use_pct, first, attempts} (cap 24 h, abandon)
+État dans <data-dir>/alerts/disk_state.json :
+  delivered : host|mount -> {level, use_pct, ts}  (rétention 7 j)
+  pending   : host|mount -> {level, use_pct, first, attempts}
+              — retry des ENVOIS DIRECTS (critiques/levées) dont le canal a
+              échoué (cap 24 h, abandonné + log ; le pending par item des
+              alertes warn vit dans gate.py).
+Repli Matrix si email down (D21).
 
 Seuils : WATCHTOWER_DISK_WARN_PCT (défaut 85), WATCHTOWER_DISK_CRIT_PCT (95) —
 MÊME liste de pseudo-FS/loop que le collecteur et le digest.
@@ -31,6 +41,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
 sys.path.insert(0, os.path.join(_HERE, "..", "digest"))
 
+import gate     # noqa: E402
 import mail     # noqa: E402
 import digest   # noqa: E402
 
@@ -94,9 +105,11 @@ def purge_state(state: dict, now: float | None = None) -> dict:
     """Rétention obligatoire : rien ne s'accumule indéfiniment."""
     now = now if now is not None else _now_s()
     state["delivered"] = {k: v for k, v in state.get("delivered", {}).items()
-                          if now - float(v.get("ts", now)) <= DELIVERED_TTL_S}
+                          if isinstance(v, dict) and
+                          now - gate.as_num(v.get("ts", now), now) <= DELIVERED_TTL_S}
     state["pending"] = {k: v for k, v in state.get("pending", {}).items()
-                        if now - float(v.get("first", now)) <= PENDING_TTL_S}
+                        if isinstance(v, dict) and
+                        now - gate.as_num(v.get("first", now), now) <= PENDING_TTL_S}
     return state
 
 
@@ -150,11 +163,12 @@ def build_message(alerts: dict, cleared: list) -> tuple[str, str]:
 # ------------------------------------------------------------------ run ----
 def run(data_dir: str, dry_run: bool = False, smtp_send_fn=None,
         fallback_post_fn=None, now: float | None = None) -> int:
-    """Un tour : comparer l'état disque courant à l'état livré, notifier les
-    changements (nouvelles/escalade + levées), retry des pending.
-
-    Livraison : email d'abord, repli Matrix (D21). Retourne 0 (même « rien ») ;
-    les échecs de livraison mettent en pending (retry au run suivant)."""
+    """Un tour : comparer l'état disque courant à l'état livré, et —
+      warn (85 %)   → item stagié (gate, critical: false) ;
+      critical (95 %) → envoi immédiat (jamais gated) + audit "direct" ;
+      levées        → envoi direct (info, pas une alerte).
+    Canaux down : les envois directs restent en pending (retry au run
+    suivant, cap 24 h, abandonné + log). Retourne 0 (même « rien »)."""
     if smtp_send_fn is None:
         smtp_send_fn = lambda text, subject: mail.send(subject, text, level="warn")
     if fallback_post_fn is None:
@@ -162,12 +176,20 @@ def run(data_dir: str, dry_run: bool = False, smtp_send_fn=None,
         fallback_post_fn = _matrix_post
 
     now = now if now is not None else _now_s()
-    state = purge_state(load_state(data_dir), now)
+    state = load_state(data_dir)
+    # abandonnés (cap 24 h) : tracés AVANT que la purge les retire
+    # (jamais de perte silencieuse)
+    abandoned = [k for k, m in state.get("pending", {}).items()
+                 if isinstance(m, dict)
+                 and now - gate.as_num(m.get("first", now), now) > PENDING_TTL_S]
+    state = purge_state(state, now)
+    for k in abandoned:
+        print(f"[warn] disk_alert : {k} abandonné (cap 24 h sans canal)")
     delivered, pending = state["delivered"], state["pending"]
 
     cur_map = {_key(h, m): a for (h, m), a in current_alerts(data_dir).items()}
 
-    # À notifier : nouveaux, escalade, ou déjà en pending et toujours actifs.
+    # À notifier : nouveaux, escalade, ou déjà en pending (canaux down).
     to_alert: dict = {}
     for k, a in cur_map.items():
         rank = LVL_RANK.get(a.get("level"), 2)
@@ -194,46 +216,67 @@ def run(data_dir: str, dry_run: bool = False, smtp_send_fn=None,
             save_state(data_dir, state)  # purges appliquées sur un état existant
         return 0
 
-    subject, text = build_message(to_alert, cleared)
+    criticals = {k: a for k, a in to_alert.items() if a.get("level") == "critical"}
+    warns = {k: a for k, a in to_alert.items() if a.get("level") == "warn"}
+
     if dry_run:
-        print("[dry-run] message qui serait envoyé :")
-        print(text)
-        print("[dry-run] canaux non appelés, état non modifié")
+        if criticals or cleared:
+            print("[dry-run] message qui serait envoyé direct (critique + levées) :")
+            print(build_message(criticals, cleared)[1])
+        if warns:
+            print("[dry-run] item qui serait stagié (warn) :")
+            print(build_message(warns, [])[1])
+        print("[dry-run] canaux non appelés, rien n'est stagié, état non modifié")
         return 0
 
-    via = None
-    try:
-        smtp_send_fn(text, subject)
-        via = "smtp"
-    except Exception as e:
-        print(f"[warn] email : {e}")
-        try:
-            fallback_post_fn(text)
-            via = "matrix"
-        except Exception as e2:
-            print(f"[warn] Matrix (repli) : {e2}")
+    # warn → item stagié (critical: false) ; le stage marque l'alerte
+    # delivered (pas de re-stage tant que le niveau ne change pas).
+    if warns:
+        subject, text = build_message(warns, [])
+        item_id = gate.stage(data_dir, kind="disk",
+                             hosts=sorted({a.get("host") for a in warns.values()}),
+                             subject=subject, message=text, critical=False, now=now)
+        for k, a in warns.items():
+            delivered[k] = {"level": a.get("level"), "use_pct": a.get("use_pct"), "ts": now}
+            pending.pop(k, None)
+        print(f"disk_alert : item {item_id} stagié ({len(warns)} alerte(s) warn) "
+              f"— en attente de revue agent")
 
-    if via:
-        for k, a in to_alert.items():
-            delivered[k] = {"level": a.get("level"), "use_pct": a.get("use_pct"),
-                            "ts": now}
-            pending.pop(k, None)
-        for k in cleared_set(tracked, cur_map):
-            delivered.pop(k, None)
-            pending.pop(k, None)
-        print(f"disk_alert: {len(to_alert)} alerte(s) + {len(cleared)} levée(s) "
-              f"livrée(s) via {via}")
-    else:
-        for k, a in to_alert.items():
-            p = pending.get(k)
-            first = p["first"] if p else now
-            pending[k] = {"level": a.get("level"), "use_pct": a.get("use_pct"),
-                          "first": first,
-                          "attempts": (p.get("attempts", 0) if p else 0) + 1}
-        # les levées restent suivies : re-notifiées au run suivant tant que
-        # l'envoi échoue (elles n'ont pas encore été confirmées).
-        print(f"disk_alert: {len(to_alert)} alerte(s) + {len(cleared)} levée(s) "
-              f"en attente (email+Matrix down), retry au run suivant")
+    # critical + levées → envoi immédiat (jamais gated) + audit "direct".
+    if criticals or cleared:
+        subject, text = build_message(criticals, cleared)
+        via = None
+        try:
+            smtp_send_fn(text, subject)
+            via = "smtp"
+        except Exception as e:
+            print(f"[warn] email : {e}")
+            try:
+                fallback_post_fn(text)
+                via = "matrix"
+            except Exception as e2:
+                print(f"[warn] Matrix (repli) : {e2}")
+        if via:
+            for k, a in criticals.items():
+                delivered[k] = {"level": a.get("level"), "use_pct": a.get("use_pct"), "ts": now}
+                pending.pop(k, None)
+                gate.record_delivered(data_dir, k, via, "direct", now)
+            for k in cleared_set(tracked, cur_map):
+                delivered.pop(k, None)
+                pending.pop(k, None)
+            print(f"disk_alert : {len(criticals)} alerte(s) critique(s) + {len(cleared)} levée(s) "
+                  f"livrée(s) via {via} (jamais gated, audit direct)")
+        else:
+            for k, a in criticals.items():
+                p = pending.get(k)
+                first = p["first"] if p else now
+                pending[k] = {"level": a.get("level"), "use_pct": a.get("use_pct"),
+                              "first": first,
+                              "attempts": (p.get("attempts", 0) if p else 0) + 1}
+            # les levées restent suivies : re-notifiées au run suivant tant que
+            # l'envoi échoue (elles n'ont pas encore été confirmées).
+            print(f"disk_alert : {len(criticals)} alerte(s) critique(s) + {len(cleared)} levée(s) "
+                  f"en attente (email+Matrix down), retry au run suivant")
     save_state(data_dir, state)
     return 0
 
@@ -245,12 +288,12 @@ def cleared_set(tracked, cur_map) -> set:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Notifieur disque par email (systemd)")
+    ap = argparse.ArgumentParser(description="Notifieur disque (systemd) — livraison gated")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    p = sub.add_parser("run", help="un tour de surveillance + livraison")
+    p = sub.add_parser("run", help="un tour de surveillance + stage/envoi")
     p.add_argument("--data-dir", required=True)
     p.add_argument("--dry-run", action="store_true",
-                   help="affiche le message, n'envoie rien, ne touche pas à l'état")
+                   help="affiche les messages, ne stage rien, n'envoie rien, ne touche pas à l'état")
     args = ap.parse_args(argv)
     if not os.path.isdir(args.data_dir):
         print(f"[error] data-dir introuvable : {args.data_dir}", file=sys.stderr)

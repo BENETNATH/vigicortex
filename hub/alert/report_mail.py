@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""Watchtower — digest périodique par email (état des lieux, horaire/quotidien).
+"""Watchtower — digest périodique (état des lieux, horaire/quotidien) —
+livraison gated.
 
-Envoie le rapport croisé FR (digest + santé hub via l'analyse) par email :
-l'« état des lieux ». Par défaut, ne s'exprime QUE quand quelque chose a
-changé (nouveau risque, alerte disque, changement d'état, nouveau/disparu
-host) — pour ne pas spamer. `--always` force l'envoi (la fréquence du
-timer est alors l'anti-spam).
+STAGE le brouillon du rapport croisé FR (digest + santé hub via l'analyse)
+en item gate (kind "report") — rien n'est envoyé : l'agent approuve
+(deliver) ou écarte (dismiss) le brouillon ; filet de sécurité : un rapport
+non révisé depuis 2 h (SLA) part automatiquement avec la mention « non
+révisé par l'agent (SLA) » (comportement de secours, jamais de perte).
+Par défaut, ne s'exprime QUE quand quelque chose a changé (nouveau risque,
+alerte disque, changement d'état, nouveau/disparu host) — pour ne pas
+stager du spam. `--always` force le stage (la fréquence du timer est
+alors l'anti-spam).
 
 Pure stdlib. Variables email : voir mail.py (EMAIL_*, WATCHTOWER_ALERT_TO).
 
@@ -22,7 +27,7 @@ sys.path.insert(0, _HERE)
 sys.path.insert(0, os.path.join(_HERE, "..", "digest"))
 sys.path.insert(0, os.path.join(_HERE, "..", "report"))
 
-import mail    # noqa: E402
+import gate    # noqa: E402
 import digest  # noqa: E402
 import actor   # noqa: E402  (hub/report/actor.py)
 
@@ -50,13 +55,12 @@ def _notable(diff) -> bool:
 
 
 def run(data_dir: str, always: bool = False, dry_run: bool = False,
-        send_fn=None) -> int:
-    """Un tour : décider (changement notable ?), produire le rapport FR, envoyer.
+        now: float | None = None) -> int:
+    """Un tour : décider (changement notable ?), produire le rapport FR,
+    STAGER le brouillon en item gate (kind "report") — rien n'est envoyé.
 
-    Retourne 0 (y compris « silencieux ») ; 1 si l'envoi a échoué techniquement."""
-    if send_fn is None:
-        send_fn = lambda text, subject: mail.send(subject, text, level="warn")
-
+    Retourne 0 (y compris « silencieux ») ; 1 si le stage a échoué
+    techniquement."""
     if not always:
         curr = digest.inject_hub(digest.build_report(data_dir))
         diff = digest.diff_reports(_read_last(data_dir), curr)
@@ -67,22 +71,23 @@ def run(data_dir: str, always: bool = False, dry_run: bool = False,
     text = actor.fr_report(data_dir)
     subject = "[watchtower] digest — état des lieux"
     if dry_run:
-        print("[dry-run] email qui serait envoyé :")
+        print("[dry-run] brouillon qui serait stagié :")
         print(text)
         return 0
     try:
-        to = send_fn(text, subject)
-        print(f"report_mail : digest envoyé à {len(to) if to else '?'} destinataire(s)")
-        return 0
-    except Exception as e:
-        print(f"[warn] report_mail : {e}", file=sys.stderr)
+        item_id = gate.stage(data_dir, kind="report", hosts=[], subject=subject,
+                             message=text, critical=False, now=now)
+    except OSError as e:
+        print(f"[warn] report_mail : stage impossible : {e}", file=sys.stderr)
         return 1
+    print(f"report_mail : brouillon stagié (item {item_id}) — en attente de revue agent")
+    return 0
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Digest périodique par email (FR)")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    p = sub.add_parser("run", help="un tour : état des lieux par email")
+    p = sub.add_parser("run", help="un tour : état des lieux stagié (passage agent)")
     p.add_argument("--data-dir", required=True)
     p.add_argument("--always", action="store_true",
                    help="envoie même sans changement notable (le timer dose)")
