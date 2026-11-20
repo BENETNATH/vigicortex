@@ -663,6 +663,47 @@ Spécification : [specs/2026-11-20-d29-reboot-required.md](specs/2026-11-20-d29-
 
 Spécification : [specs/2026-11-20-d30-ntfy-fallback.md](specs/2026-11-20-d30-ntfy-fallback.md).
 
+### D31 — Probe active hub→cible (ICMP) croisée avec push (20 nov. 2026)
+- **Pourquoi** : sans probe active, la détection d'une cible down suit le
+  push (ok <1 h, stale 1-6 h, missing >6 h) — jusqu'à ~1 h de délai.
+- **Mécanisme** : `ping -c1 -W2` depuis le hub dans le monitor de veille
+  (`/data/hermes-home/scripts/watchtower-night-watch.sh`, agent-side),
+  IP depuis la DB enrollments (lecture seule, groupe `watchtower`) —
+  ligne `probe:<host>=up|down|noip|unreachable`.
+- **Croisement** (la probe ne trancha jamais seule) :
+  - push stale/missing + **probe down** → cible down, haute confiance :
+    alerter sans attendre les 6 h ;
+  - push stale/missing + **probe up** → cible vivante, collector/flux
+    push cassé : diagnostic cible, pas de panne cible ;
+  - push ok + **probe down** → ICMP filtré côté cible :
+    **informationnel uniquement, jamais d'alerte** (cas réel : diggy,
+    firewall sous admin réseau).
+- **Aucun code repo, aucune action sur les cibles** (push-only conservé) —
+  monitor + prompt du job `watchtower-watch`. Hash monitor stable
+  (vérifié : aucun faux réveil sur 2 runs).
+
+Spécification : [specs/2026-11-20-d31-active-probe.md](specs/2026-11-20-d31-active-probe.md).
+
+### D32 — Prévision de capacité disque (20 nov. 2026)
+- **Pourquoi** : l'alerte disque (85/95) est réactive — une partition qui
+  grossit lentement surprend à 85 %.
+- **Mécanisme** : échantillonnage **horaire** dans le digest (qui tourne
+  déjà à l'heure, 0 timer en plus) de la charge de chaque mont (cibles +
+  hub) → `data/_capacity/samples.json` (`{host|mount: [{ts, pct}]}`,
+  rétention 21 j, ~40 Ko, répertoire en **2770** — leçon D27).
+- **Pente** : moindres carrés sur fenêtre 14 j, ≥12 points, palier de
+  bruit 0,05 %/j (en dessous = pas de tendance, pas d'ETA).
+- **Rendu** : champ `capacity` par host + hub ; ligne
+  `CAPACITY <host>:<mount> → 85 % dans ~N j (rate %/j, 95 % dans ~M j)` ;
+  diff `new_capacity_alerts` (prévision passe **sous 7 j** avant warn) /
+  `cleared_capacity_alerts` ; pas de rebramée d'une prévision déjà sous le
+  seuil. Le passage sous 7 j est **notable** → le rapport quotidien part.
+- **Frontière** : la sévérité actuelle (85/95) reste du ressort du
+  notifieur disque — D32 n'ajoute aucune alerte immédiate, seulement la
+  prévision. Premiers ETAs exploitables après ~1 j d'histoire.
+
+Spécification : [specs/2026-11-20-d32-capacity-forecast.md](specs/2026-11-20-d32-capacity-forecast.md).
+
 ## Arborescence du repo
 
 ```
