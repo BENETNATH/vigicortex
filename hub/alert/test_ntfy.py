@@ -53,8 +53,26 @@ def test_ntfy_post_url_body_and_headers(tmp_path, monkeypatch):
     assert captured["url"] == f"{ntfy.DEFAULT_URL}/{TOPIC}"
     assert captured["body"] == "hello alerte"
     assert captured["method"] == "POST"
-    assert captured["title"] == "Watchtower — santé"
+    assert captured["title"] == "Watchtower sante"  # titre ASCII-securise
+    assert captured["title"].encode("ascii")  # header latin-1 encodable
     assert captured["priority"] == "3"
+
+
+def test_ntfy_post_subject_with_emdash_ascii_header(tmp_path, monkeypatch):
+    """Regressif (20/11) : tiret-em dans le sujet = erreur latin-1 du header
+    urllib en prod (le corps UTF-8 passe bien). Le header doit rester ASCII ;
+    le corps passe intact."""
+    monkeypatch.setenv("NTFY_TOPIC", TOPIC)
+    captured = {}
+    monkeypatch.setattr(ntfy.urllib.request, "urlopen",
+                        lambda req, timeout=None: (captured.update(title=req.get_header("Title"), body=req.data) or _resp(200)))
+    subject = "[watchtower] 245 CVE actionnable — serv-ics-tools-p-01"
+    ntfy.post("corps avec accents é à ç", subject=subject)
+    title = captured["title"]
+    title.encode("ascii")  # encodable latin-1
+    assert "—" not in title
+    assert title == "[watchtower] 245 CVE actionnable serv-ics-tools-p-01"
+    assert captured["body"].decode("utf-8") == "corps avec accents é à ç"
 
 
 def test_ntfy_post_uses_ntfy_url_env(tmp_path, monkeypatch):

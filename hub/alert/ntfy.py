@@ -20,6 +20,7 @@ caller garde l'item pending ou tente le canal suivant.
 """
 from __future__ import annotations
 import os
+import unicodedata
 import urllib.request
 
 DEFAULT_URL = "https://ntfy.sh"
@@ -35,6 +36,12 @@ def _url_base() -> str:
     return (os.environ.get("NTFY_URL") or DEFAULT_URL).rstrip("/")
 
 
+def _ascii_title(subject: str, fallback: str = "Watchtower") -> str:
+    """Sujet ASCII-securise (NFKD, ignore) pour le header Title (latin-1)."""
+    v = unicodedata.normalize("NFKD", subject).encode("ascii", "ignore").decode()
+    return " ".join(v.split()) or fallback
+
+
 def post(text: str, subject: str = "Watchtower") -> None:
     """Envoie le texte dans le topic. Lève si le canal est down."""
     topic = os.environ.get("NTFY_TOPIC", "").strip()
@@ -43,7 +50,7 @@ def post(text: str, subject: str = "Watchtower") -> None:
     req = urllib.request.Request(
         f"{_url_base()}/{topic}",
         data=text[:MAX_LEN].encode("utf-8"),
-        headers={"Title": subject, "Priority": "3",
+        headers={"Title": _ascii_title(subject), "Priority": "3",
                  "Content-Type": "text/plain; charset=utf-8"},
         method="POST")
     with urllib.request.urlopen(req, timeout=_TIMEOUT_S) as r:
