@@ -646,6 +646,23 @@ Spécification : [specs/2026-11-20-d28-cve-msg-single-package.md](specs/2026-11-
 
 Spécification : [specs/2026-11-20-d29-reboot-required.md](specs/2026-11-20-d29-reboot-required.md).
 
+### D30 — Canal ntfy.sh en fallback des alertes (20 nov. 2026)
+- **Pourquoi** : un seul canal de livraison (email) — si le SMTP sortant
+  est indisponible, les alertes s'accumulent en pending sans autre voie.
+- **Chaine** : email → **ntfy** (si `NTFY_TOPIC` défini dans alert.env) →
+  Matrix. ntfy = POST texte plain sur `https://ntfy.sh/<topic>` : **le
+  topic est la credential** (pas d'auth séparée) — long/aléatoire, jamais
+  dans le log. `NTFY_TOPIC` absent → repli direct à Matrix (D20).
+- **Sémantique** : best-effort — un échec ntfy/Matrix n'est pas bloquant
+  pour le gating (l'item reste pending) ; l'audit porte `via="fallback"`.
+  Troncature 4000 caractères, 10 s de timeout par tentative.
+- **Vérifié** : POST depuis le hub → HTTP 200 en 0,36 s, message reçu au
+  poll (20/11) — le DPI n'intercepte pas le trafic ntfy.sh.
+- **Déploiement** : `NTFY_TOPIC=…` dans le `.env` Hermes, puis
+  `git pull && deploy` (hub-deploy.sh sync vers alert.env, 600).
+
+Spécification : [specs/2026-11-20-d30-ntfy-fallback.md](specs/2026-11-20-d30-ntfy-fallback.md).
+
 ## Arborescence du repo
 
 ```

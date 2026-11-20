@@ -125,9 +125,9 @@ def test_deliver_matrix_fallback(tmp_path):
     item = gate.list_pending(dd)[0]
     rc = _Matrix()
     via = gate.deliver(dd, item, send_fn=_SMTP(fail=True), fallback_post_fn=rc, now=NOW + 1)
-    assert via == "matrix" and len(rc.calls) == 1
+    assert via == "fallback" and len(rc.calls) == 1
     audit = gate.load_audit(dd)
-    assert audit["delivered"][iid]["via"] == "matrix"
+    assert audit["delivered"][iid]["via"] == "fallback"
     assert gate.list_pending(dd) == []
 
 

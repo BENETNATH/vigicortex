@@ -410,8 +410,8 @@ def run(data_dir: str, dry_run: bool = False, smtp_send_fn=None,
     if smtp_send_fn is None:
         smtp_send_fn = lambda text, subject: mail.send(subject, text, level="warn")
     if fallback_post_fn is None:
-        from matrix import post as _matrix_post
-        fallback_post_fn = _matrix_post
+        from channels import fallback_post as _fallback_post
+        fallback_post_fn = _fallback_post
 
     now = now if now is not None else _now_s()
     state = load_state(data_dir)
@@ -515,9 +515,9 @@ def run(data_dir: str, dry_run: bool = False, smtp_send_fn=None,
             print(f"[warn] email : {e}")
             try:
                 fallback_post_fn(text)
-                via = "matrix"
+                via = "fallback"
             except Exception as e2:
-                print(f"[warn] Matrix (repli) : {e2}")
+                print(f"[warn] repli ntfy/Matrix : {e2}")
         if via:
             for k, a in criticals.items():
                 what, detail = _alert_line_parts(a)

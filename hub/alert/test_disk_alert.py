@@ -116,7 +116,7 @@ def test_critical_smtp_fail_matrix_fallback(tmp_path, monkeypatch):
     _patch(monkeypatch, {("vm-a", "/data"): _alert("/data", 96, "critical")})
     disk_alert.run(str(tmp_path), smtp_send_fn=_SMTP(fail=True), fallback_post_fn=_Matrix())
     audit = gate.load_audit(str(tmp_path))
-    assert audit["delivered"]["vm-a|/data"]["via"] == "matrix"
+    assert audit["delivered"]["vm-a|/data"]["via"] == "fallback"
 
 
 def test_critical_both_down_pending_then_recovers(tmp_path, monkeypatch):

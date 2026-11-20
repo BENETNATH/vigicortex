@@ -168,10 +168,12 @@ def save_state(data_dir: str, state: dict) -> None:
 
 # ----------------------------------------------------------------- canaux ------
 def matrix_post(text: str) -> None:
-    """Repli (D21) : publie le texte dans la room Matrix. Lève si le
-    homeserver est down / non configuré. (Optionnel — absent des env, le
-    repli est inactif.) Utilisé par sla_scan (filet de sécurité)."""
-    matrix.post(text)
+    """Repli (D21, chaine D30) : publie le texte via la chaine ntfy →
+    Matrix. Lève si tous les canaux de repli sont down / non configurés.
+    (Optionnel — absent des env, le repli est inactif.) Utilisé par
+    sla_scan (filet de sécurité)."""
+    from channels import fallback_post
+    fallback_post(text)
 
 
 def smtp_send(text: str, subject: str) -> None:
@@ -182,9 +184,10 @@ def smtp_send(text: str, subject: str) -> None:
 
 def _send_direct(body: str, subject: str, send_fn, fallback_post_fn) -> str | None:
     """Envoi direct (repli « LLM indispo → mail classique ») : email d'abord,
-    repli Matrix. Pas d'item pending ici (l'alerte n'est pas stagiée) : si les
-    deux canaux lèvent, renvoie None (le run suivant re-tente — dedup host|CVE).
-    Renvoie via ("smtp"/"matrix") ou None (canaux down)."""
+    repli ntfy/Matrix (D30). Pas d'item pending ici (l'alerte n'est pas
+    stagiée) : si tous les canaux lèvent, renvoie None (le run suivant
+    re-tente — dedup host|CVE). Renvoie via ("smtp"/"fallback") ou None
+    (canaux down)."""
     try:
         send_fn(body, subject)
         return "smtp"
@@ -192,9 +195,9 @@ def _send_direct(body: str, subject: str, send_fn, fallback_post_fn) -> str | No
         print(f"[warn] notify: email (direct) : {e}")
         try:
             fallback_post_fn(body)
-            return "matrix"
+            return "fallback"
         except Exception as e2:
-            print(f"[warn] notify: Matrix (direct) : {e2}")
+            print(f"[warn] notify: repli (direct) : {e2}")
             return None
 
 

@@ -331,15 +331,16 @@ def _default_send_fn(item: dict):
 def _attempt(data_dir: str, path: str, item: dict, send_fn=None,
              fallback_post_fn=None, sla: bool = False,
              now: float | None = None) -> str | None:
-    """Une tentative de livraison : email d'abord, repli Matrix (D21).
-    Renvoie via ("smtp"/"matrix") ou None (canaux down) : l'item reste
+    """Une tentative de livraison : email d'abord, repli ntfy/Matrix (D30).
+    Renvoie via ("smtp"/"fallback") ou None (canaux down) : l'item reste
     pending (attempts + 1), ou est abandonné (cap 24 h, log). Le chemin
     est celui du FICHIER lu (jamais dérivé du seul champ id JSON)."""
     now = now if now is not None else _now_s()
     if send_fn is None:
         send_fn = _default_send_fn(item)
     if fallback_post_fn is None:
-        fallback_post_fn = matrix.post
+        from channels import fallback_post
+        fallback_post_fn = fallback_post
     text = str(item.get("message", ""))
     if sla:
         text = f"[{SLA_TAG}]\n\n{text}"
@@ -351,9 +352,9 @@ def _attempt(data_dir: str, path: str, item: dict, send_fn=None,
         print(f"[warn] gate : email : {e}")
         try:
             fallback_post_fn(text)
-            via = "matrix"
+            via = "fallback"
         except Exception as e2:
-            print(f"[warn] gate : Matrix (repli) : {e2}")
+            print(f"[warn] gate : repli ntfy/Matrix : {e2}")
     if via is None:
         age = now - as_num(item.get("created_ts"), now)
         if age > CAP_S:

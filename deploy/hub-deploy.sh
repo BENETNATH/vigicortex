@@ -208,7 +208,8 @@ sync_alert_env() {
     echo "# (mis à jour le $(date -u +%Y-%m-%dT%H:%M:%SZ)) — remplir l'.env Hermes puis re-déployer"
     for k in EMAIL_SMTP_HOST EMAIL_SMTP_PORT EMAIL_ADDRESS EMAIL_PASSWORD \
              WATCHTOWER_ALERT_TO WATCHTOWER_CRITICAL_TO \
-             MATRIX_URL MATRIX_USER MATRIX_PASSWORD MATRIX_ROOM; do
+             MATRIX_URL MATRIX_USER MATRIX_PASSWORD MATRIX_ROOM \
+             NTFY_URL NTFY_TOPIC; do
       # Valeur entre guillemets simples : alert.env est lu par les deux
       #   - systemd EnvironmentFile= (retire les quotes, zéro expansion
       #     shell — > < ; & y sont sans effet),
