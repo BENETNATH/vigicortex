@@ -19,6 +19,7 @@ import os
 import re
 import socket
 import subprocess
+import time
 from datetime import datetime, timezone
 
 SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "unknown": 9}
@@ -26,6 +27,15 @@ SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "unknown": 9}
 # Seuils d'alerte disque (env WATCHTOWER_DISK_*_PCT côté systemd si besoin).
 DISK_WARN_PCT = 85
 DISK_CRIT_PCT = 95
+
+# --- D32 : prévision de capacité (échantillonnage horaire + pente linéaire).
+CAP_DIR = "_capacity"
+CAP_FILE = "samples.json"
+CAP_RETENTION_S = 21 * 86400          # rétention des échantillons
+CAP_MAX_POINTS = 600                  # plafond par (host, mount)
+CAP_SLOPE_WINDOW_S = 14 * 86400       # fenêtre de calcul de pente
+CAP_NOISE_PER_DAY = 0.05              # %/jour : en dessous = bruit, pas de tendance
+CAP_ETA_WARN_DAYS = 7                 # une prévision compte comme alerte sous 7 j
 _LVL_RANK = {"critical": 0, "warn": 1}
 
 # Pseudo-filesystems exclus de la surveillance — MÊME liste que le filtre
@@ -202,6 +212,100 @@ def build_report(data_dir: str) -> dict:
     return {"generated_at": datetime.now(timezone.utc).isoformat(), "hosts": hosts}
 
 
+def _cap_slope_per_day(points) -> float | None:
+    """Pente par moindres carrés (%/jour) sur la fenêtre
+    CAP_SLOPE_WINDOW_S — None si <12 points ou si la pente reste sous le
+    palier de bruit (CAP_NOISE_PER_DAY) (D32)."""
+    if not points:
+        return None
+    t_last = points[-1].get("ts", 0)
+    pts = [p for p in points if t_last - p.get("ts", 0) <= CAP_SLOPE_WINDOW_S]
+    if len(pts) < 12:
+        return None
+    t0 = pts[0].get("ts", 0)
+    xs = [(p.get("ts", 0) - t0) / 86400.0 for p in pts]
+    ys = [p.get("pct", 0) for p in pts]
+    n = len(pts)
+    mx = sum(xs) / n
+    my = sum(ys) / n
+    den = sum((x - mx) ** 2 for x in xs)
+    if den <= 0:
+        return None
+    return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / den
+
+
+def capacity_etas(samples: dict) -> dict:
+    """{"host|mount": [{ts, pct}, ...]} → {"host|mount": {pct, rate,
+    warn_days, crit_days}} — uniquement les croissances nettes > bruit
+    (D32)."""
+    out = {}
+    for key, pts in (samples or {}).items():
+        slope = _cap_slope_per_day(pts)
+        if slope is None or slope < CAP_NOISE_PER_DAY:
+            continue
+        last = pts[-1].get("pct", 0)
+        out[key] = {"pct": last, "rate": round(slope, 2),
+                    "warn_days": max(0.0, (DISK_WARN_PCT - last) / slope),
+                    "crit_days": max(0.0, (DISK_CRIT_PCT - last) / slope)}
+    return out
+
+
+def attach_capacity(report: dict, data_dir: str) -> dict:
+    """Ajoute, par host ET au hub, le champ ``capacity`` : les prévisions
+    (D32) issues des échantillons data/_capacity/samples.json (lecture
+    seule ici ; capacity_sample() écrit le point courant)."""
+    etas = capacity_etas(
+        _read_json(os.path.join(data_dir, CAP_DIR, CAP_FILE)) or {})
+    def attach(name, d):
+        if not isinstance(d, dict):
+            return
+        caps = []
+        for disc in d.get("disks", []) or []:
+            e = etas.get(f"{name}|{disc.get('mount')}")
+            if e:
+                caps.append({"mount": disc.get("mount"), **e})
+        d["capacity"] = caps
+    for name, d in (report.get("hosts") or {}).items():
+        attach(name, d)
+    attach("hub", report.get("hub") or {})
+    return report
+
+
+def capacity_sample(data_dir: str, report: dict, now: float | None = None) -> None:
+    """Échantillonnage horaire de la charge disque (D32) : append {ts, pct}
+    par (host, mount) dans data/_capacity/samples.json (rétention 21 j,
+    ~40 Ko max) — le dataset que capacity_etas() consultera au run suivant.
+    Répertoire en 2770 (leçon D27 : UMask 027)."""
+    now = int(now if now is not None else time.time())
+    cap_dir = os.path.join(data_dir, CAP_DIR)
+    path = os.path.join(cap_dir, CAP_FILE)
+    samples = _read_json(path) or {}
+
+    def add(host, disks):
+        for d in disks or []:
+            mount, pct = d.get("mount"), d.get("use_pct")
+            if not mount or pct is None:
+                continue
+            key = f"{host}|{mount}"
+            s = [x for x in samples.get(key, [])
+                 if now - x.get("ts", 0) <= CAP_RETENTION_S]
+            s.append({"ts": now, "pct": int(pct)})
+            samples[key] = s[-CAP_MAX_POINTS:]
+
+    for name, h in (report.get("hosts") or {}).items():
+        if isinstance(h, dict):
+            add(name, h.get("disks"))
+    if isinstance(report.get("hub"), dict):
+        add("hub", report["hub"].get("disks"))
+    os.makedirs(cap_dir, mode=0o2770, exist_ok=True)
+    try:
+        os.chmod(cap_dir, 0o2770)
+    except OSError:
+        pass
+    with open(path, "w") as f:
+        json.dump(samples, f)
+
+
 def _risk_key(host: str, v: dict):
     return (host, v.get("id"))
 
@@ -217,6 +321,22 @@ def _disk_state_map(report: dict | None) -> dict:
     if isinstance(hub, dict):
         for a in hub.get("disk_alerts", []):
             out[("hub", a.get("mount"))] = a
+    return out
+
+
+def _cap_warn_keys(rep: dict | None, thresh: float = CAP_ETA_WARN_DAYS) -> dict:
+    """{"host|mount": prévision} — les monts dont la prévision atteint le
+    seuil warn en moins de thresh jours (D32), cibles + hub."""
+    out = {}
+    def scan(name, d):
+        if not isinstance(d, dict):
+            return
+        for c in d.get("capacity", []) or []:
+            if c.get("warn_days", 1e9) < thresh:
+                out[f"{name}|{c.get('mount')}"] = {"host": name, **c}
+    for name, d in ((rep or {}).get("hosts") or {}).items():
+        scan(name, d)
+    scan("hub", (rep or {}).get("hub") or {})
     return out
 
 
@@ -261,6 +381,9 @@ def diff_reports(prev: dict | None, curr: dict) -> dict:
     new_disk_alerts.sort(key=_sort_disk)
     cleared_disk_alerts.sort(key=_sort_disk)
 
+    prev_cap = _cap_warn_keys(prev)
+    curr_cap = _cap_warn_keys(curr)
+
     # Reboot requis (D29) : basculement needs-reboot (cibles + hub), signalé
     # dans les deux sens. Le diff exige les deux côtés connus (bool) : une
     # cible sans metrics (None) ne produit pas de faux changement. Le «
@@ -292,6 +415,13 @@ def diff_reports(prev: dict | None, curr: dict) -> dict:
         "new_disk_alerts": new_disk_alerts,
         "cleared_disk_alerts": cleared_disk_alerts,
         "reboot_changes": reboot_changes,
+        # D32 : prévisions capacité — « new » = franchissement sous le seuil
+        # d'alerte (CAP_ETA_WARN_DAYS) ; « cleared » = retour au-dessus. Une
+        # prévision déjà sous le seuil au run précédent n'est pas rebramée.
+        "new_capacity_alerts": [curr_cap[k] for k in
+                                sorted(set(curr_cap) - set(prev_cap))],
+        "cleared_capacity_alerts": [prev_cap[k] for k in
+                                    sorted(set(prev_cap) - set(curr_cap))],
         "new_critical_high": len(crit_high),
         "new_down": sum(1 for c in state_changes if c.get("to") == "down"),
     }
@@ -323,9 +453,14 @@ def render_summary(report: dict, diff: dict | None) -> str:
                 lines.append(f"  REBOOT {c['host']}: requis (correctifs non actifs)")
             else:
                 lines.append(f"  REBOOT {c['host']}: effectué (plus requis)")
+        for c in diff.get("new_capacity_alerts", []):
+            lines.append(f"  CAPACITY {c.get('host')}:{c.get('mount')} → 85 % dans "
+                         f"~{c.get('warn_days', 0):.0f} j ({c.get('rate')} %/j, "
+                         f"95 % dans ~{c.get('crit_days', 0):.0f} j)")
         if (not diff["new_risks"] and not diff["state_changes"] and not diff["new_hosts"]
                 and not diff["gone_hosts"] and not diff["new_disk_alerts"]
-                and not diff["cleared_disk_alerts"] and not diff["reboot_changes"]):
+                and not diff["cleared_disk_alerts"] and not diff["reboot_changes"]
+                and not diff.get("new_capacity_alerts")):
             lines.append("no change since last report.")
     else:
         for h, d in report.get("hosts", {}).items():
@@ -356,6 +491,8 @@ def main(argv=None) -> int:
         warn = _env_int("WATCHTOWER_DISK_WARN_PCT", DISK_WARN_PCT)
         crit = _env_int("WATCHTOWER_DISK_CRIT_PCT", DISK_CRIT_PCT)
         curr = inject_hub(build_report(dd), warn, crit)
+        attach_capacity(curr, dd)    # D32 : prévisions depuis les échantillons
+        capacity_sample(dd, curr)    # D32 : point courant (le run suivant verra)
         last_path = os.path.join(dd, "_last_report.json")
         prev = _read_json(last_path)
         diff = diff_reports(prev, curr) if prev else None

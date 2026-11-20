@@ -56,6 +56,10 @@ def _notable(diff) -> bool:
     # santé l'a déjà signalée.
     if any(c.get("to") for c in diff.get("reboot_changes", [])):
         return True
+    # Capacité (D32) : une prévision franchit le seuil d'alerte (< 7 j avant
+    # warn) — notable (les cleared_capacity_alerts ne le sont pas).
+    if diff.get("new_capacity_alerts"):
+        return True
     return False
 
 

@@ -295,3 +295,95 @@ def test_render_summary_reboot_lines():
     assert "REBOOT vm-a: requis (correctifs non actifs)" in s
     assert "REBOOT hub: effectué (plus requis)" in s
     assert "no change" not in s
+
+
+# --- D32 : prévision de capacité (échantillonnage + pente) -------------------
+
+def _cap_series(start_pct, rate_per_day, days, step_h=4, t0=1_700_000_000):
+    """Série d'échantillons synthétique : start_pct + rate/j, un point
+    toutes les step_h heures pendant ``days`` jours."""
+    return [{"ts": t0 + i * step_h * 3600,
+             "pct": round(start_pct + rate_per_day * (i * step_h / 24), 2)}
+            for i in range(days * 24 // step_h + 1)]
+
+
+def test_capacity_etas_growth():
+    """D32 : croissance nette > bruit → ETA warn/crit cohérente."""
+    e = digest.capacity_etas({"h:/": _cap_series(70.0, 0.5, 14)})["h:/"]
+    assert 0.4 < e["rate"] < 0.6
+    assert 14 < e["warn_days"] < 18         # (85 - 77) / 0,5 ≈ 16 j
+    assert 34 < e["crit_days"] < 38         # (95 - 77) / 0,5 ≈ 36 j
+    assert e["pct"] == 77.0
+
+
+def test_capacity_etas_flat_noise_and_short():
+    """D32 : plateau, bruit sous le palier ou <12 points → pas de prévision."""
+    assert digest.capacity_etas({"h:/": _cap_series(80.0, 0.0, 14)}) == {}
+    noise = [{"ts": 1_700_000_000 + i * 4 * 3600, "pct": 79 + (i % 3) * 0.4}
+             for i in range(42)]
+    assert digest.capacity_etas({"h:/": noise}) == {}
+    assert digest.capacity_etas({"h:/": [{"ts": i, "pct": i} for i in range(5)]}) == {}
+
+
+def test_capacity_sample_appends_retains_and_mode(tmp_path):
+    """D32 : sampler — append par (host,mount), rétention 21 j, dir 2770."""
+    import json, os, stat
+    rep = {"hosts": {"vm-a": {"disks": [{"mount": "/", "use_pct": 60}]}},
+           "hub": {"disks": [{"mount": "/data", "use_pct": 45}]}}
+    t0 = 1_700_000_000
+    digest.capacity_sample(str(tmp_path), rep, now=t0)
+    digest.capacity_sample(str(tmp_path), rep, now=t0 + 3600)
+    s = json.loads((tmp_path / "_capacity" / "samples.json").read_text())
+    assert len(s["vm-a|/"]) == 2 and len(s["hub|/data"]) == 2
+    # point plus vieux que la rétention (21 j) → évincés, seul le nouveau reste
+    digest.capacity_sample(str(tmp_path), rep, now=t0 + 22 * 86400)
+    s = json.loads((tmp_path / "_capacity" / "samples.json").read_text())
+    assert len(s["vm-a|/"]) == 1
+    assert s["vm-a|/"][0]["ts"] == t0 + 22 * 86400
+    assert stat.S_IMODE(os.stat(tmp_path / "_capacity").st_mode) == 0o2770
+
+
+def test_attach_capacity_and_diff_new_cleared(tmp_path):
+    """D32 : attach_capacity par host + diff new/cleared sous 7 jours."""
+    import json
+    samples = {"vm-a|/": _cap_series(79.0, 2.0, 3),    # → warn dans ~1 j
+               "vm-b|/": _cap_series(70.0, 0.1, 14)}   # → 120 j (pas d'alerte)
+    (tmp_path / "_capacity").mkdir()
+    (tmp_path / "_capacity" / "samples.json").write_text(json.dumps(samples))
+    curr = digest.attach_capacity(
+        {"hosts": {"vm-a": {"disks": [{"mount": "/", "use_pct": 84}]},
+                   "vm-b": {"disks": [{"mount": "/", "use_pct": 73}]}}},
+        str(tmp_path))
+    assert curr["hosts"]["vm-a"]["capacity"][0]["warn_days"] < 7
+    assert curr["hosts"]["vm-b"]["capacity"][0]["warn_days"] > 30
+    # new : vm-a passe sous le seuil (absent au run précédent)
+    d = digest.diff_reports({"hosts": {"vm-a": {"capacity": []},
+                                       "vm-b": {"capacity": curr["hosts"]["vm-b"]["capacity"]}}},
+                            curr)
+    assert len(d["new_capacity_alerts"]) == 1
+    assert d["new_capacity_alerts"][0]["host"] == "vm-a"
+    assert not d["cleared_capacity_alerts"]
+    # cleared : vm-a repasse au-dessus (courant sans prévision sous 7 j)
+    d2 = digest.diff_reports(curr,
+                             {"hosts": {"vm-a": {"capacity": []},
+                                        "vm-b": {"capacity": curr["hosts"]["vm-b"]["capacity"]}}})
+    assert d2["cleared_capacity_alerts"][0]["host"] == "vm-a"
+    assert not d2["new_capacity_alerts"]
+    # inchangé sous le seuil → pas rebramé
+    d3 = digest.diff_reports(curr, curr)
+    assert d3["new_capacity_alerts"] == [] and d3["cleared_capacity_alerts"] == []
+
+
+def test_render_summary_capacity_lines():
+    diff = {"new_hosts": [], "gone_hosts": [], "new_risks": [], "gone_risks": [],
+            "state_changes": [], "new_disk_alerts": [], "cleared_disk_alerts": [],
+            "reboot_changes": [], "new_critical_high": 0, "new_down": 0,
+            "new_capacity_alerts": [{"host": "vm-a", "mount": "/", "pct": 84,
+                                     "rate": 2.0, "warn_days": 1.0, "crit_days": 6.0}],
+            "cleared_capacity_alerts": []}
+    s = digest.render_summary({"hosts": {}}, diff)
+    assert "CAPACITY vm-a:/ → 85 % dans ~1 j" in s
+    assert "no change" not in s
+    # sans nouvelle prévision → pas de ligne, no change préservé
+    diff["new_capacity_alerts"] = []
+    assert "no change since last report." in digest.render_summary({"hosts": {}}, diff)

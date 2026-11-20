@@ -131,3 +131,11 @@ def test_notable_reboot_clear_only():
     """La levée seule ne stage pas le rapport (l'alerte de levée du notifieur
     santé l'a déjà signalée)."""
     assert report_mail._notable({"reboot_changes": [{"host": "a", "from": True, "to": False}]}) is False
+
+
+def test_notable_new_capacity_alerts():
+    """D32 : une prévision sous le seuil d'alerte est notable ; les
+    cleared_capacity_alerts, non."""
+    assert report_mail._notable({"new_capacity_alerts": [{"host": "vm-a"}]})
+    assert not report_mail._notable({"cleared_capacity_alerts": [{"host": "vm-a"}]})
+    assert not report_mail._notable({})
