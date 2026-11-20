@@ -172,8 +172,39 @@ def _audit_id(item: dict, path: str) -> str:
     return os.path.splitext(os.path.basename(path))[0]
 
 
+# Contrat de mode du data-dir d'alertes : 2770 (rwxr-s---). Le groupe
+# watchtower DOIT écrire — l'agent (user hermes, via `sg watchtower`)
+# écrit le heartbeat et les items pending, les timers tournent en
+# watchtower. Un dossier créé à la volée par `makedirs` sans mode, sous
+# UMask=027 des unités, atterrit en 750 : le heartbeat est bloqué et le
+# repli « LLM indispo → mail classique » est PERMANENT (incident
+# 2026-11-20, le tri agent du gated-delivery contourné).
+_ALERTS_DIR_MODE = 0o2770
+
+
+def ensure_dir(path: str, mode: int = _ALERTS_DIR_MODE) -> None:
+    """Crée le dossier ET converge son mode (auto-réparation). Chaque
+    niveau manquant jusqu'à `path` est créé puis réglé à `mode` — y
+    compris `path` s'il existe déjà avec un autre mode (couvre un 750
+    hérité sans re-deploy manuel). `path` existant avec le bon mode =
+    no-op. Erreur (chmod refuso) → warn, JAMAIS d'exception (contrat :
+    le timer et la CLI agent ne s'arrêtent pas)."""
+    missing = []
+    cur = path
+    while cur and not os.path.isdir(cur):
+        missing.append(cur)
+        cur = os.path.dirname(cur)
+    os.makedirs(path, exist_ok=True)
+    for d in dict.fromkeys(missing + [path]):
+        try:
+            if (os.stat(d).st_mode & 0o7777) != mode:
+                os.chmod(d, mode)
+        except OSError as e:
+            print(f"[warn] gate : mode {oct(mode)} sur {d} : {e}")
+
+
 def _atomic_write(path: str, payload) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    ensure_dir(os.path.dirname(path))
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
         json.dump(payload, f, ensure_ascii=False)

@@ -529,3 +529,47 @@ def test_sla_scan_mixed_items_bad_id_no_crash(tmp_path):
     assert out == ["cve-ok"] and len(sent) == 1
     assert os.path.exists(os.path.join(gate.pending_dir(str(tmp_path)),
                                        "bad.json"))
+
+
+# ------------------------------------- mode data/alerts (D27, 2026-11-20) ----
+# Incident : le timer (User=watchtower, UMask=027) a créé data/alerts à la
+# volée en 750 (makedirs sans mode) → le groupe n'écrivait pas → le
+# heartbeat agent est bloqué → le repli « LLM indispo → mail classique »
+# est permanent. Contrat : ensure_dir crée ET converge en 2770.
+
+def _under_umask_027(fn, *args, **kwargs):
+    """Unités hub : UMask=027. On reproduit le contexte de création prod."""
+    old = os.umask(0o027)
+    try:
+        return fn(*args, **kwargs)
+    finally:
+        os.umask(old)
+
+
+def test_ensure_dir_creates_nested_under_prod_umask(tmp_path):
+    d = str(tmp_path / "data")
+    os.makedirs(d)
+    _under_umask_027(gate.ensure_dir, os.path.join(d, "alerts", "pending"))
+    for sub in ("alerts", "alerts" + os.sep + "pending"):
+        assert os.stat(os.path.join(d, sub)).st_mode & 0o7777 == 0o2770
+
+
+def test_ensure_dir_converges_existing_750(tmp_path):
+    # Auto-réparation : un 750 hérité (l'incident) est corrigé au prochain
+    # passage, sans re-deploy manuel.
+    d = str(tmp_path / "data")
+    os.makedirs(os.path.join(d, "alerts"))
+    os.chmod(os.path.join(d, "alerts"), 0o750)
+    gate.ensure_dir(os.path.join(d, "alerts"))
+    assert os.stat(os.path.join(d, "alerts")).st_mode & 0o7777 == 0o2770
+
+
+def test_heartbeat_fresh_install_under_prod_umask(tmp_path):
+    # Régression complète : sur une installation fraîche (UMask 027),
+    # touch_heartbeat (via _atomic_write) crée un alerts/ group-writable
+    # et le run lit le heartbeat comme frais (agent dispo, pas de repli).
+    d = str(tmp_path / "data")
+    os.makedirs(d)
+    _under_umask_027(gate.touch_heartbeat, d, NOW)
+    assert os.stat(os.path.join(d, "alerts")).st_mode & 0o7777 == 0o2770
+    assert gate.agent_available(d, NOW) is True

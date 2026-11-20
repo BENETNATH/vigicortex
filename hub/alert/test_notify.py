@@ -477,3 +477,16 @@ def test_purge_state_corrupt_ts_no_crash(tmp_path):
                                  "k2": {"ts": 1_794_800_000.0 - 10}}}, f)
     s = notify.purge_state(notify.load_state(str(tmp_path)))
     assert "k1" in s["delivered"] and "k2" in s["delivered"]
+
+
+def test_save_state_creates_alerts_dir_2770(tmp_path):
+    # D27 : save_state (timer, UMask 027) crée data/alerts group-writable —
+    # l'agent (groupe watchtower) doit pouvoir écrire heartbeat/pending.
+    d = str(tmp_path)
+    old = os.umask(0o027)
+    try:
+        notify.save_state(d, {"delivered": {}})
+    finally:
+        os.umask(old)
+    assert os.stat(os.path.join(d, "alerts")).st_mode & 0o7777 == 0o2770
+    assert notify.load_state(d) == {"delivered": {}}

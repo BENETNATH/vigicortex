@@ -590,6 +590,24 @@ Spécification : [specs/2026-11-19-d25-native-cve-matcher.md](specs/2026-11-19-d
 
 Spécification : [specs/2026-11-20-d26-load-mem-swap-alerts.md](specs/2026-11-20-d26-load-mem-swap-alerts.md).
 
+### D27 — Contrat de mode 2770 sur le data-dir d'alertes (20 nov. 2026)
+- **Incident** : `data/alerts/` créé à la volée par les timers
+  (`User=watchtower`, `UMask=027`, `makedirs` sans mode) → 750, le groupe
+  `watchtower` n'écrivait pas → le heartbeat agent bloqué → le repli
+  « LLM indispo → mail classique » permanent (chaque alerte en email
+  direct, le tri agent du gated-delivery contourné).
+- **Contrat** : `data/alerts/` (et `pending/`) en 2770
+  `watchtower:watchtower` — les timers écrivent en `watchtower`, l'agent
+  écrit en groupe.
+- **Mécanique** : `gate.ensure_dir(path)` — crée chaque niveau manquant et
+  **converge le mode** (y compris sur un dossier existant : auto-réparation
+  d'un 750 hérité sans re-deploy ; no-op si le mode est déjà bon ; chmod
+  refusé → warn, jamais d'exception — le timer ne s'arrête pas). Trois
+  call-sites : `gate._atomic_write` (heartbeat, pending, audit),
+  `notify.save_state`, `disk_alert.save_state`.
+
+Spécification : [specs/2026-11-20-d27-alerts-dir-mode.md](specs/2026-11-20-d27-alerts-dir-mode.md).
+
 ## Arborescence du repo
 
 ```

@@ -243,3 +243,16 @@ def test_purge_state_corrupt_ts_no_crash(tmp_path):
              "pending": {"p1": {"first": "zzz"}}}
     saved = disk_alert.purge_state(state)
     assert "k1" in saved["delivered"] and "p1" in saved["pending"]
+
+
+def test_save_state_creates_alerts_dir_2770(tmp_path):
+    # D27 : save_state du notifieur disques (timer, UMask 027) crée
+    # data/alerts group-writable — même contrat que notify/gate.
+    d = str(tmp_path)
+    old = os.umask(0o027)
+    try:
+        disk_alert.save_state(d, {"delivered": {}, "pending": {}})
+    finally:
+        os.umask(old)
+    assert os.stat(os.path.join(d, "alerts")).st_mode & 0o7777 == 0o2770
+    assert disk_alert.load_state(d) == {"delivered": {}, "pending": {}}

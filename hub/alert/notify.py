@@ -152,7 +152,7 @@ def purge_state(state: dict, now: float | None = None) -> dict:
 
 def save_state(data_dir: str, state: dict) -> None:
     p = state_path(data_dir)
-    os.makedirs(os.path.dirname(p), exist_ok=True)
+    gate.ensure_dir(os.path.dirname(p))
     tmp = p + ".tmp"
     with open(tmp, "w") as f:
         json.dump(state, f)
