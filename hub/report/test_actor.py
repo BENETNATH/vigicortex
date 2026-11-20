@@ -84,15 +84,17 @@ def test_fr_report_with_diff(tmp_path):
 def test_hub_health_lines_degraded(tmp_path):
     # D22 : la santé du hub vient de analysis/latest.json — les briques non
     # « ok » ressortent, les briques saines restent silencieuses.
+    # D25 : la sonde Vuls est remplacée par la fraîcheur des caches CVE
+    # (vulns_data : ok/stale/missing).
     dd = _data_dir(str(tmp_path))
     adir = os.path.join(dd, "analysis")
     os.makedirs(adir, exist_ok=True)
     with open(os.path.join(adir, "latest.json"), "w") as f:
-        json.dump({"hub": {"services": {"loki": "ok", "vuls": "error(URLError)",
+        json.dump({"hub": {"services": {"loki": "ok", "vulns_data": "stale",
                                         "gateway": "degraded(401)"}}}, f)
     lines = actor.hub_health_lines(dd)
     assert len(lines) == 1
-    assert "vuls error(URLError)" in lines[0]
+    assert "vulns_data stale" in lines[0]
     assert "gateway degraded(401)" in lines[0]
     assert "loki" not in lines[0]  # une brique saine ne crée pas de bruit
 
@@ -102,7 +104,7 @@ def test_hub_health_lines_all_ok_silent(tmp_path):
     adir = os.path.join(dd, "analysis")
     os.makedirs(adir, exist_ok=True)
     with open(os.path.join(adir, "latest.json"), "w") as f:
-        json.dump({"hub": {"services": {"loki": "ok", "vuls": "ok"}}}, f)
+        json.dump({"hub": {"services": {"loki": "ok", "vulns_data": "ok"}}}, f)
     assert actor.hub_health_lines(dd) == []
 
 

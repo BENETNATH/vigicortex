@@ -10,7 +10,7 @@ Group=watchtower
 UMask=027
 WorkingDirectory=/opt/watchtower/hub
 # Sortie : data/analysis/latest.json (+ previous.json pour les diffs).
-# URLs par défaut (127.0.0.1:8794/8791/8790) ; overridable via les args si besoin.
+# URLs par défaut (127.0.0.1:8794/8790) ; overridable via les args si besoin.
 ExecStart=/opt/watchtower/hub/enrollment/.venv/bin/python /opt/watchtower/hub/analysis/analyze.py run --data-dir /opt/watchtower/hub/data --out-dir /opt/watchtower/hub/data/analysis
 StandardOutput=journal
 StandardError=journal

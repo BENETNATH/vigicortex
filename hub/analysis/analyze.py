@@ -20,7 +20,8 @@ run, for diffs). Sections:
                    unknown
   logs:       signals with 4h/24h counts + verdict (aucun|bruit|attention|alerte)
   freshness:  age of the pushed data (stale data is NOT a risk by itself)
-  hub:        loki / vuls / enrollment readiness + hub disks
+  hub:        loki / enrollment / gateway readiness + freshness of the native
+              CVE caches (ST + OVAL) + hub disks
 
 Pure stdlib — runs as the `watchtower` user under systemd (15 min timer).
 Never blocks the pipeline: each section degrades to status='error' instead of
@@ -42,7 +43,6 @@ from collections import Counter
 from datetime import datetime, timezone
 
 DEFAULT_LOKI = "http://127.0.0.1:8794"
-DEFAULT_VULS = "http://127.0.0.1:8791"
 DEFAULT_ENROLL = "http://127.0.0.1:8790"
 
 SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "unknown": 9}
@@ -331,16 +331,25 @@ def log_section(host: str, query_count, query_lines) -> dict:
 
 
 # ------------------------------------------------------------------- hub ----
-def hub_section(probe, parse_df, disk_alerts) -> dict:
-    """Prêts des briques du hub (sondes HTTP) + disques du hub.
+def hub_section(probe, parse_df, disk_alerts, data_dir, now) -> dict:
+    """Prêts des briques du hub (sondes HTTP) + fraîcheur des caches CVE
+    natifs + disques du hub.
 
     D22 : cette section remplace les moniteurs Kuma (retirés). La gateway
     est sondée SANS credentials : un 401 sur /loki/ready prouve qu'elle
     répond ET que l'auth basic est active (c'est l'état sain attendu).
+
+    D25 : le serveur Vuls est retiré — la sonde 8791 est remplacée par la
+    fraîcheur des caches de données (data_dir/_cve/ : st.json +
+    oval_<codename>.json), peuplés par watchtower-vulns-data-refresh (swap
+    atomique : le mtime est le témoin du dernier fetch réussi) :
+    - ok      : tous les caches présents, âge ≤ max_age ;
+    - stale   : au moins un cache présent, âge > max_age ;
+    - missing : au moins un cache absent (âge None).
+    Le détail des âges (heures) est porté par vulns_data_ages.
     """
     out = {}
     for key, url, ok_codes in (("loki", "/ready", (200,)),
-                               ("vuls", "/", None),
                                ("enrollment", "/client/manifest", (401, 200)),
                                ("gateway", "/loki/ready", (401, 200))):
         try:
@@ -348,14 +357,38 @@ def hub_section(probe, parse_df, disk_alerts) -> dict:
             out[key] = "ok" if (ok_codes is None or code in ok_codes) else f"degraded({code})"
         except Exception as e:
             out[key] = f"error({type(e).__name__})"
+    vulns_data_ages = {}
+    try:
+        vulns_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "vulns")
+        import sys as _sys
+        if vulns_path not in _sys.path:
+            _sys.path.insert(0, vulns_path)
+        import cve_data  # noqa: E402
+        import ovaldata  # noqa: E402
+        ages_s = {"debian-st": cve_data.age_s(data_dir, now)}
+        for cn in ovaldata.DEFAULT_CODENAMES:
+            ages_s[f"ubuntu-{cn}"] = ovaldata.age_s(data_dir, cn, now)
+        max_ages = {"debian-st": cve_data.DEFAULT_MAX_AGE_S,
+                    **{f"ubuntu-{cn}": ovaldata.DEFAULT_MAX_AGE_S
+                       for cn in ovaldata.DEFAULT_CODENAMES}}
+        if any(a is None for a in ages_s.values()):
+            out["vulns_data"] = "missing"
+        elif any(a > max_ages[k] for k, a in ages_s.items()):
+            out["vulns_data"] = "stale"
+        else:
+            out["vulns_data"] = "ok"
+        vulns_data_ages = {k: (None if a is None else round(a / 3600, 1))
+                           for k, a in ages_s.items()}
+    except Exception as e:
+        out["vulns_data"] = f"error({type(e).__name__})"
     try:
         df_text = subprocess.run(["df", "-P"], capture_output=True, text=True,
                                  timeout=10).stdout
         disks = parse_df(df_text)
     except Exception:
         disks = []
-    return {"status": "ok", "services": out, "disks": disks,
-            "disk_alerts": disk_alerts(disks)}
+    return {"status": "ok", "services": out, "vulns_data_ages": vulns_data_ages,
+            "disks": disks, "disk_alerts": disk_alerts(disks)}
 
 
 def _default_probe(url: str):
@@ -390,7 +423,8 @@ def build_report(data_dir: str, now_ns: int, now_ts: float,
         parse_df = lambda _text: []
         disk_alerts = lambda _disks: []
     return {"generated_at": datetime.fromtimestamp(now_ts, timezone.utc).isoformat(),
-            "hosts": hosts, "hub": hub_section(probe or _default_probe, parse_df, disk_alerts)}
+            "hosts": hosts, "hub": hub_section(probe or _default_probe, parse_df,
+                                               disk_alerts, data_dir, now_ts)}
 
 
 def diff_reports(prev: dict | None, curr: dict) -> dict:
@@ -482,7 +516,6 @@ def main(argv=None) -> int:
     p.add_argument("--data-dir", required=True)
     p.add_argument("--out-dir", required=True)
     p.add_argument("--loki-url", default=DEFAULT_LOKI)
-    p.add_argument("--vuls-url", default=DEFAULT_VULS)
     p.add_argument("--enroll-url", default=DEFAULT_ENROLL)
     args = ap.parse_args(argv)
 
@@ -510,7 +543,7 @@ def main(argv=None) -> int:
         return out
 
     def probe(key, url_path):
-        base = {"loki": args.loki_url, "vuls": args.vuls_url,
+        base = {"loki": args.loki_url,
                 "enrollment": args.enroll_url,
                 "gateway": os.environ.get("WATCHTOWER_GATEWAY_URL",
                                           "http://127.0.0.1:8792")}[key]

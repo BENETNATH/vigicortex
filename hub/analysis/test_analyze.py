@@ -284,3 +284,76 @@ def test_diff_and_summary(tmp_path):
     assert "new host" in s
     assert "new actionable CVE" in s
     assert "enospc" in s
+
+
+# ------------------------------------------------------------------- hub ----
+def _probe_ok(calls=None):
+    def probe(key, url):
+        if calls is not None:
+            calls.append(key)
+        return 200, ""
+    return probe
+
+
+def _mk_cve_caches(data_dir, now, st_age_h=None, oval_ages=None):
+    """Caches factices hub/data/_cve/ (st.json + oval_<codename>.json),
+    mtimes posés — même contrat de fraîcheur que watchtower-vulns-data-refresh."""
+    cve = os.path.join(data_dir, "_cve")
+    os.makedirs(cve, exist_ok=True)
+    if st_age_h is not None:
+        p = os.path.join(cve, "st.json")
+        with open(p, "w") as f:
+            f.write("{}")
+        t = now - st_age_h * 3600
+        os.utime(p, (t, t))
+    for cn, age_h in (oval_ages or {}).items():
+        p = os.path.join(cve, f"oval_{cn}.json")
+        with open(p, "w") as f:
+            f.write("{}")
+        t = now - age_h * 3600
+        os.utime(p, (t, t))
+
+
+def test_hub_section_vulns_data_ok(tmp_path):
+    """D25 : plus de sonde Vuls — le verdict vulns_data vient de la fraîcheur
+    des caches CVE natifs. Tous présents et frais (≤ max_age) → ok, et la
+    sonde HTTP « vuls » n'existe plus (3 sondes seulement)."""
+    now = time.time()
+    d = str(tmp_path)
+    _mk_cve_caches(d, now, st_age_h=1.0,
+                   oval_ages={"focal": 2.0, "jammy": 3.0, "noble": 4.0})
+    calls = []
+    sec = analyze.hub_section(_probe_ok(calls), lambda _t: [], lambda _ds: [], d, now)
+    assert sec["services"]["vulns_data"] == "ok"
+    assert "vuls" not in sec["services"]
+    assert calls == ["loki", "enrollment", "gateway"]
+    assert sec["vulns_data_ages"] == {"debian-st": 1.0, "ubuntu-focal": 2.0,
+                                      "ubuntu-jammy": 3.0, "ubuntu-noble": 4.0}
+
+
+def test_hub_section_vulns_data_stale(tmp_path):
+    """Au moins un cache présent mais âge > max_age (24 h) → stale ; le
+    détail des âges (heures, 1 décimale) reste cohérent."""
+    now = time.time()
+    d = str(tmp_path)
+    _mk_cve_caches(d, now, st_age_h=49.0,
+                   oval_ages={"focal": 1.0, "jammy": 1.0, "noble": 1.0})
+    sec = analyze.hub_section(_probe_ok(), lambda _t: [], lambda _ds: [], d, now)
+    assert sec["services"]["vulns_data"] == "stale"
+    assert sec["vulns_data_ages"]["debian-st"] == 49.0
+    assert sec["vulns_data_ages"]["ubuntu-focal"] == 1.0
+
+
+def test_hub_section_vulns_data_missing(tmp_path):
+    """Au moins un cache absent (âge None) → missing ; None dans le détail,
+    sources complètes (debian-st + un par codename)."""
+    now = time.time()
+    d = str(tmp_path)
+    _mk_cve_caches(d, now, st_age_h=1.0,
+                   oval_ages={"focal": 1.0, "jammy": 1.0})  # noble absent
+    sec = analyze.hub_section(_probe_ok(), lambda _t: [], lambda _ds: [], d, now)
+    assert sec["services"]["vulns_data"] == "missing"
+    ages = sec["vulns_data_ages"]
+    assert ages["debian-st"] == 1.0
+    assert ages["ubuntu-noble"] is None
+    assert set(ages) == {"debian-st", "ubuntu-focal", "ubuntu-jammy", "ubuntu-noble"}

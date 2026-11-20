@@ -157,8 +157,10 @@ rebram.
   `WATCHTOWER_DISK_CRIT_PCT` (95 %). L'alerte part **au franchissement**,
   pas à chaque run tant que le niveau ne change pas.
 - **CVE** — nouveaux risques critical/high par cible, niveau par package.
-- **Santé hub** — l'analyseur 15 min sonde loki/vuls/enrollment/gateway (D22 :
-  remplace les moniteurs Kuma, retirés) ; l'acteur rend les briques dégradées.
+- **Santé hub** — l'analyseur 15 min sonde loki/enrollment/gateway + fraîcheur
+  des caches CVE (ST + OVAL, max_age 24 h) (D22 : remplace les moniteurs Kuma,
+  retirés ; D25 : la sonde Vuls est remplacée par la fraîcheur des caches) ;
+  l'acteur rend les briques dégradées.
 - **État services** — transitions up → down (et retour).
 
 L'acteur rédige le rapport FR (sections par cible + « Hub de supervision »)
@@ -481,8 +483,9 @@ l'.env Hermes (même serveur/expéditeur/mot de passe que l'email de Hermes,
 Kuma tournait depuis le début **sans aucun moniteur créé** (kuma-init ne
 faisait que admin + clé API) : ~300 Mo de RAM pour zére valeur. La santé
 des briques du hub est désormais portée par **l'analyseur 15 min**
-(`analyze.py`, section `hub` : sondes HTTP loki/vuls/enrollment/gateway —
-la gateway répond 401 sans creds, c'est l'état sain attendu), rendue par
+(`analyze.py`, section `hub` : sondes HTTP loki/enrollment/gateway + fraîcheur
+des caches CVE (ST + OVAL, max_age 24 h) — la gateway répond 401 sans creds,
+c'est l'état sain attendu), rendue par
 l'acteur (`hub_health_lines`) depuis `data/analysis/latest.json`. Conséquences :
 `kuma-init.py` supprimé, port 8793 libéré, secrets `WT_KUMA_*` retirés,
 `requirements.txt` allégé (python-socketio/websocket-client retirés,

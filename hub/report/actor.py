@@ -32,7 +32,9 @@ SEV_FR = {"critical": "critical", "high": "high", "medium": "medium", "low": "lo
 
 def hub_health_lines(data_dir: str) -> list[str]:
     """Santé des briques du hub depuis data/analysis/latest.json (D22 :
-    l'analyseur 15 min sonde loki/vuls/enrollment/gateway — Kuma retiré).
+    l'analyseur 15 min sonde loki/enrollment/gateway + fraîcheur des caches
+    CVE (ST + OVAL, max_age 24 h) — Kuma retiré ; D25 : la sonde Vuls est
+    remplacée par vulns_data ok/stale/missing).
     Silencieux si tout est ok ou si l'analyse est absente (jamais fatal)."""
     p = os.path.join(data_dir, "analysis", "latest.json")
     try:
