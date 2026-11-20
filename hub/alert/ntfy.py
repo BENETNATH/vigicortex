@@ -2,7 +2,10 @@
 """Canal de repli ntfy (D30) — serveur public ntfy.sh, POST HTTPS simple.
 
 Chaine de livraison : email (mail.py, primaire) → ntfy (SI configuré) →
-Matrix (matrix.py). Ce module est appelé par channels.fallback_post().
+Matrix (matrix.py) dernier recours. Ce module est appelé par
+channels.deliver_parallel() — EN PARALLÈLE de l'email (D33) : les deux
+partent toujours, un serveur mail peut accepter (250) sans livrer, sans
+bounce — une chaine de repli ne se déclencherait jamais.
 
 Variables d'env (alert.env, synchronisées par hub-deploy.sh depuis l'.env
 Hermes) :

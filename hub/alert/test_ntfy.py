@@ -1,11 +1,13 @@
-"""Tests du canal ntfy (hub/alert/ntfy.py) et de la chaine de repli
-(hub/alert/channels.py) — D30.
+"""Tests du canal ntfy (hub/alert/ntfy.py) et de la livraison parallèle
+(hub/alert/channels.py) — D30 puis D33.
 
 ntfy.sh (serveur public) : POST texte plain vers /<topic>, headers
-Title/Priority. Le topic EST la credential (long, aléatoire). Chaine de
-repli : ntfy (si NTFY_TOPIC) → Matrix ; tous down → exception (le caller
-garde l'item pending). Jamais de réseau réel : urlopen/matrix.post sont
-injectés.
+Title/Priority. Le topic EST la credential (long, aléatoire). D33 :
+email + ntfy partent EN PARALLÈLE (un serveur mail peut accepter 250
+sans livrer, sans bounce — un repli conditionnel ne se déclencherait
+jamais) ; Matrix = dernier recours si les deux lèvent ; tous down →
+liste vide (le caller garde l'item pending). Jamais de réseau réel :
+urlopen/matrix.post sont injectés.
 """
 import json
 import sys
@@ -98,46 +100,69 @@ def test_ntfy_configured():
         del os.environ["NTFY_TOPIC"]
 
 
-# ------------------------------------------------ chaine de repli (D30) ----
+# ---------------------------------------- livraison parallèle (D33) ----
 def _spy_matrix(monkeypatch):
     calls = []
     monkeypatch.setattr(matrix, "post", lambda text, subject="watchtower": calls.append(text))
     return calls
 
 
-def test_fallback_ntfy_first_when_configured(tmp_path, monkeypatch):
+def test_parallel_both_sent_when_both_ok(tmp_path, monkeypatch):
+    """D33 : email OK + ntfy configuré → les DEUX partent (pas une chaine)."""
     monkeypatch.setenv("NTFY_TOPIC", TOPIC)
     mx = _spy_matrix(monkeypatch)
-    ntfy_calls = []
-    monkeypatch.setattr(ntfy, "post", lambda text, subject="Watchtower": ntfy_calls.append(text))
-    channels.fallback_post("alerte A", "Watchtower")
-    assert ntfy_calls == ["alerte A"] and mx == []  # Matrix jamais tenté
+    sent = []
+    monkeypatch.setattr(ntfy, "post", lambda text, subject="Watchtower": sent.append(text))
+    via = channels.deliver_parallel(lambda t, s: None, "alerte", "Watchtower")
+    assert via == ["smtp", "ntfy"]
+    assert sent == ["alerte"] and mx == []  # Matrix jamais tenté
 
 
-def test_fallback_ntfy_down_then_matrix(tmp_path, monkeypatch):
+def test_parallel_email_down_ntfy_still_sends(tmp_path, monkeypatch):
+    """D33 : email down → ntfy part quand même (parallèle), pas de matrix."""
     monkeypatch.setenv("NTFY_TOPIC", TOPIC)
     mx = _spy_matrix(monkeypatch)
-    def down(text, subject="Watchtower"):
+    sent = []
+    monkeypatch.setattr(ntfy, "post", lambda text, subject="Watchtower": sent.append(text))
+    def down(t, s):
+        raise OSError("SMTP a accepté mais perdra sans bounce")
+    via = channels.deliver_parallel(down, "alerte")
+    assert via == ["ntfy"]
+    assert sent == ["alerte"] and mx == []
+
+
+def test_parallel_ntfy_down_email_ok(tmp_path, monkeypatch):
+    """D33 : ntfy down, email OK → email seul, pas de matrix."""
+    monkeypatch.setenv("NTFY_TOPIC", TOPIC)
+    mx = _spy_matrix(monkeypatch)
+    def down(t, s):
         raise OSError("ntfy down")
-    monkeypatch.setattr(ntfy, "post", down)
-    channels.fallback_post("alerte B")
-    assert mx == ["alerte B"]  # la chaine retombe sur Matrix
+    via = channels.deliver_parallel(lambda t, s: None, "alerte", ntfy_fn=down)
+    assert via == ["smtp"] and mx == []
 
 
-def test_fallback_ntfy_unconfigured_goes_to_matrix(tmp_path, monkeypatch):
+def test_parallel_all_down_last_resort_matrix(tmp_path, monkeypatch):
+    """D33 : email + ntfy down → matrix dernier recours."""
+    monkeypatch.setenv("NTFY_TOPIC", TOPIC)
+    mx = _spy_matrix(monkeypatch)
+    def down(t, s):
+        raise OSError("down")
+    via = channels.deliver_parallel(down, "alerte", ntfy_fn=down)
+    assert via == ["matrix"] and mx == ["alerte"]
+
+
+def test_parallel_all_down_returns_empty(tmp_path, monkeypatch):
+    """D33 : tous les canaux down → liste vide (le caller garde pending)."""
+    monkeypatch.setenv("NTFY_TOPIC", TOPIC)
+    def down(t, s):
+        raise OSError("down")
+    via = channels.deliver_parallel(down, "alerte", ntfy_fn=down, last_resort_fn=down)
+    assert via == []
+
+
+def test_parallel_ntfy_unconfigured_skipped(tmp_path, monkeypatch):
+    """D33 : pas de NTFY_TOPIC → le canal ntfy n'est pas tenté (ni averti)."""
     monkeypatch.delenv("NTFY_TOPIC", raising=False)
     mx = _spy_matrix(monkeypatch)
-    channels.fallback_post("alerte C")
-    assert mx == ["alerte C"]
-
-
-def test_fallback_all_down_raises(tmp_path, monkeypatch):
-    monkeypatch.setenv("NTFY_TOPIC", TOPIC)
-    def down_n(text, subject="Watchtower"):
-        raise OSError("ntfy down")
-    def down_m(text, subject="watchtower"):
-        raise OSError("matrix down")
-    monkeypatch.setattr(ntfy, "post", down_n)
-    monkeypatch.setattr(matrix, "post", down_m)
-    with pytest.raises(OSError):
-        channels.fallback_post("alerte D")
+    via = channels.deliver_parallel(lambda t, s: None, "alerte")
+    assert via == ["smtp"] and mx == []

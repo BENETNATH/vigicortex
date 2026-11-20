@@ -167,13 +167,13 @@ def save_state(data_dir: str, state: dict) -> None:
 
 
 # ----------------------------------------------------------------- canaux ------
-def matrix_post(text: str) -> None:
-    """Repli (D21, chaine D30) : publie le texte via la chaine ntfy →
-    Matrix. Lève si tous les canaux de repli sont down / non configurés.
-    (Optionnel — absent des env, le repli est inactif.) Utilisé par
-    sla_scan (filet de sécurité)."""
-    from channels import fallback_post
-    fallback_post(text)
+def matrix_post(text: str, subject: str = "Watchtower") -> None:
+    """Dernier recours (D33) : Matrix (D21) — tenté seulement si l'email ET
+    ntfy lèvent. ntfy n'est plus dans la chaine : c'est un canal EN
+    PARALLÈLE de l'email (channels.deliver_parallel). (Optionnel — absent
+    des env, inactif.) Utilisé par sla_scan (filet de sécurité)."""
+    from channels import matrix_post as _matrix_post
+    _matrix_post(text, subject)
 
 
 def smtp_send(text: str, subject: str) -> None:
@@ -183,22 +183,15 @@ def smtp_send(text: str, subject: str) -> None:
 
 
 def _send_direct(body: str, subject: str, send_fn, fallback_post_fn) -> str | None:
-    """Envoi direct (repli « LLM indispo → mail classique ») : email d'abord,
-    repli ntfy/Matrix (D30). Pas d'item pending ici (l'alerte n'est pas
-    stagiée) : si tous les canaux lèvent, renvoie None (le run suivant
-    re-tente — dedup host|CVE). Renvoie via ("smtp"/"fallback") ou None
-    (canaux down)."""
-    try:
-        send_fn(body, subject)
-        return "smtp"
-    except Exception as e:
-        print(f"[warn] notify: email (direct) : {e}")
-        try:
-            fallback_post_fn(body)
-            return "fallback"
-        except Exception as e2:
-            print(f"[warn] notify: repli (direct) : {e2}")
-            return None
+    """Envoi direct (repli « LLM indispo → mail classique »), D33 :
+    email + ntfy EN PARALLÈLE, Matrix (fallback_post_fn) dernier recours.
+    Pas d'item pending ici (l'alerte n'est pas stagiée) : si tous les
+    canaux lèvent, renvoie None (le run suivant re-tente — dedup host|CVE).
+    Renvoie via ("smtp", "ntfy", "matrix", "smtp+ntfy") ou None."""
+    import channels
+    via_list = channels.deliver_parallel(send_fn, body, subject,
+                                         last_resort_fn=fallback_post_fn)
+    return "+".join(via_list) if via_list else None
 
 
 # ------------------------------------------------------------------ run ----
@@ -208,8 +201,8 @@ def run(data_dir: str, dry_run: bool = False, fallback_post_fn=None,
     consolidé (en attente de revue agent), puis sla_scan (filet de
     sécurité : items non révisés depuis > SLA ou critical → envoi
     automatique avec la mention). Les canaux (smtp_send_fn /
-    fallback_post_fn) ne servent QUE au sla_scan — l'item stagié n'est pas
-    envoyé ici.
+    fallback_post_fn = dernier recours Matrix) ne servent QUE au sla_scan
+    et à l'envoi direct — l'item stagié n'est pas envoyé ici.
 
     Retourne 0 (y compris « rien à signaler ») ; la livraison échouée n'est
     pas une erreur de run (le gate retrye au run suivant, c'est le design)."""

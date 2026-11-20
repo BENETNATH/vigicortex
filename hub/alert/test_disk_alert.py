@@ -2,9 +2,9 @@
 
 Couvre : warn (85 %) stagié en item gate (critical: false, aucun canal
 appelé, dedup niveau), critical (95 %) envoyé IMMÉDIATEMENT (jamais gated,
-audit reviewed_by "direct"), repli Matrix, retry canal down des envois
-directs (disk_state pending, cap 24 h), levées envoyées directement (info,
-pas un alerte, pas stagié), escalade/dé-escalade, dry-run, rétention.
+audit reviewed_by "direct", ntfy en parallèle (D33) + Matrix dernier
+recours, retry canal down des envois directs (disk_state pending, cap
+24 h), levées envoyées directement (info, pas un alerte, pas stagié), escalade/dé-escalade, dry-run, rétention.
 Le capteur (current_alerts) est monkeypatché : on teste la logique d'état/
 livraison, pas le df réel. Canaux TOUJOURS injectés — jamais de vrai SMTP.
 """
@@ -60,7 +60,7 @@ class _Matrix:
         self.fail = fail
         self.calls = []
 
-    def __call__(self, text):
+    def __call__(self, text, subject):
         if self.fail:
             raise OSError("Matrix down")
         self.calls.append(text)
@@ -112,11 +112,26 @@ def test_critical_sent_immediately_audit_direct(tmp_path, monkeypatch):
     assert st["pending"] == {}
 
 
-def test_critical_smtp_fail_matrix_fallback(tmp_path, monkeypatch):
+def test_critical_smtp_fail_matrix_last_resort(tmp_path, monkeypatch):
+    """D33 : email down + ntfy non configuré → Matrix dernier recours."""
     _patch(monkeypatch, {("vm-a", "/data"): _alert("/data", 96, "critical")})
     disk_alert.run(str(tmp_path), smtp_send_fn=_SMTP(fail=True), fallback_post_fn=_Matrix())
     audit = gate.load_audit(str(tmp_path))
-    assert audit["delivered"]["vm-a|/data"]["via"] == "fallback"
+    assert audit["delivered"]["vm-a|/data"]["via"] == "matrix"
+
+
+def test_critical_email_and_ntfy_parallel(tmp_path, monkeypatch):
+    """D33 : email OK + ntfy configuré → les deux partent (smtp+ntfy)."""
+    import ntfy
+    _patch(monkeypatch, {("vm-a", "/data"): _alert("/data", 96, "critical")})
+    sent = []
+    monkeypatch.setenv("NTFY_TOPIC", "wt-test-parallel-topic")
+    monkeypatch.setattr(ntfy, "post", lambda text, subject="Watchtower": sent.append(text))
+    smtp = _SMTP()
+    disk_alert.run(str(tmp_path), smtp_send_fn=smtp, fallback_post_fn=_Matrix())
+    audit = gate.load_audit(str(tmp_path))
+    assert audit["delivered"]["vm-a|/data"]["via"] == "smtp+ntfy"
+    assert len(smtp.sent) == 1 and len(sent) == 1
 
 
 def test_critical_both_down_pending_then_recovers(tmp_path, monkeypatch):

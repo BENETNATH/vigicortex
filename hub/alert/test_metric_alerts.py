@@ -58,7 +58,7 @@ class _Matrix:
         self.fail = fail
         self.calls = []
 
-    def __call__(self, text):
+    def __call__(self, text, subject):
         if self.fail:
             raise OSError("Matrix down")
         self.calls.append(text)

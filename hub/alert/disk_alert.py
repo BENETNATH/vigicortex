@@ -32,7 +32,7 @@ métriques) :
               — retry des ENVOIS DIRECTS (critiques/levées) dont le canal a
               échoué (cap 24 h, abandonné + log ; le pending par item des
               alertes warn vit dans gate.py).
-Repli Matrix si email down (D21).
+Repli email + ntfy en parallèle (D33), Matrix dernier recours (D21).
 
 Seuils : WATCHTOWER_DISK_WARN_PCT (défaut 85), WATCHTOWER_DISK_CRIT_PCT (95) —
 MÊME liste de pseudo-FS/loop que le collecteur et le digest ; charge :
@@ -410,7 +410,7 @@ def run(data_dir: str, dry_run: bool = False, smtp_send_fn=None,
     if smtp_send_fn is None:
         smtp_send_fn = lambda text, subject: mail.send(subject, text, level="warn")
     if fallback_post_fn is None:
-        from channels import fallback_post as _fallback_post
+        from channels import matrix_post as _fallback_post
         fallback_post_fn = _fallback_post
 
     now = now if now is not None else _now_s()
@@ -507,17 +507,10 @@ def run(data_dir: str, dry_run: bool = False, smtp_send_fn=None,
     # critical + levées → envoi immédiat (jamais gated) + audit "direct".
     if criticals or cleared:
         subject, text = build_message(criticals, cleared)
-        via = None
-        try:
-            smtp_send_fn(text, subject)
-            via = "smtp"
-        except Exception as e:
-            print(f"[warn] email : {e}")
-            try:
-                fallback_post_fn(text)
-                via = "fallback"
-            except Exception as e2:
-                print(f"[warn] repli ntfy/Matrix : {e2}")
+        import channels
+        via_list = channels.deliver_parallel(
+            smtp_send_fn, text, subject, last_resort_fn=fallback_post_fn)
+        via = "+".join(via_list) if via_list else None
         if via:
             for k, a in criticals.items():
                 what, detail = _alert_line_parts(a)

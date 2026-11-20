@@ -1,8 +1,9 @@
 """Unit tests du gate de livraison — le passage par l'agent (hub/alert/gate.py).
 
 Couvre : stage (item JSON atomique dans pending/) / list_pending (tri,
-défensif) / deliver (SMTP primaire, repli Matrix, audit reviewed_by "agent",
-suppression du pending) / dismiss (audit + raison tracée) / sla_scan
+défensif) / deliver (email + ntfy en parallèle, Matrix dernier recours,
+audit reviewed_by "agent", suppression du pending) / dismiss (audit +
+raison tracée) / sla_scan
 (critical immédiat, âge > SLA_S par défaut 7200 s, override env, mention
 « non révisé par l'agent (SLA) ») / retry canal down (attempts + 1, item
 reste pending) / cap 24 h (abandonné + log) / audit + rétention 7 j
@@ -36,7 +37,7 @@ class _Matrix:
         self.fail = fail
         self.calls = []
 
-    def __call__(self, text):
+    def __call__(self, text, subject):
         if self.fail:
             raise OSError("Matrix down")
         self.calls.append(text)
@@ -119,15 +120,36 @@ def test_deliver_smtp_audit_agent(tmp_path):
     assert audit["dismissed"] == {}
 
 
-def test_deliver_matrix_fallback(tmp_path):
+def test_deliver_matrix_last_resort(tmp_path):
+    """D33 : email + ntfy (non configuré) down → Matrix dernier recours."""
     dd = str(tmp_path)
     iid = _stage(dd)
     item = gate.list_pending(dd)[0]
     rc = _Matrix()
     via = gate.deliver(dd, item, send_fn=_SMTP(fail=True), fallback_post_fn=rc, now=NOW + 1)
-    assert via == "fallback" and len(rc.calls) == 1
+    assert via == "matrix" and len(rc.calls) == 1
     audit = gate.load_audit(dd)
-    assert audit["delivered"][iid]["via"] == "fallback"
+    assert audit["delivered"][iid]["via"] == "matrix"
+    assert gate.list_pending(dd) == []
+
+
+def test_deliver_email_and_ntfy_parallel(tmp_path, monkeypatch):
+    """D33 : email OK + ntfy configuré → les deux partent, via "smtp+ntfy"
+    (le succès de l'un ne dispense pas l'autre)."""
+    import ntfy
+    dd = str(tmp_path)
+    iid = _stage(dd)
+    item = gate.list_pending(dd)[0]
+    smtp, rc = _SMTP(), _Matrix()
+    sent = []
+    monkeypatch.setenv("NTFY_TOPIC", "wt-test-parallel-topic")
+    monkeypatch.setattr(ntfy, "post", lambda text, subject="Watchtower": sent.append(text))
+    via = gate.deliver(dd, item, send_fn=smtp, fallback_post_fn=rc, now=NOW + 1)
+    assert via == "smtp+ntfy"
+    assert len(smtp.sent) == 1 and sent == ["corps de l'alerte"]
+    assert rc.calls == []
+    audit = gate.load_audit(dd)
+    assert audit["delivered"][iid]["via"] == "smtp+ntfy"
     assert gate.list_pending(dd) == []
 
 

@@ -7,8 +7,9 @@ disk_alert.py, rapport report_mail.py) :
   stage    : item JSON atomique dans <data>/alerts/pending/<id>.json :
              {id, kind: "cve"|"disk"|"report", hosts, subject, message
               (corps rendu), critical: bool, created_ts, attempts}
-  deliver  : envoi approuvé par l'agent — SMTP (mail.py), repli Matrix
-             (matrix.py) si down ; audit reviewed_by "agent"
+  deliver  : envoi approuvé par l'agent — email + ntfy EN PARALLÈLE (D33,
+             canaux mail.py / ntfy.py), Matrix (matrix.py) dernier recours
+             si les deux lèvent ; audit reviewed_by "agent"
   dismiss  : écarté par l'agent, raison tracée ; audit dismissed
   sla_scan : filet de sécurité — item critical OU âge > SLA_S (défaut 7200 s,
              env WATCHTOWER_ALERT_SLA_S) → envoi automatique avec la mention
@@ -331,30 +332,24 @@ def _default_send_fn(item: dict):
 def _attempt(data_dir: str, path: str, item: dict, send_fn=None,
              fallback_post_fn=None, sla: bool = False,
              now: float | None = None) -> str | None:
-    """Une tentative de livraison : email d'abord, repli ntfy/Matrix (D30).
-    Renvoie via ("smtp"/"fallback") ou None (canaux down) : l'item reste
-    pending (attempts + 1), ou est abandonné (cap 24 h, log). Le chemin
-    est celui du FICHIER lu (jamais dérivé du seul champ id JSON)."""
+    """Une tentative de livraison (D33) : email + ntfy EN PARALLÈLE
+    (ntfy si NTFY_TOPIC configuré), Matrix dernier recours si les deux
+    lèvent — fallback_post_fn = ce dernier recours (injectable). Renvoie
+    via ("smtp", "ntfy", "matrix", "smtp+ntfy") ou None (tous les canaux
+    down) : l'item reste pending (attempts + 1), ou est abandonné (cap
+    24 h, log). Le chemin est celui du FICHIER lu (jamais dérivé du seul
+    champ id JSON)."""
     now = now if now is not None else _now_s()
     if send_fn is None:
         send_fn = _default_send_fn(item)
-    if fallback_post_fn is None:
-        from channels import fallback_post
-        fallback_post_fn = fallback_post
+    import channels
     text = str(item.get("message", ""))
     if sla:
         text = f"[{SLA_TAG}]\n\n{text}"
-    via = None
-    try:
-        send_fn(text, item.get("subject", "watchtower"))
-        via = "smtp"
-    except Exception as e:
-        print(f"[warn] gate : email : {e}")
-        try:
-            fallback_post_fn(text)
-            via = "fallback"
-        except Exception as e2:
-            print(f"[warn] gate : repli ntfy/Matrix : {e2}")
+    via_list = channels.deliver_parallel(
+        send_fn, text, item.get("subject", "watchtower"),
+        last_resort_fn=fallback_post_fn)
+    via = "+".join(via_list) if via_list else None
     if via is None:
         age = now - as_num(item.get("created_ts"), now)
         if age > CAP_S:
@@ -378,7 +373,8 @@ def _abandon(path: str, item: dict, now: float, age: float) -> None:
 # ------------------------------------------------------------- actions ----
 def deliver(data_dir: str, item: dict, send_fn=None, fallback_post_fn=None,
             now: float | None = None) -> str | None:
-    """Livraison approuvée par l'agent : email, repli Matrix.
+    """Livraison approuvée par l'agent : email + ntfy en parallèle (D33),
+    Matrix dernier recours.
     Succès → audit (reviewed_by "agent") + item retiré de pending/.
     Renvoie via, ou None (canaux down : attempts + 1, ou abandon au cap ;
     item disparu du disque : rien, jamais de récréation du fichier)."""

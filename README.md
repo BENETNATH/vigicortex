@@ -704,6 +704,23 @@ Spécification : [specs/2026-11-20-d31-active-probe.md](specs/2026-11-20-d31-act
 
 Spécification : [specs/2026-11-20-d32-capacity-forecast.md](specs/2026-11-20-d32-capacity-forecast.md).
 
+### D33 — Livraison email + ntfy en parallèle (20 nov. 2026)
+- **Pourquoi** : le repli conditionnel D30 ne se déclenche que si
+  l'email LÈVE — un serveur mail peut accepter (250 OK) puis perdre le
+  message **sans bounce** : l'envoi « réussit », l'alerte est perdue.
+- **Mécanisme** : chaque livraison (deliver agent, sla_scan, envoi direct
+  CVE, disques critical/levées) appelle `channels.deliver_parallel` :
+  email ET ntfy partent TOUJOURS ensemble (ntfy si `NTFY_TOPIC`
+  configuré) ; Matrix (D21) = dernier recours seulement si les deux
+  lèvent ; tous down → l'item reste pending (retry, cap 24 h).
+- **Audit** : `via` = `smtp` / `ntfy` / `matrix` / `smtp+ntfy`
+  (remplace `smtp`/`fallback`). ntfy non configuré → sauté
+  silencieusement (comportement D20).
+- **Effet** : chaque alerte arrive en doublon (email + push téléphone) —
+  voulu : redundance contre la perte silencieuse.
+
+Spécification : [specs/2026-11-20-d33-parallel-delivery.md](specs/2026-11-20-d33-parallel-delivery.md).
+
 ## Arborescence du repo
 
 ```
