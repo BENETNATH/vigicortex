@@ -51,6 +51,11 @@ def _notable(diff) -> bool:
         return True
     if any(c.get("to") == "down" for c in diff.get("state_changes", [])):
         return True
+    # Reboot (D29) : le passage À requis est notable (obligation nouvelle) ;
+    # la levée seule ne stage pas le rapport — l'alerte de levée du notifieur
+    # santé l'a déjà signalée.
+    if any(c.get("to") for c in diff.get("reboot_changes", [])):
+        return True
     return False
 
 

@@ -253,3 +253,45 @@ def test_summary_disk_alert_lines(tmp_path):
     d = digest.diff_reports(None, rep)
     s = digest.render_summary(rep, d)
     assert "DISK warn: h:/data at 88%" in s
+
+
+def test_diff_reboot_changes():
+    """D29 : basculement needs-reboot (cibles + hub) dans les deux sens ;
+    aucun faux changement quand un côté est inconnu (metrics None)."""
+    def rep(rb_vm: bool, rb_hub: bool | None = None) -> dict:
+        curr: dict = {"hosts": {"vm-a": {"metrics": {"reboot_required": rb_vm}}}}
+        if rb_hub is not None:
+            curr["hub"] = {"disks": [], "reboot_required": rb_hub}
+        return curr
+
+    d = digest.diff_reports(rep(False, True), rep(True, True))
+    assert {"host": "vm-a", "from": False, "to": True} in d["reboot_changes"]
+    assert not [c for c in d["reboot_changes"] if c["host"] == "hub"]  # stable
+
+    d2 = digest.diff_reports(rep(True, True), rep(True, False))
+    assert {"host": "hub", "from": True, "to": False} in d2["reboot_changes"]
+    assert not [c for c in d2["reboot_changes"] if c["host"] == "vm-a"]
+
+    # inchangé → rien
+    assert digest.diff_reports(rep(False), rep(False))["reboot_changes"] == []
+    # cible sans metrics (None) → inconnu, pas de faux changement
+    d3 = digest.diff_reports({"hosts": {"vm-a": {"metrics": {"reboot_required": True}}}},
+                             {"hosts": {"vm-a": {"metrics": None}}})
+    assert d3["reboot_changes"] == []
+    # hub sans la clé (rapport ancien) → inconnu, pas de faux changement
+    d4 = digest.diff_reports({"hosts": {}, "hub": {"disks": []}},
+                             {"hosts": {}, "hub": {"disks": [], "reboot_required": True}})
+    assert d4["reboot_changes"] == []
+
+
+def test_render_summary_reboot_lines():
+    rep = {"hosts": {}}
+    diff = {"new_hosts": [], "gone_hosts": [], "new_risks": [], "gone_risks": [],
+            "state_changes": [], "new_disk_alerts": [], "cleared_disk_alerts": [],
+            "reboot_changes": [{"host": "vm-a", "from": False, "to": True},
+                               {"host": "hub", "from": True, "to": False}],
+            "new_critical_high": 0, "new_down": 0}
+    s = digest.render_summary(rep, diff)
+    assert "REBOOT vm-a: requis (correctifs non actifs)" in s
+    assert "REBOOT hub: effectué (plus requis)" in s
+    assert "no change" not in s

@@ -624,6 +624,28 @@ Spécification : [specs/2026-11-20-d27-alerts-dir-mode.md](specs/2026-11-20-d27-
 
 Spécification : [specs/2026-11-20-d28-cve-msg-single-package.md](specs/2026-11-20-d28-cve-msg-single-package.md).
 
+### D29 — Remontée « reboot requis » : alerte santé + notable du rapport (20 nov. 2026)
+- **Pourquoi** : après un `apt upgrade` sans reboot (ex. nouveau kernel),
+  le correctif n'est pas actif — le triage CVE suit le kernel CHARGÉ
+  (binaires du kernel courant, règle Vuls `runningKernelSrcPacks`), mais
+  le besoin de reboot restait invisible : la ligne « REBOOT REQUIS » du
+  rapport n'était rendue que si le rapport était déjà staged, et aucune
+  alerte n'annonçait la bascule.
+- **Alerte (notifieur D26)** : `reboot_required` (needs-reboot,
+  `metrics.latest.json` frais ≤ 1 h côté cible ; `/var/run/reboot-
+  required` local côté hub) → `warn` stagié « reboot requis — N
+  paquet(s) — correctifs non actifs » (kind sante) ; levée directe au
+  reboot (mail « reboot effectué »), cible muette → non évaluée
+  (pas de fausse levée). Bool strict : valeur malformée → rien.
+- **Rapport quotidien** : `diff_reports` détecte `reboot_changes`
+  (cibles + hub, deux sens, sans faux changement sur côté inconnu) ;
+  le passage **à requis** est « notable » → le rapport du jour part ;
+  la levée seule ne stage pas (l'alerte de levée l'a déjà signalée).
+- **Portée** : aucun changement client — le payload metrics pousse déjà
+  `reboot_required` + `reboot_required_pkgs`.
+
+Spécification : [specs/2026-11-20-d29-reboot-required.md](specs/2026-11-20-d29-reboot-required.md).
+
 ## Arborescence du repo
 
 ```

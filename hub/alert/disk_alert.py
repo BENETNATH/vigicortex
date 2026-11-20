@@ -3,7 +3,9 @@
 
 Surveille, pour les cibles (push) ET le hub (local) :
   - les partitions (disques : 85 % warn / 95 % critical par défaut),
-  - charge / mémoire / swap (load15 vs nproc, mémoire utilisée, swap).
+  - charge / mémoire / swap (load15 vs nproc, mémoire utilisée, swap),
+  - reboot requis (needs-reboot : correctifs installés mais non actifs —
+    ex. nouveau kernel non chargé ; warn, levé au reboot)..
 Trois chemins (spec 2026-11-17-gated-delivery) :
   - seuil warn (85 %)   → item STAGIÉ (gate.py, critical: false) — l'agent
                           approuve ou écarte (filet SLA 2 h) ;
@@ -73,7 +75,7 @@ MEM_CRIT_PCT = 95
 SWAP_WARN_PCT = 50
 SWAP_CRIT_PCT = 90
 METRIC_MAX_AGE_S = 3600   # metrics > 1 h = cible muette → non évaluée
-_METRIC_IDS = ("load", "mem", "swap")
+_METRIC_IDS = ("load", "mem", "swap", "reboot")
 
 
 def _now_s() -> float:
@@ -140,8 +142,8 @@ def _pct_level(pct, warn: int, crit: int) -> str | None:
 
 
 def _metric_what(metric: str) -> str:
-    return {"load": "charge (load15)", "mem": "mémoire",
-            "swap": "swap"}.get(metric, metric)
+    return {"load": "charge (load15)", "mem": "mémoire", "swap": "swap",
+            "reboot": "reboot requis"}.get(metric, metric)
 
 
 def _metric_alerts(m: dict, warn_f: float, crit_f: float,
@@ -183,12 +185,23 @@ def _metric_alerts(m: dict, warn_f: float, crit_f: float,
     if lvl:
         out.append({"metric": "swap", "level": lvl, "kind": "santé",
                     "what": _metric_what("swap"), "detail": f"{swap}% utilisée"})
+    # Reboot requis (D29) : correctifs installés mais non actifs (ex. nouveau
+    # kernel non chargé). Bool strict : une valeur malformée (chaîne, null) ne
+    # fait pas d'alerte. Levé automatiquement au reboot (champ False).
+    if m.get("reboot_required") is True:
+        pkgs = m.get("reboot_required_pkgs")
+        if isinstance(pkgs, int) and not isinstance(pkgs, bool) and pkgs >= 0:
+            detail = f"{pkgs} paquet(s) — correctifs non actifs"
+        else:
+            detail = "correctifs non actifs"
+        out.append({"metric": "reboot", "level": "warn", "kind": "santé",
+                    "what": _metric_what("reboot"), "detail": detail})
     return out
 
 
 def local_metrics() -> dict | None:
-    """Charge/mémoire/swap du HUB lui-même (la station de supervision est
-    supervisée, comme ses disques). Ne doit jamais échouer."""
+    """Charge/mémoire/swap/reboot du HUB lui-même (la station de supervision
+    est supervisée, comme ses disques). Ne doit jamais échouer."""
     try:
         loadavg = open("/proc/loadavg").read().split()
         meminfo: dict = {}
@@ -201,13 +214,20 @@ def local_metrics() -> dict | None:
                 return int(v.split()[0])
             except (IndexError, ValueError):
                 return None
+        reboot = os.path.exists("/var/run/reboot-required")
+        try:
+            rb_pkgs = len(open("/var/run/reboot-required.pkgs").read().split())
+        except OSError:
+            rb_pkgs = None
         return {"load1": float(loadavg[0]), "load5": float(loadavg[1]),
                 "load15": float(loadavg[2]),
                 "mem_total_kb": kb(meminfo.get("MemTotal", "")),
                 "mem_avail_kb": kb(meminfo.get("MemAvailable", "")),
                 "swap_total_kb": kb(meminfo.get("SwapTotal", "")),
                 "swap_free_kb": kb(meminfo.get("SwapFree", "")),
-                "nproc": os.cpu_count()}
+                "nproc": os.cpu_count(),
+                "reboot_required": reboot,
+                "reboot_required_pkgs": rb_pkgs}
     except Exception:
         return None
 
@@ -356,8 +376,14 @@ def build_message(alerts: dict, cleared: list) -> tuple[str, str]:
     if cleared:
         lines.append("LEVÉES (revenus sous le seuil) :")
         for a in sorted(cleared, key=lambda x: (str(x.get("host")), str(x.get("what")))):
-            lines.append(f"  {a.get('host')} : {a.get('what')} de nouveau sous le "
-                         f"seuil (était {a.get('was')})")
+            if a.get("what") == _metric_what("reboot"):
+                # Le reboot n'a pas de « seuil » : la levée, c'est le reboot
+                # lui-même.
+                lines.append(f"  {a.get('host')} : reboot effectué — plus de "
+                             f"reboot requis (était {a.get('was')})")
+            else:
+                lines.append(f"  {a.get('host')} : {a.get('what')} de nouveau sous le "
+                             f"seuil (était {a.get('was')})")
         lines.append("")
     kinds = sorted({a.get("kind", "disque") for a in list(alerts.values()) + cleared})
     label = " + ".join(k for k in kinds if k) or "santé"

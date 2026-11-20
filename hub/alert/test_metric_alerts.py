@@ -22,7 +22,8 @@ import gate        # noqa: E402
 
 
 def _metrics(load15: float = 0.5, nproc: int | None = 4, mem_pct: int = 20,
-             swap_pct: int | None = None):
+             swap_pct: int | None = None,
+             reboot_required: bool | None = None, reboot_pkgs: int | None = None):
     mt = 8 * 1024 * 1024  # 8 GiB
     m = {"load1": load15, "load5": load15, "load15": load15,
          "mem_total_kb": mt,
@@ -34,6 +35,10 @@ def _metrics(load15: float = 0.5, nproc: int | None = 4, mem_pct: int = 20,
         st = mt // 8  # 1 GiB
         m["swap_total_kb"] = st
         m["swap_free_kb"] = round(st * (100 - swap_pct) / 100)
+    if reboot_required is not None:
+        m["reboot_required"] = reboot_required
+    if reboot_pkgs is not None:
+        m["reboot_required_pkgs"] = reboot_pkgs
     return m
 
 
@@ -326,3 +331,98 @@ def test_dry_run_metric_sends_nothing(tmp_path, monkeypatch, capsys):
     assert gate.list_pending(str(tmp_path)) == []
     out = capsys.readouterr().out
     assert "charge (load15)" in out and "santé" in out
+
+
+# ------------------------------------------------- reboot requis (D29) ----
+def test_reboot_sensor_strict_bool():
+    """Bool strict : True → warn (détail avec le compteur de paquets) ;
+    False, absent, ou valeur malformée (chaîne) → aucune alerte."""
+    a = disk_alert._metric_alerts(_metrics(reboot_required=True, reboot_pkgs=2),
+                                  2.0, 4.0, 90, 95, 50, 90)
+    rb = [x for x in a if x["metric"] == "reboot"]
+    assert len(rb) == 1
+    assert rb[0]["level"] == "warn" and rb[0]["what"] == "reboot requis"
+    assert "2 paquet(s)" in rb[0]["detail"]
+    for m in (_metrics(reboot_required=False), _metrics()):
+        assert not [x for x in disk_alert._metric_alerts(m, 2.0, 4.0, 90, 95, 50, 90)
+                    if x["metric"] == "reboot"]
+    malformed = _metrics()
+    malformed["reboot_required"] = "yes"  # type: ignore[assignment]  # valeur corrompue
+    assert not [x for x in disk_alert._metric_alerts(malformed, 2.0, 4.0, 90, 95, 50, 90)
+                if x["metric"] == "reboot"]
+
+
+def test_map_reboot_required_fresh(tmp_path):
+    d = tmp_path / "vm-a"
+    d.mkdir()
+    (d / "metrics.latest.json").write_text(json.dumps(
+        {"host": "vm-a",
+         "metrics": _metrics(reboot_required=True, reboot_pkgs=3)}))
+    m, fresh = disk_alert.metrics_alerts_map(str(tmp_path))
+    assert fresh == {"vm-a"}
+    assert m[("vm-a", "reboot")]["level"] == "warn"
+    assert "3 paquet(s)" in m[("vm-a", "reboot")]["detail"]
+
+
+def test_map_hub_reboot(tmp_path, monkeypatch):
+    monkeypatch.setattr(disk_alert, "local_metrics", lambda: {
+        "load1": 0.5, "load5": 0.5, "load15": 0.5,
+        "mem_total_kb": 8 * 1024 * 1024, "mem_avail_kb": 7 * 1024 * 1024,
+        "swap_total_kb": 0, "swap_free_kb": 0, "nproc": 4,
+        "reboot_required": True, "reboot_required_pkgs": 1})
+    m, fresh = disk_alert.metrics_alerts_map(str(tmp_path))
+    assert fresh == {"hub"}
+    assert m[("hub", "reboot")]["level"] == "warn"
+
+
+def _reboot_alert():
+    return {"metric": "reboot", "level": "warn", "kind": "santé",
+            "what": "reboot requis",
+            "detail": "2 paquet(s) — correctifs non actifs"}
+
+
+def test_reboot_stages_warn_kind_sante(tmp_path, monkeypatch):
+    """Reboot requis → item stagié (jamais direct), kind sante, dedup host|reboot."""
+    _patch_maps(monkeypatch, {}, {("vm-a", "reboot"): _reboot_alert()}, {"vm-a"})
+    smtp, rc = _SMTP(), _Matrix()
+    disk_alert.run(str(tmp_path), smtp_send_fn=smtp, fallback_post_fn=rc)
+    assert smtp.sent == [] and rc.calls == []  # warn = jamais direct
+    items = gate.list_pending(str(tmp_path))
+    assert len(items) == 1
+    it = items[0]
+    assert it["kind"] == "sante" and it["critical"] is False
+    assert "reboot requis" in it["message"]
+    st = disk_alert.load_state(str(tmp_path))
+    assert st["delivered"]["vm-a|reboot"]["level"] == "warn"
+
+
+def test_reboot_cleared_after_reboot(tmp_path, monkeypatch):
+    """Cible revenue sous le requis (reboot fait) → levée envoyée directement,
+    message « reboot effectué », retirée de l'état."""
+    _patch_maps(monkeypatch, {}, {("vm-a", "reboot"): _reboot_alert()}, {"vm-a"})
+    (tmp_path / "vm-a").mkdir()
+    disk_alert.run(str(tmp_path), smtp_send_fn=_SMTP(), fallback_post_fn=_Matrix())
+    _patch_maps(monkeypatch, {}, {}, {"vm-a"})  # fraîche, plus de reboot requis
+    smtp = _SMTP()
+    disk_alert.run(str(tmp_path), smtp_send_fn=smtp, fallback_post_fn=_Matrix())
+    assert len(smtp.sent) == 1
+    subject, body = smtp.sent[0]
+    assert "LEVÉES" in body and "reboot effectué" in body and "vm-a" in body
+    assert "ALERTES" not in body
+    st = disk_alert.load_state(str(tmp_path))
+    assert st["delivered"] == {} and st["pending"] == {}
+
+
+def test_reboot_stale_no_false_clear(tmp_path, monkeypatch):
+    """Reboot suivi puis cible muette (metrics > 1 h) : pas de fausse levée —
+    le silence est tranché par la veille, pas par ce notifieur."""
+    _patch_maps(monkeypatch, {}, {("vm-a", "reboot"): _reboot_alert()}, {"vm-a"})
+    (tmp_path / "vm-a").mkdir()
+    disk_alert.run(str(tmp_path), smtp_send_fn=_SMTP(), fallback_post_fn=_Matrix())
+    assert len(gate.list_pending(str(tmp_path))) == 1
+    _patch_maps(monkeypatch, {}, {}, set())  # metrics muets → non évaluée
+    smtp = _SMTP()
+    disk_alert.run(str(tmp_path), smtp_send_fn=smtp, fallback_post_fn=_Matrix())
+    assert smtp.sent == []
+    st = disk_alert.load_state(str(tmp_path))
+    assert "vm-a|reboot" in st["delivered"]  # toujours suivi

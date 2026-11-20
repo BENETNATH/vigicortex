@@ -120,3 +120,14 @@ def test_stage_failure_returns_1(tmp_path, monkeypatch, capsys):
     code = report_mail.run(str(tmp_path), always=True)
     assert code == 1
     assert "stage impossible" in capsys.readouterr().err
+
+
+def test_notable_reboot_required():
+    """D29 : le passage À reboot-requis est notable → le rapport du jour part."""
+    assert report_mail._notable({"reboot_changes": [{"host": "a", "from": False, "to": True}]}) is True
+
+
+def test_notable_reboot_clear_only():
+    """La levée seule ne stage pas le rapport (l'alerte de levée du notifieur
+    santé l'a déjà signalée)."""
+    assert report_mail._notable({"reboot_changes": [{"host": "a", "from": True, "to": False}]}) is False

@@ -130,10 +130,15 @@ def inject_hub(report: dict, warn: int = DISK_WARN_PCT, crit: int = DISK_CRIT_PC
     : le hub n'est pas une cible push, c'est le moniteur lui-même)."""
     disks = local_disks()
     if disks:
+        try:
+            reboot = os.path.exists("/var/run/reboot-required")
+        except OSError:
+            reboot = False
         report["hub"] = {
             "name": os.environ.get("WATCHTOWER_HUB_NAME") or socket.gethostname(),
             "disks": disks,
             "disk_alerts": disk_alerts(disks, warn, crit),
+            "reboot_required": reboot,
         }
     return report
 
@@ -256,6 +261,28 @@ def diff_reports(prev: dict | None, curr: dict) -> dict:
     new_disk_alerts.sort(key=_sort_disk)
     cleared_disk_alerts.sort(key=_sort_disk)
 
+    # Reboot requis (D29) : basculement needs-reboot (cibles + hub), signalé
+    # dans les deux sens. Le diff exige les deux côtés connus (bool) : une
+    # cible sans metrics (None) ne produit pas de faux changement. Le «
+    # notable » du rapport quotidien ne se déclenche QUE sur le passage à
+    # requis (l'alerte de levée du notifieur santé couvre le passage retour).
+    reboot_changes = []
+    for h in sorted(set(prev_hosts) & set(curr_hosts)):
+        pm = prev_hosts[h].get("metrics")
+        cm = curr_hosts[h].get("metrics")
+        p_rb = pm.get("reboot_required") if isinstance(pm, dict) else None
+        c_rb = cm.get("reboot_required") if isinstance(cm, dict) else None
+        if p_rb is not None and c_rb is not None and bool(p_rb) != bool(c_rb):
+            reboot_changes.append({"host": h, "from": bool(p_rb), "to": bool(c_rb)})
+    p_hub, c_hub = (prev or {}).get("hub"), curr.get("hub")
+    if (isinstance(p_hub, dict) and isinstance(c_hub, dict)
+            and p_hub.get("reboot_required") is not None
+            and c_hub.get("reboot_required") is not None
+            and bool(p_hub["reboot_required"]) != bool(c_hub["reboot_required"])):
+        reboot_changes.append({"host": "hub",
+                               "from": bool(p_hub["reboot_required"]),
+                               "to": bool(c_hub["reboot_required"])})
+
     return {
         "new_hosts": new_hosts,
         "gone_hosts": gone_hosts,
@@ -264,6 +291,7 @@ def diff_reports(prev: dict | None, curr: dict) -> dict:
         "state_changes": state_changes,
         "new_disk_alerts": new_disk_alerts,
         "cleared_disk_alerts": cleared_disk_alerts,
+        "reboot_changes": reboot_changes,
         "new_critical_high": len(crit_high),
         "new_down": sum(1 for c in state_changes if c.get("to") == "down"),
     }
@@ -290,9 +318,14 @@ def render_summary(report: dict, diff: dict | None) -> str:
         for a in diff["cleared_disk_alerts"]:
             lines.append(f"  DISK ok: {a.get('host')}:{a.get('mount')} back below threshold "
                          f"(was {a.get('use_pct')}%)")
+        for c in diff.get("reboot_changes", []):
+            if c.get("to"):
+                lines.append(f"  REBOOT {c['host']}: requis (correctifs non actifs)")
+            else:
+                lines.append(f"  REBOOT {c['host']}: effectué (plus requis)")
         if (not diff["new_risks"] and not diff["state_changes"] and not diff["new_hosts"]
                 and not diff["gone_hosts"] and not diff["new_disk_alerts"]
-                and not diff["cleared_disk_alerts"]):
+                and not diff["cleared_disk_alerts"] and not diff["reboot_changes"]):
             lines.append("no change since last report.")
     else:
         for h, d in report.get("hosts", {}).items():
