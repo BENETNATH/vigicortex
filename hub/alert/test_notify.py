@@ -72,6 +72,24 @@ def _big_corpus(n_kernel=12, kernel_pkg="linux-image-6.1.0"):
     return vulns
 
 
+def _kernel_heavy(n_kernel=12, kernel_pkg="linux-image-6.1.0", bash_sev="low"):
+    """Cas « une seule mise à jour » : le top 10 (tronqué) provient
+    UNIQUEMENT du paquet kernel — les autres paquets sont classés plus
+    bas (bash en low, après les medium kernel)."""
+    vulns = []
+    for i in range(n_kernel):
+        sev = "critical" if i < 2 else "medium"
+        vulns.append({"id": f"CVE-2026-9{i:03d}", "severity": sev,
+                      "package": kernel_pkg, "installed": "6.1.190-1",
+                      "fixed": "6.1.192-1",
+                      "fixedState": 'bookworm-security version: "6.1.192-1"'})
+    for i in range(3):
+        vulns.append({"id": f"CVE-2026-8{i:03d}", "severity": bash_sev,
+                      "package": "bash", "installed": "5.2-2", "fixed": "5.2-5",
+                      "fixedState": 'bookworm-security version: "5.2-5"'})
+    return vulns
+
+
 class _Matrix:
     def __init__(self, fail=False):
         self.fail = fail
@@ -146,6 +164,53 @@ def test_build_message_consolidated_top10(tmp_path):
     # paquets concernés avec compteurs + versions installées/fix
     assert "linux-image-6.1.0 : 12 CVE — 6.1.190-1 -> 6.1.192-1" in msg
     assert "bash : 3 CVE — 5.2-2 -> 5.2-5" in msg
+
+
+# ------------------------------------------------- compression D28 ----
+def test_build_message_kernel_case_compressed(tmp_path):
+    """D28 : top TRONQUÉ 100 % un seul paquet (cas kernel) → pas de lignes
+    par-CVE ; la ligne paquet (compteur + versions) porte l'info."""
+    dd = str(tmp_path)
+    _host(dd, "vm-a", _kernel_heavy())
+    msg = notify.build_message(notify.new_actionable(dd))
+    assert "vm-a : 15 CVE" in msg
+    assert "par sévérité" not in msg          # bloc top supprimé
+    assert "CVE-2026-9000" not in msg         # aucune ligne par-CVE
+    assert "linux-image-6.1.0 : 12 CVE — 6.1.190-1 -> 6.1.192-1" in msg
+    assert "bash : 3 CVE — 5.2-2 -> 5.2-5" in msg  # 2e paquet toujours visible
+    assert "apt update && apt upgrade" in msg
+
+
+def test_build_message_single_package_truncated_compressed(tmp_path):
+    """D28 : un seul paquet, top tronqué → compression (cas pur kernel
+    21000+ CVE, l'alerte du 20/11)."""
+    dd = str(tmp_path)
+    _host(dd, "vm-a", [v for v in _kernel_heavy() if v["package"] != "bash"])
+    msg = notify.build_message(notify.new_actionable(dd))
+    assert "vm-a : 12 CVE" in msg
+    assert "par sévérité" not in msg
+    assert "CVE-2026" not in msg
+    assert "linux-image-6.1.0 : 12 CVE — 6.1.190-1 -> 6.1.192-1" in msg
+
+
+def test_build_message_few_same_package_not_compressed(tmp_path):
+    """D28 : ≤ _TOP_N CVE (top NON tronqué) → les lignes par-CVE restent
+    (peu de lignes, et on voit lesquelles)."""
+    dd = str(tmp_path)
+    _host(dd, "vm-a", _kernel_heavy(n_kernel=5))
+    msg = notify.build_message(notify.new_actionable(dd))
+    assert "top 8 par sévérité" in msg        # 5 kernel + 3 bash, non tronqué
+    assert "CVE-2026-9000" in msg
+
+
+def test_build_message_mixed_top_not_compressed(tmp_path):
+    """D28 : top tronqué mais MULTI-paquets → le bloc top est conservé
+    (la compression doit masquer le bruit single-update, pas le triage)."""
+    dd = str(tmp_path)
+    _host(dd, "vm-a", _big_corpus())          # top 10 = kernel + bash
+    msg = notify.build_message(notify.new_actionable(dd))
+    assert "top 10 par sévérité" in msg
+    assert "CVE-2026-9000" in msg
 
 
 def test_message_format_single(tmp_path):

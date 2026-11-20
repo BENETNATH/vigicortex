@@ -94,8 +94,12 @@ def new_actionable(data_dir: str) -> dict[str, list[dict]]:
 def build_message(hosts_cves: dict[str, list[dict]]) -> str:
     """Message CONSOLIDÉ : par cible — total, top 10 CVE (triés par
     sévérité), paquets concernés avec compteurs + versions installées/fix,
-    commande de correction. PLUS la liste exhaustive (le triage existe
-    dans l'analyse ; l'alerte est une décision, pas une décharge)."""
+    commande de correction. JAMAIS la liste exhaustive (le triage existe
+    dans l'analyse ; l'alerte est une décision, pas une décharge).
+    Compression (D28) : si le top est TRONQUÉ (plus de _TOP_N CVE) et
+    provient UNIQUEMENT d'un paquet (cas « une seule mise à jour », ex.
+    kernel 21000+ CVE), les lignes par-CVE sont omises — la ligne paquet
+    (compteur + versions inst/fix + correction) porte toute l'info."""
     ts = datetime.now(timezone.utc).strftime("%d/%m/%Y %H:%M UTC")
     lines = ["WATCHTOWER — CVE actionnable (update dispo)",
              f"{ts} — notifié par le hub (systemd, sans agent)", ""]
@@ -103,10 +107,13 @@ def build_message(hosts_cves: dict[str, list[dict]]) -> str:
     for host, cves in sorted(hosts_cves.items()):
         total += len(cves)
         lines.append(f"{host} : {len(cves)} CVE")
-        lines.append(f"  top {min(_TOP_N, len(cves))} par sévérité :")
-        for c in cves[:_TOP_N]:
-            lines.append(f"    {c['id']} [{c['severity']}] {c['package']} "
-                         f"{c['installed']} -> {c['fixed']}")
+        top = cves[:_TOP_N]
+        if not (len(cves) > _TOP_N
+                and len({c["package"] for c in top}) == 1):
+            lines.append(f"  top {min(_TOP_N, len(cves))} par sévérité :")
+            for c in top:
+                lines.append(f"    {c['id']} [{c['severity']}] {c['package']} "
+                             f"{c['installed']} -> {c['fixed']}")
         pkgs: dict[str, list] = {}
         for c in cves:
             e = pkgs.setdefault(c["package"], [0, c["installed"], c["fixed"]])

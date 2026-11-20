@@ -608,6 +608,22 @@ Spécification : [specs/2026-11-20-d26-load-mem-swap-alerts.md](specs/2026-11-20
 
 Spécification : [specs/2026-11-20-d27-alerts-dir-mode.md](specs/2026-11-20-d27-alerts-dir-mode.md).
 
+### D28 — Compression du message CVE « une seule mise à jour » (20 nov. 2026)
+- **Pourquoi** : dans le cas d'une seule mise à jour massive (kernel
+  21 095 CVE, observé le 20/11 sur `serv-ics-tools-p-01`), le top 10 est un
+  sous-ensemble arbitraire d'UN SEUL paquet — les lignes par-CVE n'apportent
+  rien au-dessus de la ligne paquet (compteur + versions inst/fix +
+  correction).
+- **Règle** : dans `notify.build_message`, si le top est TRONQUÉ
+  (> `_TOP_N` CVE) et provient UNIQUEMENT d'un paquet → le bloc « top N par
+  sévérité » est supprimé. Jamais compressé : top non tronqué (≤ 10 CVE) ou
+  top multi-paquets. Tous les paquets de la cible restent listés ; total et
+  commande de correction inchangés.
+- **Portée** : seul le corps du message change — staging/gated/SLA/dedup
+  inchangés.
+
+Spécification : [specs/2026-11-20-d28-cve-msg-single-package.md](specs/2026-11-20-d28-cve-msg-single-package.md).
+
 ## Arborescence du repo
 
 ```
