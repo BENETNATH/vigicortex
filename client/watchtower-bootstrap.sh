@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Watchtower — bootstrap one-shot d'une CIBLE (modèle push, sans scanner).
-# Revision client embarquée : 8adf2bd (repo BENETNATH/watchtower)
+# Revision client embarquée : 699fe3e (repo BENETNATH/watchtower)
 #
 # AUCUN GitHub / AUCUN OAuth sur la cible : le script embarque les fichiers
 # client (enroll, collect, alloy) et ne télécharge que le binaire PUBLIC
@@ -946,7 +946,7 @@ print(hashlib.sha256(repr(q).encode()).hexdigest())')"
   rm -f "$disk_tmp"
 fi
 
-# --- metrics : charge + mémoire + reboot-required + boot (chaque run) --------
+# --- metrics : charge + mémoire + nb cœurs + reboot-required + boot (chaque run)
 # ~200 octets, poussé à CHAQUE run : la charge est volatile, un change-only
 # masquerait les pics. Le hub déduplique l'historique de son côté.
 METRICS_JSON="?"
@@ -975,6 +975,7 @@ m = {
     "swap_free_kb": kb(swap.get("SwapFree", "")),
 }
 import os, subprocess
+m["nproc"] = os.cpu_count()  # nb cœurs → seuils charge côté hub (2×/4×)
 try:
     m["boot_at"] = subprocess.run(["uptime", "-s"], capture_output=True,
                                   text=True, timeout=5).stdout.strip() or None
@@ -1621,7 +1622,7 @@ chmod +x "${CLIENT_DIR}/watchtower-enroll.sh" "${CLIENT_DIR}/watchtower-collect.
 log "vérification d'intégrité des fichiers embarqués..."
 ( cd "${CLIENT_DIR}" && sha256sum --check --quiet - <<WTBOOT_CHECKSUMS
 03f567bea594ff634b842ec33535ccccbdfb0a7bbe7de63335c62715fbf20406  watchtower-enroll.sh
-a3d219df32ccbea454d12f873c7f1394f41bbec220248a0137390263ffb68544  watchtower-collect.sh
+f207756facf0ab7331e96b1303bc4b373280bf2cf2fa19224b6bed9e570bbc55  watchtower-collect.sh
 b9cc8189bf1704189624692ceb73f0be5cb2eade4222f84e20651ccd7bbfcf94  watchtower-collect.service
 742a43dcf538aa1dded72bf60549d8d52a08f13da1c12ae5f95402217ba73068  watchtower-collect.timer
 da7f9a440509a73aa0181d3954d5f0d9397049578b1d14da9fd84a556df2a892  watchtower-sync.sh
@@ -1632,7 +1633,7 @@ e44626bf712319dd0c41048947b7e1e0ff7325965f87be3c2a5a652a458822c1  alloy/gen_allo
 6c52bc713f7bb2319b072d279a518a17f64a20c98030755c9b53570e63770a6a  alloy/watchtower-alloy.service
 WTBOOT_CHECKSUMS
 ) || die "fichier(s) embarqué(s) altéré(s) — le script a mal été copié/collé : recopier tout le contenu (bash -n ne suffit pas à le détecter)"
-log "client déployé dans ${CLIENT_DIR} (rev 8adf2bd, intégrité OK)"
+log "client déployé dans ${CLIENT_DIR} (rev 699fe3e, intégrité OK)"
 
 # ------------------ 2. enrollment (non-interactif) --------------------------
 if [[ "${INSTALL_ALLOY}" == "1" ]] && ! command -v python3 >/dev/null 2>&1; then
