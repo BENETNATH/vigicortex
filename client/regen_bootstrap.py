@@ -203,6 +203,7 @@ if [[ "${EUID}" -ne 0 ]]; then
     WATCHTOWER_GW_USER="${GW_USER}" \
     WATCHTOWER_INSTALL_ALLOY="${INSTALL_ALLOY}" \
     WATCHTOWER_CLIENT_DIR="${CLIENT_DIR}" \
+    WATCHTOWER_NONINTERACTIVE="${WATCHTOWER_NONINTERACTIVE:-}" \
     bash "${SRC}" "$@"
 fi
 
@@ -262,17 +263,36 @@ WTBOOT_CHECKSUMS
 ) || die "fichier(s) embarqué(s) altéré(s) — le script a mal été copié/collé : recopier tout le contenu (bash -n ne suffit pas à le détecter)"
 log "client déployé dans ${CLIENT_DIR} (rev {{REV}}, intégrité OK)"
 
-# ------------------ 2. enrollment (non-interactif) --------------------------
+# ------------------ 2. enrollment -------------------------------------------
 if [[ "${INSTALL_ALLOY}" == "1" ]] && ! command -v python3 >/dev/null 2>&1; then
   warn "python3 manquant : l'installation Alloy sera désactivée (apt install python3 pour l'activer)"
   INSTALL_ALLOY=0
 fi
 
+# D34 : interactivité de l'étape d'enrôlement — au lieu de forcer
+# WATCHTOWER_NONINTERACTIVE=1 (ce qui rendait injoignables les branches
+# interactives d'enroll.sh), propager le mode réel de l'opérateur : une valeur
+# explicite (portée à travers le re-exec sudo) l'emporte ; sinon, un TTY
+# lisible signifie qu'un opérateur est présent et peut répondre aux
+# difficultés réelles (menus de sélection, espace d'extraction Alloy —
+# prompt 3 essais). Pas de TTY (automatisation, ssh sans pty, stdin pipé)
+# -> non-interactif, avec dégradations chiffrées comme avant.
+export_enroll_interactivity() {
+  if [[ -z "${WATCHTOWER_NONINTERACTIVE:-}" ]]; then
+    if [[ -r "${WATCHTOWER_TTY:-/dev/tty}" ]]; then
+      WATCHTOWER_NONINTERACTIVE=0
+    else
+      WATCHTOWER_NONINTERACTIVE=1
+    fi
+  fi
+  export WATCHTOWER_NONINTERACTIVE
+}
+export_enroll_interactivity
+
 export WATCHTOWER_HUB="http://${HUB_IP}:${ENROLL_PORT}"
 export WATCHTOWER_LOKI_URL="http://${HUB_IP}:${GW_PORT}/loki"
 export WATCHTOWER_LOKI_USER="${GW_USER}"
 export WATCHTOWER_LOKI_PASS="${GW_PASS}"
-export WATCHTOWER_NONINTERACTIVE=1
 export WATCHTOWER_INSTALL_ALLOY="${INSTALL_ALLOY}"
 export WATCHTOWER_POLL_TIMEOUT="${WATCHTOWER_POLL_TIMEOUT:-3600}"
 
