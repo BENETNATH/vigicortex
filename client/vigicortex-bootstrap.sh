@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # VigiCortex — bootstrap one-shot d'une CIBLE (modèle push, sans scanner).
-# Revision client embarquée : 8d11b48 (repo BENETNATH/vigicortex)
+# Revision client embarquée : cde0f50 (repo BENETNATH/vigicortex)
 #
 # AUCUN GitHub / AUCUN OAuth sur la cible : le script embarque les fichiers
 # client (enroll, collect, alloy) et ne télécharge que le binaire PUBLIC
@@ -68,7 +68,8 @@ command -v systemctl >/dev/null 2>&1 || die "systemctl requis"
 # CA : tant que le deploy du hub n'a pas câblé le CA labo, tout TLS échoue
 # proprement (rotation CA = re-déploiement hub + re-bootstrap des cibles).
 CA_TMP="$(mktemp)"
-trap 'rm -f "$CA_TMP"' EXIT
+PUB_TMP="$(mktemp)"
+trap 'rm -f "$CA_TMP" "$PUB_TMP"' EXIT
 
 cat > "${CA_TMP}" <<'WTBOOT_CA_EOF'
 -----BEGIN CERTIFICATE-----
@@ -109,6 +110,37 @@ WTBOOT_CA_EOF
 ca_sha="$(sha256sum "${CA_TMP}" | awk '{print $1}')"
 [[ "${ca_sha}" == "3054e6319df40c75ac10162bfe17789d5e17be6b96be2f58ea1e2e619ce518e6" ]] \
   || die "certificat CA embarqué altéré (sha256 inattendu) — le script a mal été copié/collé : recopier tout le contenu"
+
+# ------------------ épinglage clé publique manifeste (S3) -------------------
+# Le hub signe le manifeste du sync (GET /client/manifest) avec une clé
+# Ed25519 dédiée (éclatée d'avec le CA TLS — spec 2026-11-23
+# client-manifest-signing). La signature est vérifiée par sync.sh AVANT tout
+# téléchargement CONTRE CETTE PUBLIQUE — épinglée ici (bloc vérifié par
+# sha256, même contrat que le CA), posée $CONF_DIR/client-manifest.pub (600).
+# Le repo embarque un PLACEHOLDER (clé éphémère jamais câblée — la privée a
+# été jetée) : tant que le deploy du hub n'a pas câblé la vraie publique,
+# TOUTE signature est refusée (fail-closed). Rotation = régénération de la
+# clé hub + re-bootstrap des cibles : le sync ne converge PAS la clé (même
+# contrat que le CA TLS).
+cat > "${PUB_TMP}" <<'WTBOOT_PUB_EOF'
+# VigiCortex — PLACEHOLDER de la clé publique du manifeste client (S3,
+# spec 2026-11-23 client-manifest-signing).
+# CLÉ ÉPHÉMÈRE : la paire a été générée pour ce fichier puis la
+# privée JETÉE (elle n'existe ni dans git ni sur la machine) — cette
+# clé n'est câblée à AUCUN hub : toute signature réelle est REFUSÉE
+# (fail-closed, même pattern que le CA labo « not wired to any hub »).
+# deploy/hub-deploy.sh câble ici la vraie publique du hub (Ed25519,
+# privée : hub/tls/client-manifest.key — 600, HORS git) et régénère le
+# bootstrap. Rotation = régénération de la clé + re-bootstrap des cibles
+# (le sync ne converge PAS la clé — même contrat que le CA TLS).
+-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAVJMcZdvzdbwy0nXoxGHzY8v6vQzTmiRBJotw8IA7lFQ=
+-----END PUBLIC KEY-----
+WTBOOT_PUB_EOF
+
+pub_sha="$(sha256sum "${PUB_TMP}" | awk '{print $1}')"
+[[ "${pub_sha}" == "e180aebd6fd8422d3ca842e4e53d0919f2df16e0f7aac1e83aa6c6306e3c9132" ]] \
+  || die "clé publique du manifeste embarquée altérée (sha256 inattendu) — le script a mal été copié/collé : recopier tout le contenu"
 
 # ------------------------ préflight : hub joignable -------------------------
 # Échouer tôt et lisiblement plutôt que de bloquer 1 h en « waiting for
@@ -1357,6 +1389,92 @@ if ! fetch_manifest; then
   exit 0
 fi
 
+# --- 1b. signature du manifeste (S2 — spec 2026-11-23 client-manifest-signing)
+# Le manifeste est l'autorité du sync (sha256 par fichier) : un hub compromis
+# (ou une réponse falsifiée à un instant T malgré le TLS) peut servir un
+# manifeste COHÉRENT pour de MAUVAIS fichiers. La signature (Ed25519 du hub,
+# sur le body exact du manifeste — rev + files, sérialisation déterministe,
+# base64) vérifie l'intégrité MANIFESTE → ÉMETTEUR, en plus du TLS épinglé.
+# Elle est vérifiée CONTRE LA CLÉ PUBLIQUE ÉPINGLÉE ($CONF_DIR/client-manifest.pub,
+# 600, posée par le bootstrap — même contrat que le CA), AVANT toute
+# validation/écriture et AVANT tout téléchargement.
+# FAIL-CLOSED (contrat de non-fatalité) : publique absente, signature absente
+# ou erronée -> avertissement + exit 0, état de sync INCHANGÉ (rien n'est
+# téléchargé ni appliqué) ; le push collect est un service séparé et n'est pas
+# bloqué. Rotation = régénération de la clé hub + re-bootstrap des cibles :
+# le sync ne converge PAS la clé (périmètre volontaire, même contrat que le
+# CA TLS).
+MANIFEST_PUB="$CONF_DIR/client-manifest.pub"
+
+verify_manifest_sig() {  # verify_manifest_sig <manifeste>
+  # -> 0 signature valide ; 1 signature absente/invalide (ou parsing cassé) ;
+  #    2 clé publique épinglée absente
+  [[ -f "$MANIFEST_PUB" ]] || return 2
+  local sig
+  sig="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("signature",""))' "$1" 2>/dev/null)" || return 1
+  [[ -n "$sig" ]] || return 1
+  # body signé = sérialisation déterministe du manifeste SANS le champ
+  # « signature » (qui n'est pas couvert par lui-même) — même contrat que
+  # le signataire du hub.
+  local bodyf
+  bodyf="$(mktemp)" || return 1
+  if ! python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+d.pop("signature", None)
+sys.stdout.write(json.dumps(d, sort_keys=True, separators=(",", ":")))
+' "$1" > "$bodyf" 2>/dev/null; then
+    rm -f "$bodyf"; return 1
+  fi
+  # Voie primaire : python3 + cryptography (vérifié présent sur le hub lui-
+  # même — une cible ; tranché au run). L'appel est marqué « vc-sig-verify »
+  # (un import impossible -> exit 3, qui déclenche le repli ci-dessous).
+  VIGICORTEX_SIG_BODY="$bodyf" VIGICORTEX_SIG_SIG="$sig" VIGICORTEX_SIG_PUB="$MANIFEST_PUB" \
+  python3 -c '
+# vc-sig-verify (S2 — spec 2026-11-23 client-manifest-signing)
+import base64, os, sys
+try:
+    from cryptography.hazmat.primitives.serialization import load_pem_public_key
+except ImportError:
+    sys.exit(3)
+pub = load_pem_public_key(open(os.environ["VIGICORTEX_SIG_PUB"], "rb").read())
+try:
+    pub.verify(base64.b64decode(os.environ["VIGICORTEX_SIG_SIG"]),
+               open(os.environ["VIGICORTEX_SIG_BODY"], "rb").read())
+except Exception:
+    sys.exit(1)
+' 2>/dev/null && { rm -f "$bodyf"; return 0; }
+  local rc=$?
+  if [[ "$rc" != "3" ]]; then
+    rm -f "$bodyf"; return 1           # vérifiée mais invalide (ou corps non conforme)
+  fi
+  # Repli (cible sans python3-cryptography) : openssl pkeyutl -verify -rawin
+  # (Ed25519, OpenSSL 3.x) — $bodyf est conservée pour ce chemin.
+  local ok=1 sigf
+  if command -v openssl >/dev/null 2>&1 && sigf="$(mktemp)"; then
+    if base64 -d > "$sigf" 2>/dev/null <<< "$sig" \
+       && openssl pkeyutl -verify -pubin -inkey "$MANIFEST_PUB" \
+            -rawin -in "$bodyf" -sigfile "$sigf" >/dev/null 2>&1; then
+      ok=0
+    fi
+    rm -f "$sigf"
+  fi
+  rm -f "$bodyf"
+  [[ "$ok" == "0" ]]
+}
+
+# (le script est en set -uo pipefail, SANS -e : un code de refus ici n'est
+# pas une erreur — c'est une décision explicite ci-dessous)
+verify_manifest_sig "$tmp_manifest"
+sig_status=$?
+case "$sig_status" in
+  0) log "signature du manifeste validée (clé publique épinglée $MANIFEST_PUB)" ;;
+  2) warn "clé publique du manifeste absente ($MANIFEST_PUB) — sync ignorée (fail-closed, état de sync inchangé, nouvelle tentative au run suivant)"
+     exit 0 ;;
+  *) warn "signature du manifeste absente ou invalide — sync ignorée (fail-closed, état de sync inchangé, nouvelle tentative au run suivant)"
+     exit 0 ;;
+esac
+
 manifest_rev="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["rev"])' \
   "$tmp_manifest" 2>/dev/null)" \
   || { warn "manifeste invalide (réponse du hub non conforme — le hub est-il à jour ?)"; exit 0; }
@@ -1887,6 +2005,14 @@ install -m 600 "${CA_TMP}" "${CA_CONF_DIR}/ca.crt"
 install -m 644 "${CA_TMP}" "${CLIENT_DIR}/vigicortex-ca.crt"
 log "CA épinglée : ${CA_CONF_DIR}/ca.crt (600) — canal enrollment TLS vérifié"
 
+# Publique du manifeste (S3) : posée AVEC le CA — $CONF_DIR (600, lue par
+# sync.sh pour la vérification de signature) + arbre client (644, même
+# contrat que le CA — l'arbre est checksummé ; une clé publique n'est pas un
+# secret). Absente côté cible = sync fail-closed (avertissement + exit 0).
+install -m 600 "${PUB_TMP}" "${CA_CONF_DIR}/client-manifest.pub"
+install -m 644 "${PUB_TMP}" "${CLIENT_DIR}/client-manifest.pub"
+log "publique du manifeste épinglée : ${CA_CONF_DIR}/client-manifest.pub (600) — sync vérifie la signature avant tout téléchargement"
+
 # Intégrité : un paste/transport corrompu rendrait les fichiers embarqués
 # inutilisables — vérifier les empreintes AVANT d'en faire quoi que ce soit.
 log "vérification d'intégrité des fichiers embarqués..."
@@ -1895,16 +2021,17 @@ d015f61bab16e3b061afa2ede99507f14d5ad67d64e2a5e76d58ff3fba3e7855  vigicortex-enr
 1ece8da1acb9caa30b6d50ab5192fe1ff4d71f255296efab7e0f67b2bd66ad32  vigicortex-collect.sh
 72e15091f0851c7052242129b4dd0039473f2524d9fb0c372a47de67fa1d0367  vigicortex-collect.service
 b7352c2ea84e828d57700e06738f7ced6a4950a5aefd63eb510dbec1ecf90c08  vigicortex-collect.timer
-f87b38c8324c4ddf596201f66bb3276b79416f46e967feb82261bfe36d90eb1e  vigicortex-sync.sh
+e149ae357d3b6e65b6641d8fc8ec64d90ea67e60993ca83850f113d3a24722e1  vigicortex-sync.sh
 f0e36450ba469241490b264b5d0a32d0d2ef545e497342d01314c37718aa9931  vigicortex-sync.service
 40b23951c3111f4ce4cddb8d7ef356f94add14b68b3e279d4fbf3fe2bb98a8e2  vigicortex-sync.timer
 3477afa33aa6c8c6dc4188b07da6799ca8517953a253f150721ae17f172035ae  alloy/vigicortex-alloy.hcl
 b543d741ac0c5fb7c59b43f9ff1a49645ba3b06ad47f581f101cf06dbd23760e  alloy/gen_alloy.py
 c20e67f9da1deffbe6c7d075411df18dbf81fda4039591fed09f9483b554a1cb  alloy/vigicortex-alloy.service
 3054e6319df40c75ac10162bfe17789d5e17be6b96be2f58ea1e2e619ce518e6  vigicortex-ca.crt
+e180aebd6fd8422d3ca842e4e53d0919f2df16e0f7aac1e83aa6c6306e3c9132  client-manifest.pub
 WTBOOT_CHECKSUMS
 ) || die "fichier(s) embarqué(s) altéré(s) — le script a mal été copié/collé : recopier tout le contenu (bash -n ne suffit pas à le détecter)"
-log "client déployé dans ${CLIENT_DIR} (rev 8d11b48, intégrité OK)"
+log "client déployé dans ${CLIENT_DIR} (rev cde0f50, intégrité OK)"
 
 # ------------------ 2. enrollment -------------------------------------------
 if [[ "${INSTALL_ALLOY}" == "1" ]] && ! command -v python3 >/dev/null 2>&1; then

@@ -40,6 +40,14 @@ EMBEDDED = [
     # (deploy/hub-deploy.sh le copie ici + régénère ce bootstrap), tout TLS
     # échoue proprement côté cible (fail-closed).
     ("vigicortex-ca.crt", "{{CA_EMBED}}"),
+    # Clé publique du manifeste client (S3 — spec 2026-11-23
+    # client-manifest-signing) : le hub signe /client/manifest (Ed25519,
+    # clé dédiée éclatée d'avec le CA TLS) ; sync.sh vérifie AVANT tout
+    # téléchargement contre cette publique épinglée. Le repo embarque un
+    # PLACEHOLDER (clé éphémère, jamais câblée — la privée a été jetée) :
+    # tant que le deploy du hub n'a pas câblé la vraie publique, toute
+    # signature est refusée (fail-closed).
+    ("client-manifest.pub", "{{PUB_EMBED}}"),
 ]
 
 TEMPLATE = r"""#!/usr/bin/env bash
@@ -112,7 +120,8 @@ command -v systemctl >/dev/null 2>&1 || die "systemctl requis"
 # CA : tant que le deploy du hub n'a pas câblé le CA labo, tout TLS échoue
 # proprement (rotation CA = re-déploiement hub + re-bootstrap des cibles).
 CA_TMP="$(mktemp)"
-trap 'rm -f "$CA_TMP"' EXIT
+PUB_TMP="$(mktemp)"
+trap 'rm -f "$CA_TMP" "$PUB_TMP"' EXIT
 
 cat > "${CA_TMP}" <<'WTBOOT_CA_EOF'
 {{CA_EMBED}}
@@ -121,6 +130,25 @@ WTBOOT_CA_EOF
 ca_sha="$(sha256sum "${CA_TMP}" | awk '{print $1}')"
 [[ "${ca_sha}" == "{{CA_SHA256}}" ]] \
   || die "certificat CA embarqué altéré (sha256 inattendu) — le script a mal été copié/collé : recopier tout le contenu"
+
+# ------------------ épinglage clé publique manifeste (S3) -------------------
+# Le hub signe le manifeste du sync (GET /client/manifest) avec une clé
+# Ed25519 dédiée (éclatée d'avec le CA TLS — spec 2026-11-23
+# client-manifest-signing). La signature est vérifiée par sync.sh AVANT tout
+# téléchargement CONTRE CETTE PUBLIQUE — épinglée ici (bloc vérifié par
+# sha256, même contrat que le CA), posée $CONF_DIR/client-manifest.pub (600).
+# Le repo embarque un PLACEHOLDER (clé éphémère jamais câblée — la privée a
+# été jetée) : tant que le deploy du hub n'a pas câblé la vraie publique,
+# TOUTE signature est refusée (fail-closed). Rotation = régénération de la
+# clé hub + re-bootstrap des cibles : le sync ne converge PAS la clé (même
+# contrat que le CA TLS).
+cat > "${PUB_TMP}" <<'WTBOOT_PUB_EOF'
+{{PUB_EMBED}}
+WTBOOT_PUB_EOF
+
+pub_sha="$(sha256sum "${PUB_TMP}" | awk '{print $1}')"
+[[ "${pub_sha}" == "{{PUB_SHA256}}" ]] \
+  || die "clé publique du manifeste embarquée altérée (sha256 inattendu) — le script a mal été copié/collé : recopier tout le contenu"
 
 # ------------------------ préflight : hub joignable -------------------------
 # Échouer tôt et lisiblement plutôt que de bloquer 1 h en « waiting for
@@ -295,6 +323,14 @@ install -m 600 "${CA_TMP}" "${CA_CONF_DIR}/ca.crt"
 install -m 644 "${CA_TMP}" "${CLIENT_DIR}/vigicortex-ca.crt"
 log "CA épinglée : ${CA_CONF_DIR}/ca.crt (600) — canal enrollment TLS vérifié"
 
+# Publique du manifeste (S3) : posée AVEC le CA — $CONF_DIR (600, lue par
+# sync.sh pour la vérification de signature) + arbre client (644, même
+# contrat que le CA — l'arbre est checksummé ; une clé publique n'est pas un
+# secret). Absente côté cible = sync fail-closed (avertissement + exit 0).
+install -m 600 "${PUB_TMP}" "${CA_CONF_DIR}/client-manifest.pub"
+install -m 644 "${PUB_TMP}" "${CLIENT_DIR}/client-manifest.pub"
+log "publique du manifeste épinglée : ${CA_CONF_DIR}/client-manifest.pub (600) — sync vérifie la signature avant tout téléchargement"
+
 # Intégrité : un paste/transport corrompu rendrait les fichiers embarqués
 # inutilisables — vérifier les empreintes AVANT d'en faire quoi que ce soit.
 log "vérification d'intégrité des fichiers embarqués..."
@@ -405,6 +441,9 @@ def main() -> int:
     with open(os.path.join(HERE, "vigicortex-ca.crt"), "rb") as f:
         ca_sha = hashlib.sha256(f.read()).hexdigest()
     text = text.replace("{{CA_SHA256}}", ca_sha)
+    with open(os.path.join(HERE, "client-manifest.pub"), "rb") as f:
+        pub_sha = hashlib.sha256(f.read()).hexdigest()
+    text = text.replace("{{PUB_SHA256}}", pub_sha)
     text = text.replace("{{CHECKSUMS}}", "\n".join(checksums))
     text = text.replace("{{REV}}", git_rev())
     leftovers = [tok for tok in ("{{ENROLL_EMBED}}", "{{COLLECT_EMBED}}",
@@ -412,6 +451,7 @@ def main() -> int:
                                  "{{SYNC_EMBED}}", "{{SYNC_SVC_EMBED}}", "{{SYNC_TIMER_EMBED}}",
                                  "{{ALLOY_HCL_EMBED}}", "{{GEN_ALLOY_EMBED}}", "{{ALLOY_SVC_EMBED}}",
                                  "{{CA_EMBED}}", "{{CA_SHA256}}",
+                                 "{{PUB_EMBED}}", "{{PUB_SHA256}}",
                                  "{{CHECKSUMS}}", "{{REV}}") if tok in text]
     if leftovers:
         print(f"ERREUR : placeholders non substitués : {leftovers}", file=sys.stderr)

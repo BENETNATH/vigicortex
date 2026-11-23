@@ -35,6 +35,11 @@ extract "WTBOOT_SYNC_EOF" "$TMP/section";          check "sync embarqué"       
 extract "WTBOOT_SYNC_SVC_EOF" "$TMP/section";      check "sync svc embarqué"      "vigicortex-sync.service" "$DIR/vigicortex-sync.service"
 extract "WTBOOT_SYNC_TIMER_EOF" "$TMP/section";    check "sync timer embarqué"    "vigicortex-sync.timer"   "$DIR/vigicortex-sync.timer"
 
+# S3 (spec 2026-11-23 client-manifest-signing) : la clé publique du manifeste
+# est embarquée (bloc sha256-vérifié, même contrat que le CA labo) et posée
+# $CONF_DIR/client-manifest.pub (600) par le bootstrap.
+extract "WTBOOT_PUB_EOF" "$TMP/section"; check "pub manifeste embarqué" "client-manifest.pub" "$DIR/client-manifest.pub"
+
 # L'empreinte de gen_alloy.py doit figurer dans le bloc de checksums (intégrité).
 sed -n "/<<WTBOOT_CHECKSUMS\$/,/^WTBOOT_CHECKSUMS\$/p" "$BOOT" > "$TMP/sums"
 if grep -qE '^[0-9a-f]{64}[[:space:]]+alloy/gen_alloy\.py$' "$TMP/sums"; then
@@ -42,6 +47,15 @@ if grep -qE '^[0-9a-f]{64}[[:space:]]+alloy/gen_alloy\.py$' "$TMP/sums"; then
   pass=$((pass + 1))
 else
   echo "FAIL - checksum gen_alloy (aucune ligne alloy/gen_alloy.py dans WTBOOT_CHECKSUMS)"
+  fail=$((fail + 1))
+fi
+# S3 : l'empreinte de la clé publique du manifeste doit figurer dans le bloc
+# de checksums (intégrité du bloc embarqué, même contrat que les autres entrées).
+if grep -qE '^[0-9a-f]{64}[[:space:]]+client-manifest\.pub$' "$TMP/sums"; then
+  echo "ok   - checksum client-manifest.pub"
+  pass=$((pass + 1))
+else
+  echo "FAIL - checksum client-manifest.pub (aucune ligne client-manifest.pub dans WTBOOT_CHECKSUMS)"
   fail=$((fail + 1))
 fi
 

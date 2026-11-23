@@ -1,0 +1,13 @@
+# VigiCortex — PLACEHOLDER de la clé publique du manifeste client (S3,
+# spec 2026-11-23 client-manifest-signing).
+# CLÉ ÉPHÉMÈRE : la paire a été générée pour ce fichier puis la
+# privée JETÉE (elle n'existe ni dans git ni sur la machine) — cette
+# clé n'est câblée à AUCUN hub : toute signature réelle est REFUSÉE
+# (fail-closed, même pattern que le CA labo « not wired to any hub »).
+# deploy/hub-deploy.sh câble ici la vraie publique du hub (Ed25519,
+# privée : hub/tls/client-manifest.key — 600, HORS git) et régénère le
+# bootstrap. Rotation = régénération de la clé + re-bootstrap des cibles
+# (le sync ne converge PAS la clé — même contrat que le CA TLS).
+-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAVJMcZdvzdbwy0nXoxGHzY8v6vQzTmiRBJotw8IA7lFQ=
+-----END PUBLIC KEY-----

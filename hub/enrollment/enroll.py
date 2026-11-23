@@ -14,6 +14,7 @@ intact); change-only via the rev, per-file sha256 verified on the target.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
@@ -21,7 +22,9 @@ import os
 import re
 import secrets
 import sqlite3
+import subprocess
 import sys
+import tempfile
 import time
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -219,6 +222,48 @@ def _client_rev(files: dict[str, dict[str, Any]]) -> str:
     for rel in sorted(files):
         h.update(("%s:%s:%s\n" % (rel, files[rel]["mode"], files[rel]["sha256"])).encode())
     return h.hexdigest()
+
+
+def _manifest_sign_key() -> str | None:
+    """Chemin de la clé privée Ed25519 dédiée au manifeste client (S1 — spec
+    2026-11-23 client-manifest-signing) : env VIGICORTEX_CLIENT_MANIFEST_KEY
+    (posée par le systemd unit ; générée idempotemment par deploy/hub-deploy.sh
+    — hub/tls/client-manifest.key, 600, HORS git, jamais dans les secrets
+    partagés avec les cibles). Injectée par monkeypatch en test. Absente ou
+    illisible -> None : le manifeste est servi SANS signature (les cibles
+    récentes le refusent — contrat S2, fail-closed) et le deploy loggue un
+    avertissement.
+    """
+    path = os.environ.get("VIGICORTEX_CLIENT_MANIFEST_KEY", "")
+    if path and os.path.isfile(path):
+        return path
+    return None
+
+
+def _sign_manifest(body: bytes) -> str | None:
+    """Signature Ed25519 du body EXACT du manifeste (base64) — `openssl
+    pkeyutl -sign -rawin` (aucune dépendance tierce : le venv hub ne porte
+    pas de librairie de crypto, openssl est déjà un prérequis dur du deploy).
+    Déterministe : même clé + même body -> même signature (Ed25519, RFC 8032).
+    None si clé absente ou openssl en échec -> manifeste servi sans signature.
+    """
+    path = _manifest_sign_key()
+    if path is None:
+        return None
+    with tempfile.TemporaryDirectory() as td:
+        body_p = os.path.join(td, "body")
+        sig_p = os.path.join(td, "sig")
+        with open(body_p, "wb") as f:
+            f.write(body)
+        r = subprocess.run(
+            ["openssl", "pkeyutl", "-sign", "-rawin",
+             "-inkey", path, "-in", body_p, "-out", sig_p],
+            capture_output=True, timeout=30,
+        )
+        if r.returncode != 0:
+            return None
+        with open(sig_p, "rb") as f:
+            return base64.b64encode(f.read()).decode("ascii")
 
 
 class EnrollRequest(BaseModel):
@@ -651,7 +696,22 @@ def create_app(db_path: str, data_dir: str = "./data", client_dir: str | None = 
             raise HTTPException(status_code=code, detail=_client_denial(code))
         cdir = _client_dir_ready()
         files = _client_tree(cdir)
-        return {"rev": _client_rev(files), "files": files}
+        # S1 (spec 2026-11-23 client-manifest-signing) : signature du body
+        # EXACT servi — sérialisation déterministe (sort_keys + séparateurs
+        # compacts) de rev+files. Le champ « signature » est ajouté APRÈS : il
+        # n'est pas couvert par lui-même. La cible ré-duit le body signé de la
+        # réponse (pop « signature » + même sérialisation) et vérifie CONTRE LA
+        # CLÉ PUBLIQUE ÉPINGLÉE ($CONF_DIR/client-manifest.pub, posée par le
+        # bootstrap, 600) AVANT tout téléchargement — en plus du TLS épinglé
+        # (signature = intégrité manifeste → émetteur, pas transport).
+        manifest_body = {"rev": _client_rev(files), "files": files}
+        signature = _sign_manifest(
+            json.dumps(manifest_body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        )
+        payload = dict(manifest_body)
+        if signature is not None:
+            payload["signature"] = signature
+        return payload
 
     @app.get("/client/file")
     def client_file(path: str, authorization: str = Header(default=""), request: Request = None):

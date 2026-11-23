@@ -15,6 +15,12 @@ hub/vuls/vuls-data/results/
 .env
 *.env
 
+# Clé privée de signature du manifeste client (S1 — spec 2026-11-23
+# client-manifest-signing) : secret hub 600, jamais dans git — le repo ne
+# porte que la PUBLIQUE (client/client-manifest.pub, embarquée dans le
+# bootstrap)
+hub/tls/client-manifest.key
+
 # Divers
 .DS_Store
 *.log

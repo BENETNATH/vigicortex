@@ -53,7 +53,11 @@ VIGICORTEX_DB="$DB" VIGICORTEX_DATA_DIR="$DATA" \
   "$VENV/bin/uvicorn" enroll:app --host 127.0.0.1 --port "$PORT" \
   --ssl-certfile "$WORK/vc-hub.crt" --ssl-keyfile "$WORK/vc-hub.key" >/dev/null 2>&1 &
 echo $! > "$WORK/hubpid"
-trap 'kill "$(cat "$WORK/hubpid")" 2>/dev/null; rm -rf "$WORK"' EXIT
+# ${FAKE_PID:-} : le port factice (finding#11, sleep 900 en arrière-plan) est tué
+# à la sortie — sans ça, il retient la pipe de sortie du harnais 15 min (le test
+# lui-même passe en < 2 min ; un timeout foreground < 900 s le déclarerait « en
+# échec » alors qu'il est terminé).
+trap 'kill "$(cat "$WORK/hubpid")" 2>/dev/null; kill ${FAKE_PID:-} 2>/dev/null; rm -rf "$WORK"' EXIT
 for _ in $(seq 1 40); do curl -fsS --cacert "$CA" "$HUB/health" >/dev/null 2>&1 && break; sleep 0.25; done
 curl -fsS --cacert "$CA" "$HUB/health" >/dev/null 2>&1 || fail "hub pas prêt"
 

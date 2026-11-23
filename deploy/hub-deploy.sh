@@ -121,13 +121,14 @@ gitrun() {
 # nouvelles non installées, alors que le pull était à jour).
 SELF_SHA="$(sha256sum "$0" 2>/dev/null | awk '{print $1}')"
 if [[ -d "$WT_HOME/.git" ]]; then
-  # CA labo câblée dans le tree client (étape 5 : client/vigicortex-ca.crt +
-  # bootstrap régénéré) : ces deux fichiers sont SALES pour git et feraient
-  # échouer un pull --ff-only. On les restaure avant le pull ; l'étape 5
-  # recâble la CA immédiatement après (le CA lui-même vit HORS git, dans
+  # CA labo câblée dans le tree client (étape 5 : client/vigicortex-ca.crt) +
+  # clé publique du manifeste (S3 : client/client-manifest.pub) + bootstrap
+  # régénéré : ces fichiers sont SALES pour git et feraient échouer un pull
+  # --ff-only. On les restaure avant le pull ; l'étape 5 les recâble
+  # immédiatement après (le CA et la clé privée vivent HORS git, dans
   # hub/tls/).
   if [[ -d "$WT_HOME/hub/tls" ]]; then
-    gitrun -C "$WT_HOME" checkout -- client/vigicortex-ca.crt client/vigicortex-bootstrap.sh 2>/dev/null || true
+    gitrun -C "$WT_HOME" checkout -- client/vigicortex-ca.crt client/client-manifest.pub client/vigicortex-bootstrap.sh 2>/dev/null || true
   fi
   gitrun -C "$WT_HOME" pull --ff-only
 else
@@ -210,6 +211,60 @@ cp "$TLS_DIR/vc-ca.crt" "$WT_HOME/client/vigicortex-ca.crt"
 if [[ "$CA_CHANGED" == "1" ]]; then
   (cd "$WT_HOME" && python3 client/regen_bootstrap.py)
   log "CA labo câblée dans le bootstrap (client/vigicortex-ca.crt + vigicortex-bootstrap.sh régénérés)"
+fi
+
+# ---- clé de signature du manifeste client (S1/S3 — spec 2026-11-23) ---------
+# Clé Ed25519 DÉDIÉE (éclatée d'avec le CA TLS) : le hub signe le body exact
+# de GET /client/manifest ; les cibles vérifient AVANT tout téléchargement
+# contre la publique épinglée par le bootstrap (fail-closed). La privée est un
+# SECRET hub : 600, HORS git (hub/tls/, cf. .gitignore), jamais dans
+# $SECRETS_FILE (les cibles ne doivent jamais la voir) ni dans l'arbre client
+# (les cibles ne portent que la PUBLIQUE). Idempotent : JAMAIS régénérée si
+# elle existe — rotation = supprimer + re-déploiement + re-bootstrap des
+# cibles (même contrat que le CA TLS : le sync ne converge PAS la clé).
+mkdir -p "$TLS_DIR"
+MANIFEST_KEY="$TLS_DIR/client-manifest.key"
+if [[ ! -f "$MANIFEST_KEY" ]]; then
+  if openssl genpkey -algorithm ed25519 -out "$MANIFEST_KEY" >/dev/null 2>&1; then
+    log "clé de signature du manifeste client générée ($MANIFEST_KEY, Ed25519, 600 — idempotent)"
+  else
+    log "WARN: génération de la clé de signature du manifeste impossible — /client/manifest sera servi SANS signature (les cibles récentes refuseront le sync — fail-closed)"
+  fi
+fi
+[[ -f "$MANIFEST_KEY" ]] && chmod 600 "$MANIFEST_KEY"
+if [[ ! -f "$MANIFEST_KEY" ]]; then
+  log "WARN: clé de signature du manifeste absente ($MANIFEST_KEY) — /client/manifest servi SANS signature (les cibles récentes refuseront le sync — fail-closed)"
+fi
+# Câblage de la PUBLIQUE dans le tree client + régénération du bootstrap si la
+# clé a changé (même mécanique pull-safe que le CA labo : la publique est
+# vérifiée par sha256 dans le bootstrap ; le repo embarque un PLACEHOLDER —
+# clé éphémère jamais câblée, dont la privée a été jetée — qui refuse toute
+# signature). Seule la partie PEM est comparée (le fichier du hub porte un
+# en-tête de câblage, le placeholder un en-tête d'éphémérité).
+if [[ -f "$MANIFEST_KEY" ]]; then
+  PUB_TMP="$(mktemp)"
+  if openssl pkey -in "$MANIFEST_KEY" -pubout -out "$PUB_TMP" >/dev/null 2>&1; then
+    PUB_CHANGED=0
+    if [[ -f "$WT_HOME/client/client-manifest.pub" ]]; then
+      diff -q <(sed -n '/^-----BEGIN PUBLIC KEY-----/,/^-----END PUBLIC KEY-----/p' "$WT_HOME/client/client-manifest.pub") \
+              "$PUB_TMP" >/dev/null 2>&1 || PUB_CHANGED=1
+    else
+      PUB_CHANGED=1
+    fi
+    if [[ "$PUB_CHANGED" == "1" ]]; then
+      {
+        printf '%s\n' "# VigiCortex — clé publique du manifeste client (S3 — spec 2026-11-23"
+        printf '%s\n' "# client-manifest-signing). Câblée par deploy/hub-deploy.sh."
+        printf '%s\n' "# Privée : hub/tls/client-manifest.key — 600, HORS git, jamais sur une cible."
+        cat "$PUB_TMP"
+      } > "$WT_HOME/client/client-manifest.pub"
+      (cd "$WT_HOME" && python3 client/regen_bootstrap.py)
+      log "clé publique du manifeste câblée dans le bootstrap (client/client-manifest.pub + vigicortex-bootstrap.sh régénérés)"
+    fi
+  else
+    log "WARN: extraction de la clé publique du manifeste impossible — le placeholder reste câblé (toute signature sera refusée — fail-closed)"
+  fi
+  rm -f "$PUB_TMP"
 fi
 
 # ---- gateway (spec 2026-11-23 gateway-log-hardening, option A) -------------
@@ -478,6 +533,9 @@ $(printf '━%.0s' $(seq 1 60))
    $SECRETS_FILE   credentials cibles (HUB https + gateway)
    $ADMIN_ENV      VIGICORTEX_ADMIN_SECRET (routes admin enrollment)
    $TLS_DIR/       CA labo + certificat hub (rotation : supprimer,
+                   re-déployer, re-bootstrap des cibles)
+    $MANIFEST_KEY   clé de signature du manifeste client (Ed25519 — publique
+                   câblée dans le bootstrap ; rotation = supprimer,
                    re-déployer, re-bootstrap des cibles)
 
  Prochaines étapes :

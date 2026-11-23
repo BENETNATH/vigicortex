@@ -1,4 +1,6 @@
+import base64
 import hashlib
+import json
 import os
 import tempfile
 
@@ -174,3 +176,115 @@ def test_client_rev_changes_on_mode_only(tmp_path):
     rev2 = enroll._client_rev(files2)
     assert rev1 != rev2, "un changement de mode seul doit changer le rev"
     assert files1["collect.sh"]["sha256"] == files2["collect.sh"]["sha256"]
+
+
+# --- S1 : signature du manifeste (spec 2026-11-23 client-manifest-signing) ----
+# La clé est injectée par env VIGICORTEX_CLIENT_MANIFEST_KEY (chemin d'une clé
+# privée Ed25519 PEM), lue à chaque requête : les tests font
+# monkeypatch.setenv avec une paire ÉPHÉMÈRE du tmp du test (jamais de secret
+# réel). Vérification INDÉPENDANTE : la signature est vérifiée directement via
+# la clé publique en mémoire (cryptography) sur le body ré-déduit du corps
+# servi — jamais via les fonctions d'encapsulation du signataire.
+
+def _ed25519(tmp_path):
+    """Paire Ed25519 ÉPHÉMÈRE du tmp du test (jamais de secret réel), via
+    openssl : retourne (chemin de la privée PEM, chemin de la publique PEM)."""
+    import subprocess
+    priv = tmp_path / "manifest.key"
+    pub = tmp_path / "manifest.pub"
+    subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(priv)],
+                   check=True, capture_output=True)
+    subprocess.run(["openssl", "pkey", "-in", str(priv), "-pubout", "-out", str(pub)],
+                   check=True, capture_output=True)
+    return str(priv), str(pub)
+
+
+def _canonical(d: dict) -> bytes:
+    """Sérialisation déterministe du body signé (rev + files) — le corps
+    EXACT que le hub doit signer et que la cible ré-duit de la réponse."""
+    return json.dumps(d, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def _verify_openssl(pub: str, body: bytes, sig_b64: str) -> bool:
+    """Vérification INDÉPENDANTE d'une signature : openssl pkeyutl -verify
+    -rawin sur le body ré-déduit — un chemin de vérification DIFFÉRENT de
+    l'encapsulation du signataire (jamais de réutilisation de la fonction de
+    signature d'enroll)."""
+    import subprocess
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        body_p = os.path.join(td, "body")
+        sig_p = os.path.join(td, "sig")
+        with open(body_p, "wb") as f:
+            f.write(body)
+        with open(sig_p, "wb") as f:
+            f.write(base64.b64decode(sig_b64))
+        r = subprocess.run(
+            ["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", pub,
+             "-rawin", "-in", body_p, "-sigfile", sig_p],
+            capture_output=True,
+        )
+        return r.returncode == 0
+
+
+def test_manifest_signature_present_and_valid(tmp_path, monkeypatch):
+    """S1 : le manifeste embarque « signature » (Ed25519 sur le body exact,
+    base64), valide CONTRE LA CLÉ PUBLIQUE — vérification indépendante."""
+    key, pub = _ed25519(tmp_path)
+    monkeypatch.setenv("VIGICORTEX_CLIENT_MANIFEST_KEY", key)
+    client, token, _, _, _ = make_client_sync({"a.sh": "echo 1\n", "lib/b.txt": "x" * 100})
+    r = client.get("/client/manifest", headers=_auth(token))
+    assert r.status_code == 200
+    body = r.json()
+    assert "signature" in body
+    assert set(body) == {"rev", "files", "signature"}
+    # Vérification indépendante : body ré-déduit du corps servi (sans le champ
+    # « signature » — lui-même non couvert) + clé publique du test.
+    signed = {k: body[k] for k in body if k != "signature"}
+    assert _verify_openssl(pub, _canonical(signed), body["signature"])
+    # Contrôle négatif : un body altéré d'UN octet ne doit PAS vérifier
+    # (la signature couvre bien le body exact, pas « n'importe quoi »).
+    bad_body = bytearray(_canonical(signed))
+    bad_body[10] ^= 0x01
+    assert not _verify_openssl(pub, bytes(bad_body), body["signature"])
+
+
+def test_manifest_signature_deterministic(tmp_path, monkeypatch):
+    """S1 : même contenu -> même signature (deux appels, et deux apps aux
+    arbres identiques) ; manifeste changé -> signature différente."""
+    key, _ = _ed25519(tmp_path)
+    monkeypatch.setenv("VIGICORTEX_CLIENT_MANIFEST_KEY", key)
+    c1, t1, *_ = make_client_sync({"a.sh": "echo 1\n"})
+    c2, t2, *_ = make_client_sync({"a.sh": "echo 1\n"})
+    s1 = c1.get("/client/manifest", headers=_auth(t1)).json()["signature"]
+    s1b = c1.get("/client/manifest", headers=_auth(t1)).json()["signature"]
+    s2 = c2.get("/client/manifest", headers=_auth(t2)).json()["signature"]
+    assert s1 == s1b == s2, "même contenu -> signature stable (déterminisme Ed25519)"
+    c3, t3, _, _, cdir3 = make_client_sync({"a.sh": "echo 1\n"})
+    with open(os.path.join(cdir3, "a.sh"), "w") as f:
+        f.write("echo 2\n")
+    s3 = c3.get("/client/manifest", headers=_auth(t3)).json()["signature"]
+    assert s3 != s1, "manifeste changé -> signature différente"
+
+
+def test_manifest_unsigned_without_key(tmp_path, monkeypatch):
+    """S1 : sans clé générée côté hub, le manifeste est servi SANS signature
+    (champ absent, pas de crash)."""
+    monkeypatch.delenv("VIGICORTEX_CLIENT_MANIFEST_KEY", raising=False)
+    client, token, _, _, _ = make_client_sync({"a.sh": "echo 1\n"})
+    r = client.get("/client/manifest", headers=_auth(token))
+    assert r.status_code == 200
+    assert "signature" not in r.json()
+    assert set(r.json()) == {"rev", "files"}
+
+
+def test_manifest_unsigned_when_key_invalid(tmp_path, monkeypatch):
+    """S1 : chemin de clé invalide (pas un Ed25519) -> manifeste servi SANS
+    signature, pas de crash (et jamais un corps signé par une autre famille)."""
+    bad = tmp_path / "manifest.key"
+    bad.write_text("not a key\n", encoding="utf-8")
+    monkeypatch.setenv("VIGICORTEX_CLIENT_MANIFEST_KEY", str(bad))
+    client, token, _, _, _ = make_client_sync({"a.sh": "echo 1\n"})
+    r = client.get("/client/manifest", headers=_auth(token))
+    assert r.status_code == 200
+    assert "signature" not in r.json()

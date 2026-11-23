@@ -38,6 +38,14 @@ Environment=VIGICORTEX_GATEWAY_STATE=/opt/vigicortex/hub/gateway/.reconcile-stat
 # générés par deploy/hub-deploy.sh sous /opt/vigicortex/hub/tls/ (idempotent,
 # SAN = IP + hostname du hub). Les cibles vérifient contre le CA épinglé
 # (embarqué par le bootstrap) — jamais de -k.
+# Clé de signature du manifeste client (S1 — spec 2026-11-23
+# client-manifest-signing) : Ed25519 dédiée (éclatée du CA TLS), 600, HORS git,
+# générée idempottement par deploy/hub-deploy.sh. Signe le body exact de
+# /client/manifest ; les cibles vérifient contre la publique épinglée par le
+# bootstrap AVANT tout téléchargement. Fichier absent -> manifeste servi SANS
+# signature (les cibles récentes refuseront — fail-closed ; l'unité démarre
+# quand même, le chemin est simplement non existant).
+Environment=VIGICORTEX_CLIENT_MANIFEST_KEY=/opt/vigicortex/hub/tls/client-manifest.key
 ExecStart=/opt/vigicortex/hub/enrollment/.venv/bin/uvicorn enroll:app --host 0.0.0.0 --port 8790 --ssl-certfile /opt/vigicortex/hub/tls/vc-hub.crt --ssl-keyfile /opt/vigicortex/hub/tls/vc-hub.key
 Restart=always
 RestartSec=5

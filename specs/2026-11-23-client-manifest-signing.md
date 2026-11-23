@@ -1,6 +1,13 @@
 # Spec — VigiCortex : signature du manifeste client (suite d'HAUT-3)
 
-Date : 2026-11-23 · Statut : **spécifiée, PAS implémentée ce run**
+Date : 2026-11-23 · Statut : **implémentée (S1–S4)** — run du 23/11,
+vérifiée (421 passed / 2 skipped + 12/12 harnais), bootstrap régénéré
+idempotent (sha `d61cb7ff…`). Tranché au run : signature hub via
+`openssl pkeyutl -sign -rawin` (zéro dépendance — le venv hub ne porte
+pas `cryptography`, contrairement à ce qu'écrivait « Risques &
+garde-fous ») ; vérification cible `python3+cryptography` avec repli
+`openssl pkeyutl -verify` (exercé au test). Clé injectable en test via
+env `VIGICORTEX_CLIENT_MANIFEST_KEY` (unité systemd correspondante).
 
 ## Contexte
 

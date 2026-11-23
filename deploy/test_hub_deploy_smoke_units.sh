@@ -59,8 +59,8 @@ HELPER="$(sed -n '/^GIT_OWNER=/,/^}$/p' "$SCRIPT")"
 check "U3: helper GIT_OWNER/gitrun présent (non vide)" 0 "$([ -n "$HELPER" ] && echo 0 || echo 1)"
 check "U3: le pull passe par gitrun" \
   0 "$(has '^  gitrun -C "\$WT_HOME" pull --ff-only$')"
-check "U3: le checkout pré-pull passe par gitrun" \
-  0 "$(has 'gitrun -C "\$WT_HOME" checkout -- client/vigicortex-ca\.crt client/vigicortex-bootstrap\.sh')"
+check "U3: le checkout pré-pull passe par gitrun (CA + pub manifeste + bootstrap)" \
+  0 "$(has 'gitrun -C "\$WT_HOME" checkout -- client/vigicortex-ca\.crt client/client-manifest\.pub client/vigicortex-bootstrap\.sh')"
 check "U3: plus de ligne brute git -C pull (direct, sans déléguer à l'owner)" \
   1 "$(has '^  git -C "\$WT_HOME" pull')"
 
