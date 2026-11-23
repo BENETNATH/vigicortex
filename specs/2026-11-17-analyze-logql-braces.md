@@ -80,7 +80,7 @@ Le sélecteur valide pour chaque signal est :
   (vérifié en local), PASS sur le hub (vérifié en condition réelle avant
   push, puis après).
 - Condition réelle (sur le hub, avant commit) : `analyze.py run
-  --data-dir /opt/watchtower/hub/data --out-dir /tmp/wt-analysis2` →
+  --data-dir /opt/vigicortex/hub/data --out-dir /tmp/vc-analysis2` →
   `logs.status == "ok"` pour serv-ics-tools-p-01 ET serv-pi-diggy-p-01, avec
   les 6 entrées de signaux présentes (verdicts calculés, counts ≥ 0) au lieu
   de `status: error`.

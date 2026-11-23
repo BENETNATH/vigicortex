@@ -1,0 +1,13 @@
+[Unit]
+Description=VigiCortex hub — retention (horaire)
+# Filet de sécurité : la rétention principale est au moment de l'écriture
+# (handler /report). Ce timer rattrape tout ce qui n'a plus de push
+# (cible hors ligne).
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

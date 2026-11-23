@@ -70,6 +70,47 @@ def test_osv_fallback_crosses_inventories(tmp_path):
     assert "HORS scan" in text
 
 
+def test_osv_matches_by_source_name(tmp_path):
+    """MOYEN-7 : OSV clé les paquets par nom SOURCE (zlib, openssl, …) mais
+    l'inventaire porte le binaire installé (zlib1g, libssl3, …) — le
+    croisement doit matcher sur le nom binaire OU la source, sinon 0 match
+    (le collector pousse déjà source/srcversion)."""
+    _host(tmp_path, "lab-a", vulns=[], packages=[
+        {"name": "zlib1g", "version": "1:1.3.dfsg-1", "source": "zlib",
+         "srcversion": "1:1.3.dfsg-1"},
+    ], os_info={"id": "debian", "version": "12"})
+    _host(tmp_path, "lab-b", vulns=[], packages=[
+        {"name": "libssl3", "version": "3.0.15-1~deb12u2", "source": "openssl",
+         "srcversion": "3.0.15-1~deb12u2"},
+    ], os_info={"id": "debian", "version": "12"})
+    record = {"id": "CVE-2024-1234", "summary": "s", "affected": [
+        {"package": {"ecosystem": "Debian:12", "name": "zlib"},
+         "ranges": [{"type": "ECOSYSTEM", "events": [{"fixed": "1:1.3.dfsg-1.1"}]}]},
+        {"package": {"ecosystem": "Debian:12", "name": "openssl"},
+         "ranges": [{"type": "ECOSYSTEM", "events": [{"fixed": "3.0.15-1~deb12u10"}]}]},
+    ]}
+    dd = os.path.join(str(tmp_path), "data")
+    res = query.query(dd, "CVE-2024-1234", fetch_osv_fn=lambda c: record,
+                      fetch_epss_fn=lambda c: None)
+    m = res["osv"]["matches"]
+    # lab-a : zlib1g (source zlib) 1:1.3.dfsg-1 < fix → vulnérable
+    assert m["lab-a"][0]["package"] == "zlib"
+    assert m["lab-a"][0]["installed"] == "1:1.3.dfsg-1"
+    assert m["lab-a"][0]["vulnerable"] is True
+    # lab-b : libssl3 (source openssl) < fix → vulnérable
+    assert m["lab-b"][0]["package"] == "openssl"
+    assert m["lab-b"][0]["vulnerable"] is True
+
+
+def test_host_dirs_excludes_internal_dirs(tmp_path):
+    """HAUT-10 : analysis/ et alerts/ (dossiers internes du hub) ne sont
+    jamais des cibles de l'interrogation."""
+    dd = os.path.join(str(tmp_path), "data")
+    for name in ("vm-a", "alerts", "analysis", "_cve"):
+        os.makedirs(os.path.join(dd, name))
+    assert query._host_dirs(dd) == ["vm-a"]
+
+
 def test_osv_ignores_other_ecosystems(tmp_path):
     record = {"id": "CVE-2024-1234", "affected": [
         {"package": {"ecosystem": "PyPI", "name": "requests"},
@@ -86,6 +127,15 @@ def test_no_inventory_degrades_silently(tmp_path):
                       fetch_epss_fn=lambda c: None)
     assert res["scan"] == {}
     assert res["osv"] == {"unreachable_or_unknown": True}
+
+
+def test_query_imports_urllib_parse_explicit():
+    """MOYEN-7 : query.py importe `urllib.parse` EXPLICITEMENT (l'import
+    implicite via urllib.request est un anti-pattern — il casse si l'import
+    de urllib.request disparaît) et ne le laisse pas en import caché."""
+    import inspect
+    src = inspect.getsource(query)
+    assert "import urllib.parse" in src
 
 
 def test_epss_enrichment_best_effort(tmp_path):

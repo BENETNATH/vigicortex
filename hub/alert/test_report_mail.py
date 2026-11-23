@@ -68,9 +68,10 @@ def test_notable_service_up_only_quiet():
 
 # ----------------------------------------------------------------- run ----
 def _baseline(data_dir, host="vm-x"):
-    """Baseline avec un host : le rapport courant (data-dir vide) est alors
-    notable (host disparu)."""
-    with open(os.path.join(data_dir, "_last_report.json"), "w") as f:
+    """Baseline MAIL avec un host : le rapport courant (data-dir vide) est
+    alors notable (host disparu). (audit CRITIQUE-8 : le rapport mail diff
+    contre _last_mail_report.json, pas la baseline du digest horaire.)"""
+    with open(os.path.join(data_dir, "_last_mail_report.json"), "w") as f:
         json.dump({"hosts": {host: {"cve": {"update_available": {"samples": []}},
                                     "logs": {"signals": []},
                                     "freshness": {}}}}, f)
@@ -94,7 +95,7 @@ def test_notable_stages_draft(tmp_path):
     assert len(items) == 1
     it = items[0]
     assert it["kind"] == "report"
-    assert it["subject"] == "[watchtower] digest — état des lieux"
+    assert it["subject"] == "[vigicortex] digest — état des lieux"
     assert it["critical"] is False
     assert isinstance(it["message"], str) and it["message"]
 
@@ -139,3 +140,110 @@ def test_notable_new_capacity_alerts():
     assert report_mail._notable({"new_capacity_alerts": [{"host": "vm-a"}]})
     assert not report_mail._notable({"cleared_capacity_alerts": [{"host": "vm-a"}]})
     assert not report_mail._notable({})
+
+
+# --- audit lot 2 : baseline MAIL quotidienne (CRITIQUE-8) ----------------------
+# Le rapport mail (quotidien) diff contre SA baseline _last_mail_report.json,
+# pas _last_report.json (baseline du digest horaire) — sinon le run horaire du
+# digest annulerait le diff du mail. La baseline mail n'est mise à jour QU'au
+# stage réussi (pas en dry-run, pas en échec de stage).
+
+def test_reads_mail_baseline_not_digest_baseline(tmp_path):
+    """Seule _last_report.json (digest) existe → le rapport mail fait un
+    PREMIER rapport (diff contre None) : pas de stage, et la baseline digest
+    n'est pas créée ni touchée."""
+    with open(os.path.join(str(tmp_path), "_last_report.json"), "w") as f:
+        json.dump({"hosts": {"vm-x": {"cve": {"update_available": {"samples": []}},
+                                     "logs": {"signals": []}, "freshness": {}}}}, f)
+    code = report_mail.run(str(tmp_path))
+    assert code == 0
+    assert gate.list_pending(str(tmp_path)) == []
+    assert not os.path.exists(os.path.join(str(tmp_path), "_last_mail_report.json"))
+
+
+def test_stage_success_updates_mail_baseline(tmp_path):
+    """Stage réussi → la baseline mail est posée (le rapport courant) ;
+    _last_report.json n'est PAS touché."""
+    import digest
+    code = report_mail.run(str(tmp_path), always=True)
+    assert code == 0
+    assert len(gate.list_pending(str(tmp_path))) == 1
+    mail_baseline = json.load(open(os.path.join(str(tmp_path), "_last_mail_report.json")))
+    assert "hosts" in mail_baseline
+    assert not os.path.exists(os.path.join(str(tmp_path), "_last_report.json"))
+
+
+def test_dry_run_does_not_touch_mail_baseline(tmp_path):
+    code = report_mail.run(str(tmp_path), always=True, dry_run=True)
+    assert code == 0
+    assert gate.list_pending(str(tmp_path)) == []
+    assert not os.path.exists(os.path.join(str(tmp_path), "_last_mail_report.json"))
+
+
+def test_stage_failure_does_not_touch_mail_baseline(tmp_path, monkeypatch):
+    """Échec technique du stage → la baseline mail n'est PAS mise à jour
+    (le rapport suivant re-décide la notabilité, rien n'est perdu)."""
+    def boom(*a, **k):
+        raise OSError("disk plein")
+    monkeypatch.setattr(report_mail.gate, "stage", boom)
+    code = report_mail.run(str(tmp_path), always=True)
+    assert code == 1
+    assert not os.path.exists(os.path.join(str(tmp_path), "_last_mail_report.json"))
+
+
+def test_scenario_T_T1h_T2h_mail_notable(tmp_path, monkeypatch, capsys):
+    """Scénario complet CRITIQUE-8 :
+    T    : rapport mail stagié — baseline mail posée (vulns [CVE-…-0001]).
+    T+1h : le scan découvre CVE-…-0002 ; le digest horaire tourne et écrit
+           SA baseline _last_report.json (qui contient DÉJÀ CVE-…-0002).
+    T+2h : le rapport mail doit être NOTABLE — le nouveau risque se lit
+           contre SA baseline, pas celle du digest.
+
+    Pouvoir discriminant : on simule l'ancien comportement (le rapport mail
+    lit _last_report.json du digest) → le diff est vide → SILENCIEUX. C'est
+    précisément le bug : le rapport quotidien ne verrait plus jamais rien."""
+    dd = str(tmp_path)
+    hd = os.path.join(dd, "vm-x")
+    os.makedirs(hd)
+
+    def write_vulns(cves):
+        with open(os.path.join(hd, "vuls.latest.json"), "w") as f:
+            json.dump({"host": "vm-x", "vulns": [
+                {"id": c, "severity": "high", "package": "p",
+                 "installed": "1.0", "fixed": None, "fixedState": "unfixed"}
+                for c in cves]}, f)
+
+    write_vulns(["CVE-2026-0001"])
+    # T : premier rapport (always) — stagié, baseline mail = [CVE-…-0001]
+    assert report_mail.run(dd, always=True) == 0
+    assert len(gate.list_pending(dd)) == 1
+    mail_bl = json.load(open(os.path.join(dd, "_last_mail_report.json")))
+    assert [v["id"] for v in mail_bl["hosts"]["vm-x"]["vulns"]] == ["CVE-2026-0001"]
+
+    # T+1h : le scan découvre CVE-…-0002 ; le digest horaire persiste sa baseline
+    write_vulns(["CVE-2026-0001", "CVE-2026-0002"])
+    assert digest.main(["run", "--data-dir", dd]) == 0
+    dig_bl = json.load(open(os.path.join(dd, "_last_report.json")))
+    assert {v["id"] for v in dig_bl["hosts"]["vm-x"]["vulns"]} == \
+        {"CVE-2026-0001", "CVE-2026-0002"}
+
+    # Pouvoir discriminant : avec la baseline du DIGEST, le diff est vide
+    with monkeypatch.context() as m:
+        m.setattr(report_mail, "_read_last", lambda d: dig_bl)
+        code = report_mail.run(dd)
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "silencieux" in out.lower()
+    assert len(gate.list_pending(dd)) == 1          # rien de stagié
+
+    # T+2h : le rapport mail (vraie baseline) est NOTABLE
+    assert report_mail.run(dd) == 0
+    items = gate.list_pending(dd)
+    assert len(items) == 2
+    it = next(i for i in items if "Nouveaux risques" in i["message"])
+    assert it["kind"] == "report"
+    assert "CVE-2026-0002" in it["message"]
+    # baseline mail mise à jour au stage réussi
+    mail_bl2 = json.load(open(os.path.join(dd, "_last_mail_report.json")))
+    assert {v["id"] for v in mail_bl2["hosts"]["vm-x"]["vulns"]} == \
+        {"CVE-2026-0001", "CVE-2026-0002"}

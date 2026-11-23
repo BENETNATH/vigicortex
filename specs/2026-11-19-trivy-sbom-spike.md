@@ -13,7 +13,7 @@ user : remplacer Vuls par Trivy (`trivy-db` ~50 Mo, tous distros — Debian mult
 généré par Trivy « peut donner une détection inexacte » (doc officielle). Le spike
 répond sur données réelles AVANT tout build de production.
 
-Baseline de référence (scan du 2026-11-19 14:24, conteneur wt-vuls) :
+Baseline de référence (scan du 2026-11-19 14:24, conteneur vc-vuls) :
 - serv-ics-tools-p-01 (Debian bookworm) : 2865 CVEs bruts
 - serv-pi-diggy-p-01 (Debian bookworm) : 759 CVEs bruts
 - La CLASSEIFICATION (hub/analysis/classify_vuln sur vuls.latest.json) est la
@@ -108,7 +108,7 @@ Alors :
 ## Tests / Verdict
 
 - Pas de TDD (spike jetable) ; la preuve = les mesures du rapport.
-- Code du spike : scratch (`/data/hermes-home/cache/scratch/wt-trivy-spike/`),
+- Code du spike : scratch (`/data/hermes-home/cache/scratch/vc-trivy-spike/`),
   JAMAIS commité dans le repo — pas de contamination de la suite CI.
 - Rapport : `specs/e2e/2026-11-19-trivy-sbom/report.md` (pattern des e2e existants) —
   VALIDATED | PARTIAL | INVALIDATED par section, avec les compteurs, les exemples

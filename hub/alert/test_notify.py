@@ -12,6 +12,7 @@ Canaux TOUJOURS injectés/stubbés — jamais de vrai SMTP.
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -138,6 +139,20 @@ def test_analysis_dir_not_treated_as_host(tmp_path):
     os.makedirs(os.path.join(dd, "analysis"))
     with open(os.path.join(dd, "analysis", "latest.json"), "w") as f:
         json.dump({"hosts": {}}, f)
+    assert notify.host_dirs(dd) == ["vm-a"]
+
+
+def test_internal_dirs_never_hosts_even_with_scan(tmp_path):
+    """HAUT-10 : analysis/ et alerts/ ne sont JAMAIS des cibles — même s'ils
+    portent un vuls.latest.json (le garde n'est pas « il y a un scan ? » mais
+    « c'est un dossier cible ? »)."""
+    dd = _data_dir(tmp_path)
+    for name in ("alerts", "analysis"):
+        d = os.path.join(dd, name)
+        # alerts/ existe déjà (touch_heartbeat du _data_dir) — exist_ok
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "vuls.latest.json"), "w") as f:
+            json.dump({"host": name, "vulns": []}, f)
     assert notify.host_dirs(dd) == ["vm-a"]
 
 
@@ -377,7 +392,7 @@ def test_heartbeat_subcommand_touches(tmp_path):
 def test_run_sla_scan_delivers_overdue_item(tmp_path, monkeypatch):
     """Filet de sécurité : run appelle sla_scan (même timer 15 min) — un item
     non révisé depuis > SLA est livré avec la mention, audit reviewed_by sla."""
-    monkeypatch.delenv("WATCHTOWER_ALERT_SLA_S", raising=False)
+    monkeypatch.delenv("VIGICORTEX_ALERT_SLA_S", raising=False)
     dd = _data_dir(tmp_path)
     now = 1_794_800_000.0
     notify.run(dd, fallback_post_fn=_NoSend(), smtp_send_fn=_NoSend(), now=now)
@@ -539,14 +554,14 @@ def test_purge_state_corrupt_ts_no_crash(tmp_path):
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p, "w") as f:
         json.dump({"delivered": {"k1": {"ts": "zzz"},
-                                 "k2": {"ts": 1_794_800_000.0 - 10}}}, f)
+                                 "k2": {"ts": time.time() - 10}}}, f)
     s = notify.purge_state(notify.load_state(str(tmp_path)))
     assert "k1" in s["delivered"] and "k2" in s["delivered"]
 
 
 def test_save_state_creates_alerts_dir_2770(tmp_path):
     # D27 : save_state (timer, UMask 027) crée data/alerts group-writable —
-    # l'agent (groupe watchtower) doit pouvoir écrire heartbeat/pending.
+    # l'agent (groupe vigicortex) doit pouvoir écrire heartbeat/pending.
     d = str(tmp_path)
     old = os.umask(0o027)
     try:

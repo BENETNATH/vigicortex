@@ -241,6 +241,29 @@ def test_log_section_selector_grammar():
     assert ql_sels[0] == qc_sels[1]
 
 
+def test_app_error_selector_exact_match():
+    """MOYEN-11 : le signal app_error utilise LE MATCH EXACT LogQL (`|=`),
+    pas le regex (`|~`) : « Traceback (most recent call last) » ne contient
+    aucune classe de caractères regex — le `|~` n'apportait que du risque
+    (Loki évalue le pattern en regex, coût + sémantique inattendue).
+    Le flux n'existe pas de test_analyze_flow.sh CI : c'est le pytest du
+    sélecteur généré qui est le garde-fou (le flow hub vérifie l'acceptation
+    par le vrai Loki)."""
+    qc_sels = []
+    def qc(selector, window_s):
+        qc_sels.append(selector)
+        return 0
+    analyze.log_section("h1", qc, lambda sel, limit=100: [])
+    app_err = [s for s in qc_sels if 'Traceback' in s]
+    assert len(app_err) == 2  # 4h + 24h
+    for sel in app_err:
+        assert '|= "Traceback (most recent call last)"' in sel, sel
+        assert "|~" not in sel, sel
+    # la table des signaux elle-même est au match exact
+    sig = dict((s[0], s) for s in analyze.SIGNALS)
+    assert sig["app_error"][2] == '|= "Traceback (most recent call last)"'
+
+
 def test_log_section_error_degrades():
     def qc_boom(selector, window_s):
         raise OSError("loki down")
@@ -297,7 +320,7 @@ def _probe_ok(calls=None):
 
 def _mk_cve_caches(data_dir, now, st_age_h=None, oval_ages=None):
     """Caches factices hub/data/_cve/ (st.json + oval_<codename>.json),
-    mtimes posés — même contrat de fraîcheur que watchtower-vulns-data-refresh."""
+    mtimes posés — même contrat de fraîcheur que vigicortex-vulns-data-refresh."""
     cve = os.path.join(data_dir, "_cve")
     os.makedirs(cve, exist_ok=True)
     if st_age_h is not None:
@@ -342,6 +365,42 @@ def test_hub_section_vulns_data_stale(tmp_path):
     assert sec["services"]["vulns_data"] == "stale"
     assert sec["vulns_data_ages"]["debian-st"] == 49.0
     assert sec["vulns_data_ages"]["ubuntu-focal"] == 1.0
+
+
+# --- audit lot 2 : dossiers internes du data-dir (HAUT-10) ----------------------
+# analysis/ et alerts/ (écrits par le hub dans data/) ne sont pas des cibles :
+# un prédicat partagé is_target_dir remplace les filtres ad-hoc dispersés
+# (analyze, digest, detect, notify, retention, query) — avant, certains les
+# ignoraient, d'autres non (le plus dangereux : la rétention purgeant
+# l'historique d'un dossier interne).
+
+def test_is_target_dir():
+    assert analyze.is_target_dir("vm-a") is True
+    assert analyze.is_target_dir("lab-01") is True
+    assert analyze.is_target_dir("_cve") is False      # préfixe _ (caches hub)
+    assert analyze.is_target_dir("analysis") is False
+    assert analyze.is_target_dir("alerts") is False
+    assert analyze.IGNORED_DIR_NAMES == ("analysis", "alerts")
+
+
+def test_build_report_ignores_internal_dirs(tmp_path):
+    """build_report n'analyse QUE les cibles : analysis/ et alerts/ (avec
+    des vuls.latest.json) n'apparaissent pas comme hosts."""
+    d = str(tmp_path)
+    for name in ("analysis", "alerts"):
+        dd = os.path.join(d, name)
+        os.makedirs(dd)
+        json.dump({"host": name, "vulns": [{"id": "CVE-X", "severity": "high",
+                                            "package": "x", "installed": "1",
+                                            "fixed": None, "fixedState": "unfixed"}]},
+                  open(os.path.join(dd, "vuls.latest.json"), "w"))
+    d_host = os.path.join(d, "vm-a")
+    os.makedirs(d_host)
+    json.dump({"host": "vm-a", "vulns": []}, open(os.path.join(d_host, "vuls.latest.json"), "w"))
+    rep = analyze.build_report(d, 0, time.time(),
+                               query_count=lambda s, w: 0,
+                               query_lines=lambda s, l=100: [])
+    assert set(rep["hosts"]) == {"vm-a"}
 
 
 def test_hub_section_vulns_data_missing(tmp_path):

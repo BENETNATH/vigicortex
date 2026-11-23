@@ -21,7 +21,8 @@ FIXTURE = """<?xml version="1.0"?>
   <definitions>
     <definition id="oval:t:def:1" class="patch" version="1">
       <metadata><title>CVE-2024-2004 in curl</title>
-        <reference source="CVE" ref_id="CVE-2024-2004"/></metadata>
+        <reference source="CVE" ref_id="CVE-2024-2004"/>
+        <severity value="high"/></metadata>
       <criteria><criterion test_ref="oval:t:tst:1"/></criteria>
     </definition>
     <definition id="oval:t:def:2" class="patch" version="1">
@@ -83,6 +84,16 @@ def test_parse_oval_tree_basic(tmp_path):
     assert set(compact) == {"curl", "libssl3"}
     assert compact["curl"]["CVE-2024-2004"]["noble"]["sec"] == "8.5.0-2ubuntu10.1"
     assert compact["libssl3"]["CVE-2023-38545"]["noble"]["sec"] == "3.0.2-0ubuntu1.9"
+
+
+def test_parse_oval_tree_severity():
+    """audit HAUT-5 : le `<severity>` du `<metadata>` OVAL est porté dans le
+    compact ({sec, sev}) ; une definition SANS `<severity>` (et les caches
+    anciens déjà écrits) reste back-compatible : {sec} seul, pas de clé sev."""
+    compact = ovaldata.parse_oval_tree(_root(), "noble")
+    assert compact["curl"]["CVE-2024-2004"]["noble"] == \
+        {"sec": "8.5.0-2ubuntu10.1", "sev": "high"}
+    assert "sev" not in compact["libssl3"]["CVE-2023-38545"]["noble"]
 
 
 def test_refresh_writes_compact_and_meta(tmp_path):

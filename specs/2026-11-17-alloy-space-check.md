@@ -13,7 +13,7 @@ autre emplacement sur la VM si besoin, et toujours chiffrer l'échec.
 
 ## Périmètre
 
-- `client/watchtower-bootstrap.sh` uniquement (fonction `install_alloy` + helpers).
+- `client/vigicortex-bootstrap.sh` uniquement (fonction `install_alloy` + helpers).
 - Un nouveau test flow `client/test_alloy_space_flow.sh` + son enregistrement dans le CI.
 - Ce qu'elle ne couvre PAS : le reste du bootstrap (le déploy client embarqué est
   bien plus petit), la taille du LV `/tmp` côté cible (choix ops), le téléchargement
@@ -26,7 +26,7 @@ autre emplacement sur la VM si besoin, et toujours chiffrer l'échec.
   de candidats, dans l'ordre : `/tmp`, puis `/var/tmp`.
   (`$TMPDIR` n'est PAS un candidat — liste déterministe, testable ; noté hors périmètre.)
 - Un candidat est éligible si les deux conditions tiennent :
-  1. `mktemp -d "$cand/wt-alloy.XXXXXX"` réussit (existant + writable) ;
+  1. `mktemp -d "$cand/vc-alloy.XXXXXX"` réussit (existant + writable) ;
   2. l'espace libre du filesystem portant `$cand` (fonction `space_free_kb`) est
      ≥ le seuil préliminaire `WT_ALLOY_MIN_FREE_KB` (variable d'env, valeur par défaut
      `1200000` KB ≈ 1,2 Go — couvre v1.22 avec ~30 % de marge).
@@ -36,7 +36,7 @@ autre emplacement sur la VM si besoin, et toujours chiffrer l'échec.
     répertoire : » ; un chemin saisi doit être un répertoire existant où `mktemp -d`
     réussit ET qui passe le seuil, sinon retour à l'invite (max 3 essais, puis
     dégradé) ;
-  - mode non-interactif (`WATCHTOWER_NONINTERACTIVE=1`) : dégradé immédiat, sans invite.
+  - mode non-interactif (`VIGICORTEX_NONINTERACTIVE=1`) : dégradé immédiat, sans invite.
 - Dégradé = `warn` chiffré, nettoyage de tout tmp créé, `return 1` (logs désactivés,
   vuls/état restent actifs — comportement existant).
 

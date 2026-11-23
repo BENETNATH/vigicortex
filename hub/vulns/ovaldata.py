@@ -49,13 +49,17 @@ def oval_path(data_dir: str, codename: str) -> str:
 
 
 def parse_oval_tree(root, codename: str) -> dict:
-    """OVAL XML (racine) → {pkg: {cve: {codename: {sec}}}}.
+    """OVAL XML (racine) → {pkg: {cve: {codename: {sec[, sev]}}}}.
 
     Trace : definition[reference CVE] → criterion(test_ref) → test →
     object(+variable nom) et state(evr operation='less than' = fix version).
     Le nom du paquet est dans une variable (var_ref) ou inline. Seule la
     branche « version < fix » est fiable ; une CVE sans version de correction
     est omise (pas de match fiable, cf. bucket undetermined côté ST).
+
+    audit HAUT-5 : le `<severity value="…"/>` du `<metadata>` de la
+    definition est porté en `sev` (absent si la definition n'en a pas —
+    back-compatible avec les caches anciens déjà écrits {sec} seul).
     """
     def _children(tag):
         el = root.find(_d(tag))
@@ -86,6 +90,14 @@ def parse_oval_tree(root, codename: str) -> dict:
         cve = ref.get("ref_id")
         if not cve:
             continue
+        # audit HAUT-5 : <severity value="…"/> porté par le <metadata>
+        # (absent sur certaines definitions → None)
+        sev = None
+        md = next((c for c in d if _local(c.tag) == "metadata"), None)
+        if md is not None:
+            se = next((c for c in md if _local(c.tag) == "severity"), None)
+            if se is not None:
+                sev = (se.get("value") or "").strip() or None
         for cri in d.iter():
             if _local(cri.tag) != "criterion":
                 continue
@@ -119,8 +131,11 @@ def parse_oval_tree(root, codename: str) -> dict:
                     sec = (c.text or "").strip() or None
             if not sec:
                 continue
+            entry = {"sec": sec}
+            if sev is not None:
+                entry["sev"] = sev
             compact.setdefault(name, {}).setdefault(cve, {}).setdefault(
-                codename, {"sec": sec})
+                codename, entry)
     return compact
 
 

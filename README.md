@@ -1,7 +1,7 @@
-# Watchtower — hub de supervision & sécurité, VMs labo IGBMC
+# VigiCortex — hub de supervision & sécurité, VMs du labo
 
 Supervision (état des services, espace disque, logs) et sécurité
-(détection CVE) des VMs labo IGBMC, centralisée sur une VM « hub ».
+(détection CVE) des VMs du labo, centralisée sur une VM « hub ».
 Trois propriétés fondamentales :
 
 - **Push only** — les cibles pousent leurs données vers le hub ; le hub ne
@@ -48,7 +48,7 @@ passante labo ~à 0) :
 - **Détection CVE — moteur natif (D25)** : le hub croise l'inventaire
   `packages` de chaque cible avec les données focalisées de sécurité
   (**Security Tracker Debian** + **OVAL Ubuntu**, refreshées quotidiennement
-  par `watchtower-vulns-data-refresh`) et compare les versions par *vercmp*
+  par `vigicortex-vulns-data-refresh`) et compare les versions par *vercmp*
   de suite. Résultat trié : `update-available` (mise à jour réellement
   dispo), `fixed`, `unfixable`, `undetermined`. Côté cible : 0 scanner, 0 DB.
 - **Analyse structurée** (15 min) : triage CVE Debian-aware, signaux sécurité
@@ -65,16 +65,16 @@ passante labo ~à 0) :
 ## Architecture
 
 ```
-  CIBLES IGBMC (labo, VMs isolées, admin réseau)
+  CIBLES (labo, VMs isolées, admin réseau)
   ┌─────────────────────────────────────────────┐
   │ utilisateur normal + UN SEUL sudo          │
   │                                             │
-  │ watchtower-collect.sh  ◄── timer systemd    │  toutes les 15 min
+  │ vigicortex-collect.sh  ◄── timer systemd    │  toutes les 15 min
   │   état services · inventaire dpkg · disques │  (Persistent=true)
   │ Grafana Alloy (logs: journal, fichiers,    │  logs en continu
   │   containers)                              │
   │                                             │
-  │ /etc/watchtower/agent.conf (mode 600)      │
+  │ /etc/vigicortex/agent.conf (mode 600)      │
   │   HUB · HOSTNAME · TOKEN · LOKI_*          │
   └──────────────┬──────────────────────────────┘
                  │ POUSSÉ uniquement (HTTP, token par cible)
@@ -88,19 +88,19 @@ passante labo ~à 0) :
   │  (serveur Vuls retiré — CVE : moteur natif, timer ci-dessous)    │
   │                                                                          │
   │ timers systemd :                                                        │
-  │   watchtower-digest        horaire → digest de l'état + baseline        │
-  │   watchtower-vulns-detect  15 min  → inventaire → match natif (ST+OVAL) │
-  │   watchtower-vulns-data-refresh 24 h → refresh données CVE (ST + OVAL)  │
-  │   watchtower-analyze       15 min  → analyse structurée (triage CVE,   │
+  │   vigicortex-digest        horaire → digest de l'état + baseline        │
+  │   vigicortex-vulns-detect  15 min  → inventaire → match natif (ST+OVAL) │
+  │   vigicortex-vulns-data-refresh 24 h → refresh données CVE (ST + OVAL)  │
+  │   vigicortex-analyze       15 min  → analyse structurée (triage CVE,   │
   │                                       signaux logs, fraîcheur)        │
-  │   watchtower-retention     horaire → purge 7 j (historique) + N≈5 snap │
-  │   watchtower-alert         15 min  → CVE : alerte email (repli Matrix) │
-  │   watchtower-disk-alert    15 min  → disques : seuil + levées (email)  │
-  │   watchtower-report-mail   quotidien → état des lieux par email        │
+  │   vigicortex-retention     horaire → purge 7 j (historique) + N≈5 snap │
+  │   vigicortex-alert         15 min  → CVE : alerte email (repli Matrix) │
+  │   vigicortex-disk-alert    15 min  → disques : seuil + levées (email)  │
+  │   vigicortex-report-mail   quotidien → état des lieux par email        │
   │                                                                          │
-  │ /opt/watchtower/hub/data/<host>/  : *.latest.json + historique horodaté │
-  │ /opt/watchtower/hub/data/analysis/ : latest.json (analyse structurée)   │
-  │ /opt/watchtower/hub/vulns/data/    : caches ST + OVAL compacts (16 Mo + │
+  │ /opt/vigicortex/hub/data/<host>/  : *.latest.json + historique horodaté │
+  │ /opt/vigicortex/hub/data/analysis/ : latest.json (analyse structurée)   │
+  │ /opt/vigicortex/hub/vulns/data/    : caches ST + OVAL compacts (16 Mo + │
   │                                       ~2 Mo/release)                    │
   └──────────────────────────────┬───────────────────────────────────────────┘
                                  │ lecture (digest + analyse hub)
@@ -114,7 +114,7 @@ passante labo ~à 0) :
 
 | Côté | Composant | Rôle |
 |---|---|---|
-| Cible | `watchtower-collect.sh` (timer 15 min) | Pousse état des services sélectionnés, inventaire de paquets (`dpkg -l`, lecture seule, sans root) et occupation des partitions (`df -P`) |
+| Cible | `vigicortex-collect.sh` (timer 15 min) | Pousse état des services sélectionnés, inventaire de paquets (`dpkg -l`, lecture seule, sans root) et occupation des partitions (`df -P`) |
 | Cible | Grafana Alloy (service systemd) | Pousse les logs (journal, fichiers, containers docker) vers le Loki du hub |
 | Hub | `enrollment` (FastAPI, 8790) | Enregistrement des cibles, approbation opérateur, tokens, ingestion `/report` |
 | Hub | gateway nginx (8792) | Seule route réseau : `/loki` → Loki local, auth basic |
@@ -153,11 +153,11 @@ nouvelle alerte disque (franchissement de seuil), et **levée** (retour sous
 le seuil / risque disparu). Le premier run sur une cible = baseline, sans
 rebram.
 
-- **Disques** — cibles ET hub : seuils `WATCHTOWER_DISK_WARN_PCT` (85 %) et
-  `WATCHTOWER_DISK_CRIT_PCT` (95 %). L'alerte part **au franchissement**,
+- **Disques** — cibles ET hub : seuils `VIGICORTEX_DISK_WARN_PCT` (85 %) et
+  `VIGICORTEX_DISK_CRIT_PCT` (95 %). L'alerte part **au franchissement**,
   pas à chaque run tant que le niveau ne change pas.
 - **Charge / mémoire / swap** — cibles ET hub (D26) : load15 ≥
-  `WATCHTOWER_LOAD_WARN_FACTOR` (2) × nproc (warn) / `…_CRIT_FACTOR` (4) ×
+  `VIGICORTEX_LOAD_WARN_FACTOR` (2) × nproc (warn) / `…_CRIT_FACTOR` (4) ×
   nproc (critical), mémoire ≥ 90/95 %, swap ≥ 50/90 %. Même mécanique de
   franchissement/levée que les disques ; une cible muette (metrics > 1 h)
   n'est ni alertée ni levée — le silence est tranché par la ligne `push:`
@@ -186,7 +186,7 @@ le hub ne peut pas « réparer » une cible, il ne peut que la surveiller —
 et une cible non approuvée ne peut rien pousser (token jamais émis).
 
 ### D2 — Aucune machine de la cible n'est modifiée (admin réseau)
-Les VMs IGBMC sont gérées par un admin réseau (sshd durci, comptes AD,
+Les cibles sont gérées par un admin réseau (sshd durci, comptes AD,
 profil AppArmor). Aucune manipulation de politique sshd, de groupe AD, de
 `/etc/ssh/`, de profil AppArmor ni de clé dans un `~/.ssh` de compte AD n'est
 permise — y compris en local (pas de « ssh localhost » ni de clé root locale
@@ -217,21 +217,22 @@ principal est **copier/coller le contenu du `.sh`** (nano → coller →
 cible.
 
 ### D5 — Bootstrap interactif robuste
-`client/watchtower-bootstrap.sh` (auto-portant : 6 fichiers client embarqués
+`client/vigicortex-bootstrap.sh` (auto-portant : 6 fichiers client embarqués
 + checksums SHA-256 vérifiés AVANT tout effet) :
 - demande le **token Loki** (mot de passe gateway) de manière interactive,
   **saisie masquée** (fd dédié ouvert une fois sur `/dev/tty`, jamais en
   argument de ligne de commande ni dans l'historique) ;
 - vérifie la gateway (POST `/loki` → un 401 = refus, 3 essais) et fait un
-  préflight hub (8790) avant de démarrer l'enrollment ;
-- guard anti-re-run : si `/etc/watchtower/agent.conf` existe, avertit et
+  préflight hub (8790, canal TLS — le CA du labo est embarqué et épinglé,
+  jamais de `-k`) avant de démarrer l'enrollment ;
+- guard anti-re-run : si `/etc/vigicortex/agent.conf` existe, avertit et
   demande confirmation ;
-- le fallback `WATCHTOWER_GW_PASS=<…>` reste disponible (mode script).
+- le fallback `VIGICORTEX_GW_PASS=<…>` reste disponible (mode script).
 
 ### D6 — Le collecteur est TOUJOURS planifié
 Un collecteur sans planification n'est qu'un snapshot initial : l'état, les
 paquets et les disques resteraient figés, la supervision stagnerait
-silencieusement. Une unité systemd `watchtower-collect.timer` (15 min,
+silencieusement. Une unité systemd `vigicortex-collect.timer` (15 min,
 `Persistent=true` → rattrapage au boot si la VM était éteinte) est installée
 par `enroll.sh` (et vérifiée par le bootstrap et le repair rc1). C'était le
 dernier trou de couverture, corrigé le 13 nov. 2026 (commit `2c0bbf0`).
@@ -242,7 +243,7 @@ dernier trou de couverture, corrigé le 13 nov. 2026 (commit `2c0bbf0`).
 > sur le LV root.)*
 
 La VM hub a un LV root de 6,7 Go. La DB CVE Vuls pèse ~15 Go réels :
-- bind mount **absolu** `/data/watchtower/vuls-data:/vuls` dans
+- bind mount **absolu** `/data/vigicortex/vuls-data:/vuls` dans
   `docker-compose.yml` (jamais relatif, jamais sur le LV root — un download
   sur `/` échoue en `no space left on device`) ;
 - le data-root Docker est sur `/data/docker` (sur les VM Debian typiques
@@ -269,10 +270,10 @@ Fenêtre 7 jours, alignée sur la rétention Loki (`retention_period: 168h`) :
 - results Vuls : purgés par le même timer ; `vuls-<ts>.json` n'est écrit que
   si le résultat a changé ;
 - **invariants** : `*.latest.json`, `_last_report.json`, `baseline.json`,
-  `watchtower.db` ne sont jamais supprimés.
+  `vigicortex.db` ne sont jamais supprimés.
 
 ### D10 — Alerte à la franchisse, pas de rebram horaire
-Les seuils (disques 85/95 %, env `WATCHTOWER_DISK_*_PCT` ; charge/mémoire/
+Les seuils (disques 85/95 %, env `VIGICORTEX_DISK_*_PCT` ; charge/mémoire/
 swap, D26) alertent au **franchissement** (nouveau ou escalade) et signalent
 la **levée** au retour sous le seuil. Tant que le niveau ne change pas, le
 destinataire n'est pas respammé à chaque run.
@@ -285,10 +286,10 @@ humain/bot). **Révisé par D20** : les alertes partent désormais par email
 (SMTP) — le repli Rocket.Chat a été remplacé par Matrix (D21).
 
 ### D12 — Secrets : hors git, hors messages
-- Hub : `/root/watchtower-hub-secrets.env` (mode 600) — htpasswd gateway,
+- Hub : `/root/vigicortex-hub-secrets.env` (mode 600) — htpasswd gateway,
   URLs/credentials cibles. Jamais dans le repo.
 - Hermes : `~/.hermes/.env` (mode 600) — `EMAIL_*` (SMTP des alertes),
-  `WATCHTOWER_ALERT_TO`, `MATRIX_*` (repli, inactif — D21), …
+  `VIGICORTEX_ALERT_TO`, `MATRIX_*` (repli, inactif — D21), …
 - Les tokens par cible ne sont **jamais** postés dans le groupe RC ni
   écrits dans les logs : le hub les stocke en SQLite (mode 600) et ils ne
   s'affichent nulle part.
@@ -301,8 +302,8 @@ SHA-256 avant/après le pull et **se relance** (`exec`) si elle a changé.
 
 ### D14 — Tests déterministes, sans pty ni root
 Le bootstrap expose deux hooks de testabilité, inactifs en production :
-`WATCHTOWER_TTY` (défaut `/dev/tty`) et `WATCHTOWER_CONF` (défaut
-`/etc/watchtower/agent.conf`). Les tests de bootstrap (5 scénarios
+`VIGICORTEX_TTY` (défaut `/dev/tty`) et `VIGICORTEX_CONF` (défaut
+`/etc/vigicortex/agent.conf`). Les tests de bootstrap (5 scénarios
 interactifs + anti-dérive des fichiers embarqués) tournent sans pty, sans
 sudo, sur un hub faux — reproductibles partout. La suite complète : unit
 (pytest, 66 tests) + flux (enrollment, collect, digest, bootstrap,
@@ -332,7 +333,7 @@ grosses quantités. Trois règles :
   `hub/report/push_stats.py` somme ces tailles par host sur une fenêtre
   glissante (1 h) ; l'acteur ajoute une ligne « bande passante » au rapport
   FR **uniquement si** une cible dépasse le seuil
-  (`WATCHTOWER_PUSH_THRESHOLD_MB`, défaut 10 Mo/1 h) — télémétrie discrète
+  (`VIGICORTEX_PUSH_THRESHOLD_MB`, défaut 10 Mo/1 h) — télémétrie discrète
   sinon, le canal d'alertes (email) reste des faits/alertes. CLI pour l'inspection manuelle :
   `push_stats.py --data-dir <dir> [--window 3600] [--json]`.
 
@@ -349,7 +350,7 @@ backoff. La DB CVE (~15 Go) est téléversée par le serveur **au premier
 scan** (job `detect.py`), pas au boot — serveur mort = aucun download,
 le répertoire de données restait vide (4 Ko).
 - La config requise vit dans le repo : `hub/vulns/config.toml`, installée
-  par le deploy sur `/data/watchtower/vuls-data/config.toml` (bind mount →
+  par le deploy sur `/data/vigicortex/vuls-data/config.toml` (bind mount →
   `/vuls/config.toml`), re-copy idempotente à chaque run.
 - `[vuls2] path = "/vuls/vuls.db"` : DB explicitement sur /data (le défaut
   de la bibliothèque vuls2 est le cache utilisateur du conteneur, perdu au
@@ -403,17 +404,17 @@ Décision : la cible **tire** (pull) son client depuis le hub :
   (regex + containment realpath), symlinks exclus du manifeste et refusés au
   fetch, fichiers `test_*` non déployés. Aucun secret dans l'arbre client
   (les credentials par cible restent dans `agent.conf`, côté cible).
-- **Cible** : `watchtower-sync.timer` (root, 15 min, Persistent) exécute
-  `watchtower-sync.sh` : si le rev local == rev du hub, **aucun
+- **Cible** : `vigicortex-sync.timer` (root, 15 min, Persistent) exécute
+  `vigicortex-sync.sh` : si le rev local == rev du hub, **aucun
   téléchargement** ; sinon téléchargement change-only, vérification sha256
   fichier par fichier, snapshot de l'arbre précédent dans
-  `/etc/watchtower/client-lastgood` (rollback manuel), installation
+  `/etc/vigicortex/client-lastgood` (rollback manuel), installation
   **atomique** (tmp + mv — le script en cours d'exécution garde son propre
   inode), suppression des fichiers sortis de l'arbre, état de sync
-  (`/etc/watchtower/client-sync.state`) écrit **uniquement après succès**.
+  (`/etc/vigicortex/client-sync.state`) écrit **uniquement après succès**.
   Une panne (hub injoignable, hash inattendu, fichier indisponible) est
   **jamais fatale** : avertissement + nouvel essai au run suivant ; le push
-  de données (`watchtower-collect`) est une unité séparée et n'est jamais
+  de données (`vigicortex-collect`) est une unité séparée et n'est jamais
   bloqué par la sync.
 - Le modèle push (D1) reste intact : aucune connexion entrante sur la cible,
   uniquement des GET sortants avec son token.
@@ -436,24 +437,24 @@ canal de dialogue opérateur passe au CLI.
   `smtplib`/`email`), `send(subject, body, level)`, STARTTLS (port ≠ 465) ou
   SMTPS (465), auth optionnelle. **Best-effort** : une panne mail ne bloque
   jamais un job — l'alerte reste en pending, retry au run suivant.
-- **Trois notifieurs** (tous sous l'utilisateur `watchtower`) :
-  - `watchtower-alert` (15 min) — CVE : nouveaux risques / escalades,
+- **Trois notifieurs** (tous sous l'utilisateur `vigicortex`) :
+  - `vigicortex-alert` (15 min) — CVE : nouveaux risques / escalades,
     email-premier, repli Matrix (D21).
-  - `watchtower-disk-alert` (15 min) — disques cibles ET hub : alerte au
+  - `vigicortex-disk-alert` (15 min) — disques cibles ET hub : alerte au
     franchissement (85/95 %) et signal de **levée** ; depuis D26, charge /
     mémoire / swap des cibles ET du hub dans le même notifieur (même
     mécanique de franchissement/levée) ; dedup par niveau (pas de rebram),
     état dans `alerts/disk_state.json`.
-  - `watchtower-report-mail` (quotidien) — état des lieux ; ne s'exprime que si
+  - `vigicortex-report-mail` (quotidien) — état des lieux ; ne s'exprime que si
     quelque chose a changé (ou `--always`).
 - **Config** : les balises `EMAIL_*` de l'.env Hermes (même infra SMTP que
   l'email de Hermes — pas de duplication, cf. D21) +
-  `WATCHTOWER_ALERT_TO` / `WATCHTOWER_CRITICAL_TO` + repli Matrix
+  `VIGICORTEX_ALERT_TO` / `VIGICORTEX_CRITICAL_TO` + repli Matrix
   (`MATRIX_URL/USER/PASSWORD/ROOM`) vivent dans l'.env Hermes (source de
   vérité). `hub-deploy.sh` les synchronise dans
-  `/opt/watchtower/hub/alert.env` (mode 600 `watchtower:watchtower`, hors
+  `/opt/vigicortex/hub/alert.env` (mode 600 `vigicortex:vigicortex`, hors
   git) que les unités chargent via `EnvironmentFile` — l'utilisateur
-  `watchtower` ne pouvant pas lire directement l'.env Hermes
+  `vigicortex` ne pouvant pas lire directement l'.env Hermes
   (ProtectHome + droits).
 - **Dedup** : chaque notifieur tient son propre état (`alerts/state.json`,
   `alerts/disk_state.json`) — livré / pending, rétention 7 j, pending borné
@@ -472,7 +473,7 @@ l'.env Hermes (même serveur/expéditeur/mot de passe que l'email de Hermes,
   corps borné à 4000 caractères. Absent des env = repli inactif (l'email
   reste le canal primaire ; les alertes down restent en pending, pas de
   perte).
-- **Deploy** : `sync_alert_env` synchronise `EMAIL_*` + `WATCHTOWER_*_TO` +
+- **Deploy** : `sync_alert_env` synchronise `EMAIL_*` + `VIGICORTEX_*_TO` +
   `MATRIX_*` de l'.env Hermes vers `alert.env` ; plus de préservation
   `ROCKETCHAT_*` (le repli RC est retiré du code).
 - **État (16 nov. 2026) — email seul** : le serveur Matrix de l'organisation
@@ -516,14 +517,16 @@ un cas normal.
 
 ### D24 — Anti-abus, change-only généralisé, nouvelles collectes (17 nov. 2026)
 - **Rate-limit** : `/enroll` 10/h/IP, échecs d'auth 20/15 min/IP (429 ;
-  bornes env `WATCHTOWER_RATE_*`). Les tokens restent en clair dans SQLite
-  (mode 600) : le hash casserait le polling `/enroll/{id}/status` par lequel
-  le client récupère son token — mitigations : audit (D23) + rate-limit.
+  bornes env `VIGICORTEX_RATE_*`). Les tokens restent en clair dans SQLite
+  (mode 600) : le hash casserait le polling `/enroll/{id}/poll` par lequel
+  le client récupère son token (`/status` est admin-only depuis l'audit
+  CRITIQUE-1 ; le poll porte l'id 128-bit comme capacité + rate-limit par IP)
+  — mitigations : audit (D23) + rate-limit.
 - **Change-only partout** : le hub n'écrit l'historique horodaté QUE si le
   payload diffère du dernier (`latest.json` reste réécrit à chaque push :
   son mtime est le témoin de fraîneur) ; côté cible, state/disk/ports/
   containers ne sont poussés que si changés (disk quantifié au %).
-  Historique > 2 j compressé en gzip (`WATCHTOWER_COMPRESS_DAYS`).
+  Historique > 2 j compressé en gzip (`VIGICORTEX_COMPRESS_DAYS`).
 - **Nouvelles collectes** (lecture seule, ~200 o/run) : charge/mémoire,
   `reboot-required` (croisé avec le triage CVE : « fix appliquée mais noyau
   non rechargé »), unités systemd en échec, ports en écoute (dérive),
@@ -543,7 +546,7 @@ un cas normal.
   natif sur des données focalisées.
 - **Données focalisées** : Security Tracker Debian (90 Mo → **16 Mo
   compacté**) + OVAL Ubuntu par codename (~2 Mo/release). Refresh **par
-  source** (`watchtower-vulns-data-refresh`, 24 h, `max_age` ~24 h ; un
+  source** (`vigicortex-vulns-data-refresh`, 24 h, `max_age` ~24 h ; un
   fetch mort garde le cache existant).
 - **Classification** : le test fiable est le ***vercmp* contre la version de
   correction de la suite** — pas le statut ST seul (aligné sur
@@ -558,7 +561,7 @@ un cas normal.
   cible ; fin de `-to-localfile` (20 Go de résultats bruts, morts).
 - **Cutover opéré** : moteur natif → `vuls.latest.json`, serveur Vuls + DB
   (~15 Go) retirés du hub. **Rollback** : restaurer le service Vuls +
-  `WATCHTOWER_CVE_ENGINE=shadow`.
+  `VIGICORTEX_CVE_ENGINE=shadow`.
 - **Gate** (2 cibles réelles, ST live) : recall noyau 100 %, recall
   update-available ~100 % (1 artefact d'ID d'avis Debian) ; FP expliqués
   (lot kernel ST + vrais positifs du ST live).
@@ -570,14 +573,14 @@ Spécification : [specs/2026-11-19-d25-native-cve-matcher.md](specs/2026-11-19-d
   jamais alertée — une cible à forte charge, mémoire saturée ou en swap ne
   déclenchait rien (seule la cible muette > 1 h sortait du lot, via la
   ligne `push:` de la veille).
-- **Mécanique** : le notifieur `watchtower-disk-alert` (15 min) est
+- **Mécanique** : le notifieur `vigicortex-disk-alert` (15 min) est
   généralisé « disques + métriques » — MÊME boucle, MÊME état
   (`disk_state.json`, clés `host|load|mem|swap`), MÊME livraison gated
   (warn stagié → revue agent ; critical immédiat ; levées directes). Pas de
   second notifieur, un seul email consolidé « santé ».
 - **Seuils** : load15 ≥ 2×nproc (warn) / 4×nproc (critical) — env
-  `WATCHTOWER_LOAD_{WARN,CRIT}_FACTOR` ; mémoire 90/95 % ; swap 50/90 %
-  (env `WATCHTOWER_{MEM,SWAP}_{WARN,CRIT}_PCT`). Hub inclus (`/proc` local,
+  `VIGICORTEX_LOAD_{WARN,CRIT}_FACTOR` ; mémoire 90/95 % ; swap 50/90 %
+  (env `VIGICORTEX_{MEM,SWAP}_{WARN,CRIT}_PCT`). Hub inclus (`/proc` local,
   comme ses disques).
 - **load15, pas load1** : le lissé 15 min évite le flapping sur les pics
   courts (apt, scan).
@@ -592,12 +595,12 @@ Spécification : [specs/2026-11-20-d26-load-mem-swap-alerts.md](specs/2026-11-20
 
 ### D27 — Contrat de mode 2770 sur le data-dir d'alertes (20 nov. 2026)
 - **Incident** : `data/alerts/` créé à la volée par les timers
-  (`User=watchtower`, `UMask=027`, `makedirs` sans mode) → 750, le groupe
-  `watchtower` n'écrivait pas → le heartbeat agent bloqué → le repli
+  (`User=vigicortex`, `UMask=027`, `makedirs` sans mode) → 750, le groupe
+  `vigicortex` n'écrivait pas → le heartbeat agent bloqué → le repli
   « LLM indispo → mail classique » permanent (chaque alerte en email
   direct, le tri agent du gated-delivery contourné).
 - **Contrat** : `data/alerts/` (et `pending/`) en 2770
-  `watchtower:watchtower` — les timers écrivent en `watchtower`, l'agent
+  `vigicortex:vigicortex` — les timers écrivent en `vigicortex`, l'agent
   écrit en groupe.
 - **Mécanique** : `gate.ensure_dir(path)` — crée chaque niveau manquant et
   **converge le mode** (y compris sur un dossier existant : auto-réparation
@@ -667,8 +670,8 @@ Spécification : [specs/2026-11-20-d30-ntfy-fallback.md](specs/2026-11-20-d30-nt
 - **Pourquoi** : sans probe active, la détection d'une cible down suit le
   push (ok <1 h, stale 1-6 h, missing >6 h) — jusqu'à ~1 h de délai.
 - **Mécanisme** : `ping -c1 -W2` depuis le hub dans le monitor de veille
-  (`/data/hermes-home/scripts/watchtower-night-watch.sh`, agent-side),
-  IP depuis la DB enrollments (lecture seule, groupe `watchtower`) —
+  (`/data/hermes-home/scripts/vigicortex-night-watch.sh`, agent-side),
+  IP depuis la DB enrollments (lecture seule, groupe `vigicortex`) —
   ligne `probe:<host>=up|down|noip|unreachable`.
 - **Croisement** (la probe ne trancha jamais seule) :
   - push stale/missing + **probe down** → cible down, haute confiance :
@@ -679,7 +682,7 @@ Spécification : [specs/2026-11-20-d30-ntfy-fallback.md](specs/2026-11-20-d30-nt
     **informationnel uniquement, jamais d'alerte** (cas réel : diggy,
     firewall sous admin réseau).
 - **Aucun code repo, aucune action sur les cibles** (push-only conservé) —
-  monitor + prompt du job `watchtower-watch`. Hash monitor stable
+  monitor + prompt du job `vigicortex-watch`. Hash monitor stable
   (vérifié : aucun faux réveil sur 2 runs).
 
 Spécification : [specs/2026-11-20-d31-active-probe.md](specs/2026-11-20-d31-active-probe.md).
@@ -724,7 +727,7 @@ Spécification : [specs/2026-11-20-d33-parallel-delivery.md](specs/2026-11-20-d3
 ## Arborescence du repo
 
 ```
-watchtower/
+vigicortex/
 ├── README.md                  ← ce fichier (architecture + décisions)
 ├── deploy/
 │   ├── README.md              ← runbook ops (déploiement, cibles, sécurité)
@@ -733,15 +736,15 @@ watchtower/
 │   └── systemd/               ← 6 unités hub (enrollment, digest, vulns-detect,
 │                                 vulns-data-refresh, retention, analyse)
 ├── client/
-│   ├── watchtower-bootstrap.sh← one-shot auto-portant (régénéré, révisé)
-│   ├── watchtower-enroll.sh   ← enrollment + config + timers collecteur/sync
-│   ├── watchtower-collect.sh  ← collecteur cible (état + dpkg + disques)
-│   ├── watchtower-collect.{service,timer}
-│   ├── watchtower-sync.sh     ← mise à jour auto : tire le client du hub
+│   ├── vigicortex-bootstrap.sh← one-shot auto-portant (régénéré, révisé)
+│   ├── vigicortex-enroll.sh   ← enrollment + config + timers collecteur/sync
+│   ├── vigicortex-collect.sh  ← collecteur cible (état + dpkg + disques)
+│   ├── vigicortex-collect.{service,timer}
+│   ├── vigicortex-sync.sh     ← mise à jour auto : tire le client du hub
 │   │                            (change-only, hashes, swap atomique, lastgood)
-│   ├── watchtower-sync.{service,timer}
-│   ├── wt-genlogs             ← régénère alloy.hcl depuis log-sources.conf
-│   ├── alloy/                 ← watchtower-alloy.{hcl,service} + gen_alloy.py
+│   ├── vigicortex-sync.{service,timer}
+│   ├── vc-genlogs             ← régénère alloy.hcl depuis log-sources.conf
+│   ├── alloy/                 ← vigicortex-alloy.{hcl,service} + gen_alloy.py
 │   ├── regen_bootstrap.py     ← régénérateur du bootstrap (embed + sha256)
 │   └── test_*.sh              ← tests bootstrap + flux client
 ├── hub/
@@ -773,7 +776,7 @@ watchtower/
 | `client/test_bootstrap_interactive.sh` | poste dev + **CI** | 5 scénarios : validation gateway, saisie masquée, terminal absent, guard re-run |
 | `client/test_enroll_flow.sh` | poste dev + **CI** | enroll → approbation → push → 401 sur token falsifié |
 | `client/test_collect_flow.sh` | poste dev + **CI** | collecteur réel → état + 572 paquets + 7 partitions → alerte disque au diff, pas de rebram |
-| `client/test_log_sources_flow.sh` | poste dev + **CI** | wt-genlogs + gen_alloy.py (parse/generate HCL) |
+| `client/test_log_sources_flow.sh` | poste dev + **CI** | vc-genlogs + gen_alloy.py (parse/generate HCL) |
 | `client/test_client_sync_flow.sh` | poste dev + **CI** | hub réel (uvicorn) + vrai script sync : premier run, no-op, modif/ajout/suppression, token invalide non fatal, lastgood |
 | `hub/digest/test_digest_flow.sh` | poste dev | digest baseline → changement → diff (état down, nouveau risque) |
 | `client/test_alloy_flow.sh` | **sur le hub** | binaire Alloy réel → gateway (auth) → Loki → query |
@@ -786,26 +789,29 @@ La génération du bootstrap se fait **après** toute modification de
 
 ```bash
 # hub : état du stack
-docker ps --filter name=wt-
-systemctl is-active watchtower-enrollment watchtower-digest.timer \
-  watchtower-vulns-detect.timer watchtower-retention.timer
+docker ps --filter name=vc-
+systemctl is-active vigicortex-enrollment vigicortex-digest.timer \
+  vigicortex-vulns-detect.timer vigicortex-retention.timer
 
-# hub : ajouter/retirer une cible
-curl -s http://127.0.0.1:8790/pending
-curl -s -X POST http://127.0.0.1:8790/enroll/<id>/approve
-curl -s -X POST http://127.0.0.1:8790/enroll/<id>/revoke
+# hub : ajouter/retirer une cible (routes admin : TLS + header secret +
+# loopback — audit CRITIQUE-1 ; le secret 600 est dans
+# /opt/vigicortex/hub/admin-secret.env)
+export VIGICORTEX_ADMIN_SECRET="$(sed -n 's/^VIGICORTEX_ADMIN_SECRET=//p' /opt/vigicortex/hub/admin-secret.env | head -n1)"
+curl -s -H "X-VigiCortex-Admin: $VIGICORTEX_ADMIN_SECRET" https://127.0.0.1:8790/pending
+curl -s -H "X-VigiCortex-Admin: $VIGICORTEX_ADMIN_SECRET" -X POST https://127.0.0.1:8790/enroll/<id>/approve
+curl -s -H "X-VigiCortex-Admin: $VIGICORTEX_ADMIN_SECRET" -X POST https://127.0.0.1:8790/enroll/<id>/revoke
 
 # cible : installer le bootstrap (voir deploy/README.md, « Ajouter une cible »)
 
 # cible : état du collecteur + logs
-systemctl is-active watchtower-collect.timer watchtower-alloy.service
-journalctl -u watchtower-collect --no-pager | tail
+systemctl is-active vigicortex-collect.timer vigicortex-alloy.service
+journalctl -u vigicortex-collect --no-pager | tail
 
 # cible : état de la sync client (ligne 1 = rev appliqué, comparer au rev du
 # manifeste hub) + run manuel (« client à jour » si rien n'a changé)
-systemctl is-active watchtower-sync.timer
-sudo bash /opt/watchtower/client/watchtower-sync.sh
-sudo head -1 /etc/watchtower/client-sync.state
+systemctl is-active vigicortex-sync.timer
+sudo bash /opt/vigicortex/client/vigicortex-sync.sh
+sudo head -1 /etc/vigicortex/client-sync.state
 ```
 
 Le reste (déploiement du hub, préparation du disque, secrets, rétention,

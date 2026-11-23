@@ -125,8 +125,8 @@ def test_critical_email_and_ntfy_parallel(tmp_path, monkeypatch):
     import ntfy
     _patch(monkeypatch, {("vm-a", "/data"): _alert("/data", 96, "critical")})
     sent = []
-    monkeypatch.setenv("NTFY_TOPIC", "wt-test-parallel-topic")
-    monkeypatch.setattr(ntfy, "post", lambda text, subject="Watchtower": sent.append(text))
+    monkeypatch.setenv("NTFY_TOPIC", "vc-test-parallel-topic")
+    monkeypatch.setattr(ntfy, "post", lambda text, subject="VigiCortex": sent.append(text))
     smtp = _SMTP()
     disk_alert.run(str(tmp_path), smtp_send_fn=smtp, fallback_post_fn=_Matrix())
     audit = gate.load_audit(str(tmp_path))

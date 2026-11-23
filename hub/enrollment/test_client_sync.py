@@ -2,9 +2,15 @@ import hashlib
 import os
 import tempfile
 
+import os
+
 from fastapi.testclient import TestClient
 
 from enroll import create_app
+
+# Audit CRITIQUE-1 : approve/revoke sont des routes admin (secret header) ;
+# le secret de test est défini par conftest.py.
+ADMIN = {"X-VigiCortex-Admin": os.environ.get("VIGICORTEX_ADMIN_SECRET", "test-admin-secret")}
 
 
 def _make_tree(root: str, files: dict[str, str]) -> None:
@@ -31,9 +37,9 @@ def make_client_sync(files: dict[str, str] | None = None, revoke: bool = False):
     app = create_app(db, data_dir, client_dir)
     client = TestClient(app)
     eid = client.post("/enroll", json={"hostname": "sync-vm-01"}).json()["id"]
-    token = client.post(f"/enroll/{eid}/approve").json()["token"]
+    token = client.post(f"/enroll/{eid}/approve", headers=ADMIN).json()["token"]
     if revoke:
-        client.post(f"/enroll/{eid}/revoke")
+        client.post(f"/enroll/{eid}/revoke", headers=ADMIN)
     return client, token, db, data_dir, client_dir
 
 

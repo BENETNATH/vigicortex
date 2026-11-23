@@ -82,5 +82,5 @@ Le payload metrics pousse déjà `reboot_required` (fichier Debian
 - Le cas « upgrade sans reboot » est désormais signalé à l'apparition
   (alerte stagiée) et à la levée (mail direct), au lieu de rester
   visible seulement si un autre changement notait le rapport.
-- Aucun changement client : `watchtower-collect.sh` pousse déjà les
+- Aucun changement client : `vigicortex-collect.sh` pousse déjà les
   deux champs du payload metrics.

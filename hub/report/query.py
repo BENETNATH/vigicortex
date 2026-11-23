@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Watchtower — interrogation ad hoc : « qui est touché par CVE-XXXX-YYYY ? ».
+"""VigiCortex — interrogation ad hoc : « qui est touché par CVE-XXXX-YYYY ? ».
 
 Répond à la question opérateur SANS attendre le cycle 15 min du pipeline
 (collecte → detect.py → Vuls → analyse). Deux chemins, dans l'ordre :
@@ -24,7 +24,7 @@ status ('no-inventory', 'unsupported-os', 'osv-unreachable') sans jamais
 lever : une question mal posée ne doit pas faire échouer la commande.
 
 Usage :
-  query.py CVE-2024-1234 --data-dir /opt/watchtower/hub/data [--json] [--no-osv]
+  query.py CVE-2024-1234 --data-dir /opt/vigicortex/hub/data [--json] [--no-osv]
 """
 from __future__ import annotations
 
@@ -32,13 +32,14 @@ import argparse
 import json
 import os
 import sys
+import urllib.parse  # noqa: F401  (écosystème OSV — explicite, audit MOYEN-7)
 import urllib.request
 from datetime import datetime, timezone
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(_HERE, "..", "analysis"))
 
-from analyze import vercmp  # noqa: E402  # comparaison de versions Debian
+from analyze import is_target_dir, vercmp  # noqa: E402  # prédicat cible + vercmp Debian
 
 DEFAULT_OSV_URL = "https://api.osv.dev/v1/vulns"
 DEFAULT_EPSS_URL = "https://api.first.org/data/v1/epss"
@@ -63,7 +64,7 @@ def _host_dirs(data_dir: str) -> list[str]:
     out = []
     for name in sorted(os.listdir(data_dir)):
         p = os.path.join(data_dir, name)
-        if os.path.isdir(p) and not name.startswith(("_", "analysis", "alerts")):
+        if os.path.isdir(p) and is_target_dir(name):
             out.append(name)
     return out
 
@@ -135,9 +136,12 @@ def _osv_affected(record: dict) -> list[dict]:
 def osv_matches(data_dir: str, affected: list[dict]) -> dict[str, list[dict]]:
     """Croisement OSV × inventaires locaux (par hôte, paquet par paquet).
 
-    Une correspondance = même paquet binaire, même release (Debian:12 vs
-    os.version « 12 »), version installée < version corrigée (vercmp).
-    Sans version corrigée connue : « affected » sans borne (à vérifier).
+    Une correspondance = même paquet, même release (Debian:12 vs os.version
+    « 12 »), version installée < version corrigée (vercmp). Le nom du paquet
+    OSV est un nom SOURCE (zlib, openssl, …) : le croisement matche sur le
+    nom binaire OU le nom source poussé par le collecteur (audit MOYEN-7 —
+    l'inventaire porte zlib1g/libssl3, pas zlib/openssl). Sans version
+    corrigée connue : « affected » sans borne (à vérifier).
     """
     out: dict[str, list[dict]] = {}
     for host in _host_dirs(data_dir):
@@ -152,7 +156,10 @@ def osv_matches(data_dir: str, affected: list[dict]) -> dict[str, list[dict]]:
             if a["family"].lower() != os_id or a["release"] != os_ver:
                 continue
             for p in inv.get("packages") or []:
-                if not isinstance(p, dict) or p.get("name") != a["package"]:
+                if not isinstance(p, dict):
+                    continue
+                # nom binaire (curl) OU nom source (zlib → zlib1g, audit MOYEN-7)
+                if p.get("name") != a["package"] and p.get("source") != a["package"]:
                     continue
                 installed = p.get("version") or ""
                 entry = {"package": a["package"], "installed": installed,
@@ -217,7 +224,7 @@ def query(data_dir: str, cve: str, fetch_osv_fn=None, fetch_epss_fn=None) -> dic
 def render_text(result: dict) -> str:
     """Rendu FR lisible (pour Hermes / email)."""
     cve = result.get("cve", "?")
-    lines = [f"WATCHTOWER — {cve}", "━" * 32]
+    lines = [f"VIGICORTEX — {cve}", "━" * 32]
 
     epss = result.get("epss")
     if epss:
@@ -266,7 +273,7 @@ def render_text(result: dict) -> str:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
-        description="Watchtower — qui est touché par une CVE ? (scan local + OSV)")
+        description="VigiCortex — qui est touché par une CVE ? (scan local + OSV)")
     ap.add_argument("cve", help="identifiant CVE, ex. CVE-2024-1234")
     ap.add_argument("--data-dir", required=True)
     ap.add_argument("--no-osv", action="store_true",

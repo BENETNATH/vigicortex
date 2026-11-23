@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Watchtower — canal d'alerte par email (SMTP), partagé.
+"""VigiCortex — canal d'alerte par email (SMTP), partagé.
 
 Un SEUL endroit pour l'envoi d'alertes par mail, réutilisé par les
 notificateurs : CVE (notify.py), disque (disk_alert.py), digest périodique
@@ -12,8 +12,8 @@ configuration SMTP.
 Variables d'env (EnvironmentFile de l'unité — jamais dans les logs) :
   EMAIL_SMTP_HOST, EMAIL_SMTP_PORT, EMAIL_ADDRESS, EMAIL_PASSWORD
   (EMAIL_ADDRESS = expéditeur ET login SMTP)
-  WATCHTOWER_ALERT_TO   (To, virgule-séparé)
-  [WATCHTOWER_CRITICAL_TO]  destinataires SUPPLÉMENTAIRES pour les critiques
+  VIGICORTEX_ALERT_TO   (To, virgule-séparé)
+  [VIGICORTEX_CRITICAL_TO]  destinataires SUPPLÉMENTAIRES pour les critiques
 
 Design : best-effort. ``send()`` lève une exception si la boîte aux lettres
 refuse ; l'appelant décide (pending/retry). Un serveur SMTP down ne doit
@@ -31,8 +31,8 @@ PORT = "EMAIL_SMTP_PORT"
 USER = "EMAIL_ADDRESS"
 PASS = "EMAIL_PASSWORD"
 FROM = "EMAIL_ADDRESS"
-TO = "WATCHTOWER_ALERT_TO"
-TO_CRIT = "WATCHTOWER_CRITICAL_TO"
+TO = "VIGICORTEX_ALERT_TO"
+TO_CRIT = "VIGICORTEX_CRITICAL_TO"
 
 _TIMEOUT_S = 15
 
@@ -43,8 +43,8 @@ def configured() -> bool:
 
 
 def recipients(level: str = "warn") -> list[str]:
-    """Destinataires dédupliqués, ordre stable : WATCHTOWER_ALERT_TO, plus
-    WATCHTOWER_CRITICAL_TO quand le niveau est critique (escalade)."""
+    """Destinataires dédupliqués, ordre stable : VIGICORTEX_ALERT_TO, plus
+    VIGICORTEX_CRITICAL_TO quand le niveau est critique (escalade)."""
     to = [a.strip() for a in os.environ.get(TO, "").split(",") if a.strip()]
     if level in ("critical", "crit"):
         to += [a.strip() for a in os.environ.get(TO_CRIT, "").split(",") if a.strip()]
@@ -76,7 +76,7 @@ def send(subject: str, body: str, level: str = "warn",
         raise RuntimeError("SMTP non configuré (EMAIL_SMTP_HOST/EMAIL_ADDRESS)")
     to = to or recipients(level)
     if not to:
-        raise RuntimeError("SMTP sans destinataire (WATCHTOWER_ALERT_TO vide)")
+        raise RuntimeError("SMTP sans destinataire (VIGICORTEX_ALERT_TO vide)")
 
     msg = EmailMessage()
     msg["From"] = from_addr
@@ -99,7 +99,14 @@ def send(subject: str, body: str, level: str = "warn",
             server.starttls()
         server.send_message(msg)
     finally:
-        server.quit()
+        # Audit MOYEN-13b : le QUIT peut lever si le serveur a déjà coupé la
+        # connexion (désync post-acceptation, observé sur certains SMTP) —
+        # le message EST parti : l'échec de déconnexion ne fait pas échouer
+        # l'envoi (l'appelant ne relance pas un message livré).
+        try:
+            server.quit()
+        except Exception:  # noqa: BLE001 — la déconnexion est best-effort
+            pass
     return to
 
 
@@ -117,8 +124,8 @@ def main(argv=None) -> int:
         print("EMAIL_SMTP_PORT        : " + str(port_int()))
         print("EMAIL_ADDRESS          : " + _v(FROM, "à compléter"))
         print("EMAIL_PASSWORD         : " + ("défini" if os.environ.get(PASS) else "absent"))
-        print("WATCHTOWER_ALERT_TO    : " + _v(TO, "à compléter"))
-        print("WATCHTOWER_CRITICAL_TO : " + _v(TO_CRIT, "optionnel"))
+        print("VIGICORTEX_ALERT_TO    : " + _v(TO, "à compléter"))
+        print("VIGICORTEX_CRITICAL_TO : " + _v(TO_CRIT, "optionnel"))
         print("configurée" if configured() else "NON configurée (email en pending)")
         return 0
     print("usage: mail.py check", file=sys.stderr)

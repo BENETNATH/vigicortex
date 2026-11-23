@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Watchtower — santé de la chaîne d'alerte : alertes en attente de livraison.
+"""VigiCortex — santé de la chaîne d'alerte : alertes en attente de livraison.
 
 Point aveugle du design best-effort : un item en pending (canaux down — le
 SLA a tenté et échoué — ou revu en cours) doit être signalé par un chemin

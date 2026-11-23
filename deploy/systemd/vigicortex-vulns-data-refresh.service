@@ -1,0 +1,25 @@
+[Unit]
+Description=VigiCortex hub — CVE data refresh (Debian ST + Ubuntu OVAL, par source)
+# Peuple les caches compacts consommés par le matcheur natif (vulns/detect.py
+# engine=shadow|native) : le ST (90 Mo → ~16 Mo) + l'OVAL par codename Ubuntu
+# (~2 Mo bz2 → ~1 Mo compact). Chaque source a son max_age (~24 h) ; un fetch
+# qui échoue garde le cache existant (stale mais servi, le scan ne casse pas).
+
+[Service]
+Type=oneshot
+User=vigicortex
+Group=vigicortex
+UMask=027
+WorkingDirectory=/opt/vigicortex/hub
+Environment=VIGICORTEX_DATA_DIR=/opt/vigicortex/hub/data
+ExecStart=/opt/vigicortex/hub/enrollment/.venv/bin/python vulns/detect.py --refresh
+# Le fetch du ST (90 Mo) + 3 OVAL (2-3 Mo chacun) peut prendre quelques minutes
+TimeoutStartSec=1800
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/vigicortex/hub/data
+
+[Install]
+WantedBy=multi-user.target

@@ -32,6 +32,10 @@ from datetime import datetime, timezone
 # Import du normalisateur (dossier enrollment, sibling)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "enrollment"))
 from vuls_normalize import normalize_vuls_scan  # noqa: E402  # pyright: ignore[reportMissingImports]
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "analysis"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "digest"))
+from analyze import is_target_dir  # noqa: E402  # prédicat partagé des cibles
+from digest import atomic_write_json  # noqa: E402  # écriture atomique partagée
 import cve_data  # noqa: E402
 import ovaldata  # noqa: E402
 import stmatcher  # noqa: E402
@@ -99,16 +103,15 @@ def _write_fingerprint(host_dir: str, fp: str) -> None:
 def _write_vulns(host_dir: str, normalized: dict) -> bool:
     """Écrit vuls.latest.json + vuls-<ts>.json si le contenu a changé.
     Retourne changed (le ts n'est écrit QUE au changement : l'historique est
-    borné par la rétention)."""
+    borné par la rétention). Écriture atomique partagée (audit MOYEN-12) —
+    jamais de fichier partiel visible par le digest/la rétention."""
     latest_path = os.path.join(host_dir, "vuls.latest.json")
     changed = _read_json(latest_path) != normalized
     if not changed:
         return False
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    with open(os.path.join(host_dir, f"vuls-{ts}.json"), "w") as f:
-        json.dump(normalized, f)
-    with open(latest_path, "w") as f:
-        json.dump(normalized, f)
+    atomic_write_json(os.path.join(host_dir, f"vuls-{ts}.json"), normalized)
+    atomic_write_json(latest_path, normalized)
     return changed
 
 
@@ -381,8 +384,9 @@ def detect_host(host: str, host_dir: str, vuls_url: str, timeout_s: int,
         note = "scanned"
 
     if engine == "shadow" and native is not None:
-        with open(os.path.join(host_dir, "vuls-native-shadow.json"), "w") as f:
-            json.dump(native, f)
+        # Écriture atomique (audit MOYEN-12) — le shadow est lu par l'audit
+        # de validation du cutover natif.
+        atomic_write_json(os.path.join(host_dir, "vuls-native-shadow.json"), native)
 
     nv = len(native.get("vulns", [])) if native is not None else None
     return {
@@ -401,7 +405,7 @@ def run(data_dir: str, vuls_url: str, timeout_s: int,
     if not os.path.isdir(data_dir):
         return results
     for name in sorted(os.listdir(data_dir)):
-        if name.startswith("_"):
+        if not is_target_dir(name):
             continue
         host_dir = os.path.join(data_dir, name)
         if not os.path.isdir(host_dir):

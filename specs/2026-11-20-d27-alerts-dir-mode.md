@@ -7,10 +7,10 @@ le code »)
 
 Le run de veille de 10:48 a vu le heartbeat LLM échouer :
 `PermissionError` à l'écriture de `data/alerts/agent_heartbeat`. Diagnostic :
-`data/alerts/` avait été créé à la volée par les timers (`User=watchtower`,
+`data/alerts/` avait été créé à la volée par les timers (`User=vigicortex`,
 `UMask=027`) via `os.makedirs(..., exist_ok=True)` **sans mode** →
-0777 & ~027 = **750** : le groupe `watchtower` n'avait pas le bit write.
-L'agent (user `hermes`, groupe `watchtower`, via `sg watchtower -c`) ne peut
+0777 & ~027 = **750** : le groupe `vigicortex` n'avait pas le bit write.
+L'agent (user `hermes`, groupe `vigicortex`, via `sg vigicortex -c`) ne peut
 ni toucher le heartbeat ni écrire dans `pending/` → le run `notify` lit le
 heartbeat comme périmé → le repli « LLM indispo → mail classique » est
 permanent : chaque alerte part en email direct au lieu d'être stagiée pour
@@ -20,8 +20,8 @@ CVE non triés qui a motivé la spec 2026-11-17-gated-delivery).
 ## Contrat
 
 Le data-dir d'alertes (`<data>/alerts/`, et ses sous-dossiers `pending/`)
-vit en **2770** `watchtower:watchtower` (rwxr-s---) : les timers écrivent
-en tant que `watchtower`, l'agent écrit en tant que groupe.
+vit en **2770** `vigicortex:vigicortex` (rwxr-s---) : les timers écrivent
+en tant que `vigicortex`, l'agent écrit en tant que groupe.
 
 ## Implémentation
 

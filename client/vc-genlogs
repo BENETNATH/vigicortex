@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# vc-genlogs — régénère alloy.hcl depuis log-sources.conf + recharge l'Alloy.
+#
+# Pour surveiller un répertoire de logs de plus, édite $CONF_DIR/log-sources.conf
+# (une source par ligne) puis relance ce script :
+#   sudo vc-genlogs
+#
+# Formats acceptés (une par ligne, '#' = commentaire) :
+#   journal            -> journal systemd
+#   /var/log/app/*.log -> fichier(s), GLOB ok
+#   myapp:/var/log/app/*.log  -> idem + label Loki app="myapp"
+#   docker:<conteneur> -> logs d'un conteneur docker
+set -euo pipefail
+
+CONF_DIR="${VIGICORTEX_CONF_DIR:-/etc/vigicortex}"
+CONF="$CONF_DIR/log-sources.conf"
+AGENT_CONF="$CONF_DIR/agent.conf"
+ALLOY_HCL="$CONF_DIR/alloy.hcl"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+GEN="$HERE/alloy/gen_alloy.py"
+
+[[ -f "$CONF" ]] || { echo "ERREUR : instruction absente : $CONF" >&2; exit 1; }
+[[ -f "$GEN"  ]] || { echo "ERREUR : module gen_alloy.py absent : $GEN" >&2; exit 1; }
+
+# host + params Loki depuis agent.conf (écrit à l'enrôlement)
+[[ -f "$AGENT_CONF" ]] && . "$AGENT_CONF"
+: "${LOKI_URL:?LOKI_URL manquant — agent.conf absent ou incomplet ($AGENT_CONF)}"
+HOSTNAME="${HOSTNAME:-$(hostname)}"
+
+# régénère alloy.hcl
+python3 "$GEN" generate "$CONF" \
+  --host "$HOSTNAME" --loki-url "$LOKI_URL" \
+  ${LOKI_USER:+--loki-user "$LOKI_USER"} ${LOKI_PASS:+--loki-pass "$LOKI_PASS"} \
+  > "$ALLOY_HCL"
+echo "alloy.hcl régénéré depuis $CONF -> $ALLOY_HCL"
+
+# recharge l'Alloy (root requis)
+if command -v systemctl >/dev/null 2>&1; then
+  if [[ "${EUID}" -ne 0 ]]; then
+    echo "NOTE : rechargement de l'Alloy requis (sudo vc-genlogs) — alloy.hcl est prêt." >&2
+  else
+    systemctl restart vigicortex-alloy
+    echo "Alloy rechargé."
+  fi
+fi

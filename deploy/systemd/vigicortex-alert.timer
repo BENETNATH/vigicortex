@@ -1,0 +1,15 @@
+[Unit]
+Description=VigiCortex hub — notifieur CVE direct (15 min, après l'analyse)
+
+[Timer]
+# 15 min, décalé d'une minute sur vigicortex-analyze.timer (boot+18 min)
+# pour lire le latest.json fraîchement écrit. L'ordre n'est pas critique :
+# la détection est basée sur l'état (dedup), pas sur le diff du run
+# précédent — un run qui coïncide avec l'analyse ne renvoie rien de neuf.
+OnBootSec=18min
+OnUnitActiveSec=15min
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

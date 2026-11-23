@@ -1,0 +1,21 @@
+[Unit]
+Description=VigiCortex hub — digest (rapport + diff + baseline, horaire)
+
+[Service]
+Type=oneshot
+User=vigicortex
+Group=vigicortex
+# 027 : les fichiers data/ restent écrits par le groupe (l'acteur Hermes
+# lit/réécrit _last_report.json ; avec le umask systemd 022 ils seraient 644).
+UMask=027
+WorkingDirectory=/opt/vigicortex/hub
+# Le rapport JSON (state of the art) est stocké pour l'acteur Hermes ;
+# la baseline (diffs) est persistée dans data/_last_report.json.
+ExecStart=/opt/vigicortex/hub/enrollment/.venv/bin/python /opt/vigicortex/hub/digest/digest.py run --data-dir /opt/vigicortex/hub/data
+StandardOutput=append:/opt/vigicortex/hub/data/digest-latest.json
+StandardError=journal
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/vigicortex/hub/data

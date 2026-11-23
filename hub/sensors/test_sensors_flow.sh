@@ -8,7 +8,7 @@ HUB_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$HUB_DIR"
 PY="$HUB_DIR/enrollment/.venv/bin/python"
 LOKI="http://127.0.0.1:8794"
-HOST="wt-flow-$(date +%s)"
+HOST="vc-flow-$(date +%s)"
 TS_NS="$(date +%s%3N)000000"  # 19 chiffres = nanosecondes (16 chiffres = µs → Loki lit 1970 → 500 no schema config)
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -21,10 +21,10 @@ if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>
 fi
 
 echo "== 1/2 Loki : push + query =="
-line="[$(date -u +%Y-%m-%dT%H:%M:%SZ)] watchtower flow test $HOST"
+line="[$(date -u +%Y-%m-%dT%H:%M:%SZ)] vigicortex flow test $HOST"
 code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$LOKI/loki/api/v1/push" \
   -H 'Content-Type: application/json' \
-  -d "{\"streams\":[{\"stream\":{\"host\":\"$HOST\",\"app\":\"wt-flow\"},\"values\":[[\"$TS_NS\",\"$line\"]] }]}")
+  -d "{\"streams\":[{\"stream\":{\"host\":\"$HOST\",\"app\":\"vc-flow\"},\"values\":[[\"$TS_NS\",\"$line\"]] }]}")
 [ "$code" = "204" ] || fail "Loki push (http $code, attendu 204)"
 sleep 2
 got=$(curl -fsS "$LOKI/loki/api/v1/query_range" --get \
@@ -37,10 +37,10 @@ echo "$got" | grep -qF "$HOST" || fail "Loki query : ligne non trouvée"
 echo "OK loki : push 204 + ligne récupérée (host=$HOST)"
 
 echo "== 2/2 santé hub (analyseur, section hub de analysis/latest.json) =="
-if [ -r /opt/watchtower/hub/data/analysis/latest.json ]; then
+if [ -r /opt/vigicortex/hub/data/analysis/latest.json ]; then
   "$PY" - <<'PYEOF' || fail "section hub de l'analyse illisible"
 import json
-with open("/opt/watchtower/hub/data/analysis/latest.json") as f:
+with open("/opt/vigicortex/hub/data/analysis/latest.json") as f:
     a = json.load(f)
 services = (a.get("hub") or {}).get("services") or {}
 assert services, "section hub vide"

@@ -8,7 +8,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOKI="http://127.0.0.1:8794"
-DATA="${WATCHTOWER_DATA_DIR:-/opt/watchtower/hub/data}"
+DATA="${VIGICORTEX_DATA_DIR:-/opt/vigicortex/hub/data}"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 # Garde : pas sur le hub (Loki local injoignable) → SKIP propre
@@ -19,7 +19,7 @@ if ! curl -fsS -m 5 "$LOKI/ready" >/dev/null 2>&1; then
 fi
 [[ -d "$DATA" ]] || { echo "SKIP: test_analyze_flow — data-dir prod $DATA absent"; exit 0; }
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}"/wt-analysis-flow.XXXX)"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}"/vc-analysis-flow.XXXX)"
 trap 'rm -rf "$WORK"' EXIT
 
 python3 "$HERE/analyze.py" run --data-dir "$DATA" --out-dir "$WORK" >/dev/null

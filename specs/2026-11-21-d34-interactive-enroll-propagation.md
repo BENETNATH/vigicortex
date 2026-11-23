@@ -2,7 +2,7 @@
 
 Date : 2026-11-21
 Statut : à implémenter
-Périmètre : `client/regen_bootstrap.py` (template), `client/watchtower-bootstrap.sh` (régénéré), test dédié
+Périmètre : `client/regen_bootstrap.py` (template), `client/vigicortex-bootstrap.sh` (régénéré), test dédié
 Déclencheur : enrôlement du hub comme sa propre cible — /tmp 463 Mo, /var ~900 Mo,
 binaire Alloy 578 Mo décompressé → le seuil `WT_ALLOY_MIN_FREE_KB` (1,2 Go) est
 structurellement infranchissable sur /tmp et /var/tmp. Le bootstrap s'est dégradé
@@ -12,7 +12,7 @@ terminal, et a exigé une installation manuelle contournant le script — refus�
 ## 1. Défaut constaté (root cause)
 
 Le template du bootstrap (phase 2 « enrollment ») exporte **inconditionnellement**
-`WATCHTOWER_NONINTERACTIVE=1` avant d'appeler `watchtower-enroll.sh`. Toutes les
+`VIGICORTEX_NONINTERACTIVE=1` avant d'appeler `vigicortex-enroll.sh`. Toutes les
 branches interactives d'enroll.sh sont donc mortes dans le flux standard :
 
 - les menus de sélection `choose` (services / containers / log sources —
@@ -20,18 +20,18 @@ branches interactives d'enroll.sh sont donc mortes dans le flux standard :
 - le prompt de difficulté d'`alloy_pick_tmpdir` (TTY, max 3 essais,
   Entrée = désactiver les logs, chemin absolu = autre emplacement) ;
 - le opt-in Alloy `[o/N]` (hors périmètre ici : le bootstrap exporte
-  `WATCHTOWER_INSTALL_ALLOY=1`).
+  `VIGICORTEX_INSTALL_ALLOY=1`).
 
 Le prompt de difficulté est pourtant documenté dans le docstring
-(`interactif (WATCHTOWER_NONINTERACTIVE != 1 + TTY lisible) : invite
+(`interactif (VIGICORTEX_NONINTERACTIVE != 1 + TTY lisible) : invite
 l'opérateur SUR LE TTY`) et prouvé fonctionnel par
 `test_alloy_space_flow.sh` S6a/S6b (TTY factice) — mais uniquement lorsqu'on
-appelle `install_alloy` directement avec `WATCHTOWER_NONINTERACTIVE=0`.
+appelle `install_alloy` directement avec `VIGICORTEX_NONINTERACTIVE=0`.
 Dans le flux bootstrap réel, la variable est forcée à 1 : le prompt ne peut
 jamais s'afficher, et la difficulté se solde par une dégradation silencieuse
 (un seul `warn`).
 
-Le re-exec sudo (non-root) ne porte pas non plus `WATCHTOWER_NONINTERACTIVE`
+Le re-exec sudo (non-root) ne porte pas non plus `VIGICORTEX_NONINTERACTIVE`
 dans l'env transmis : un mode explicite de l'opérateur serait perdu après
 l'élévation de privilège.
 
@@ -40,12 +40,12 @@ l'élévation de privilège.
 Template (`regen_bootstrap.py`) :
 
 1. Nouveau fonction `export_enroll_interactivity()` appelée en phase 2 :
-   - `WATCHTOWER_NONINTERACTIVE` explicite (non vide) → l'emporte, tel quel ;
-   - sinon `WATCHTOWER_TTY` (défaut `/dev/tty`) lisible → `0`
+   - `VIGICORTEX_NONINTERACTIVE` explicite (non vide) → l'emporte, tel quel ;
+   - sinon `VIGICORTEX_TTY` (défaut `/dev/tty`) lisible → `0`
      (opérateur présent : les difficultés sont interrogées) ;
    - sinon → `1` (automatisation / ssh sans pty / stdin pipé : comportement
      actuel conservé, dégradation chiffrée).
-2. Le re-exec sudo porte `WATCHTOWER_NONINTERACTIVE` (vide si absent, pour
+2. Le re-exec sudo porte `VIGICORTEX_NONINTERACTIVE` (vide si absent, pour
    que la propagation se fasse côté root avec l'état du TTY de l'opérateur).
 
 `enroll.sh` n'est PAS modifié : ses branches étaient correctes, seule la
@@ -54,7 +54,7 @@ frontière du bootstrap était fausse.
 ## 3. Contrats
 
 - C1 — Mode explicite de l'opérateur (env non vide) : inchangé, propagé à
-  travers le re-exec sudo. `WATCHTOWER_NONINTERACTIVE=1` = zéro prompt,
+  travers le re-exec sudo. `VIGICORTEX_NONINTERACTIVE=1` = zéro prompt,
   même TTY lisible (automatisation, contrat D24).
 - C2 — Pas de TTY lisible, pas de mode explicite : non-interactif
   (`1`) — comportement actuel conservé (ssh sans pty, pipelines).

@@ -140,6 +140,61 @@ def test_samba_lineage_no_fp():
     assert _find(vulns, "CVE-2002-1318", "samba")["classification"] == "fixed"
 
 
+# --- audit lot 2 : severity réelle + « open au niveau du fix » --------------
+
+def test_severity_from_st_urgency():
+    """audit HAUT-5 : la severity est dérivée de l'urgency ST (high/medium/low
+    → severity ; unimportant / not yet assigned / autre → None). cvss reste
+    None (source NVD séparée) — mais la severity EST réelle, donc les
+    compteurs digest et le tri notify sont alimentés."""
+    scan = _scan([{"name": "bash", "version": "5.2.15-2",
+                   "source": "bash", "srcversion": "5.2.15-2"}])
+    vulns = stmatcher.match_debian(scan, COMPACT, "bookworm")
+    assert _find(vulns, "CVE-2014-6278")["severity"] == "high"
+    assert _find(vulns, "CVE-2012-3410")["severity"] == "low"
+    assert _find(vulns, "CVE-2008-5374")["severity"] is None
+    assert _find(vulns, "CVE-2012-6711")["severity"] is None
+    assert _find(vulns, "CVE-2014-6278")["cvss"] is None
+
+
+def test_kernel_severity_from_st_urgency():
+    """audit HAUT-5 : le lot kernel (parcours dédié _kernel_vulns, source
+    linux-signed-*) porte aussi la severity issue de l'urgency."""
+    scan = _scan([{"name": "linux-image-6.1.0-54-amd64", "version": "6.1.190-1",
+                   "source": "linux-signed-amd64", "srcversion": "6.1.190-1"}])
+    st = {"linux": {"CVE-K-SEV": {"bookworm": {
+        "status": "resolved", "sec": "6.1.192-2", "arc": "6.1.176-1",
+        "fver": None, "urgency": "medium", "nodsa_reason": None}}}}
+    vulns = stmatcher.match_debian(scan, st, "bookworm")
+    v = _find(vulns, "CVE-K-SEV")
+    assert v["package"] == "linux-image-6.1.0-54-amd64"
+    assert v["severity"] == "medium"
+
+
+def test_open_at_fix_version_is_not_fixed():
+    """audit MOYEN-6 : status `open` + installé AU niveau de la version de
+    correction → Debian n'a pas émis de DSA : PAS « fixed ». nodsa_reason
+    postponed/ignored → debian-wont-fix (décision explicite de ne pas
+    corriger) ; sinon → unfixed."""
+    scan = _scan([{"name": "libldb2", "version": "2:2.6.2+samba4.17.12+dfsg-0+deb12u4",
+                   "source": "samba", "srcversion": "2:4.17.12+dfsg-0+deb12u4"}])
+    vulns = stmatcher.match_debian(scan, COMPACT, "bookworm")
+    assert _find(vulns, "CVE-2026-15779", "samba")["classification"] == "debian-wont-fix"
+    assert _find(vulns, "CVE-2026-58218", "samba")["classification"] == "unfixed"
+
+
+def test_kernel_open_at_security_is_unfixable_release():
+    """audit MOYEN-6 : le lot kernel documenté (D25 — le fix est porté en
+    <suite>-security, status restant `open`) : installé au niveau security →
+    unfixable-release, PAS « fixed » (et PAS « update-available »).
+    Le CVE résolu (test_kernel_at_security_is_fixed) reste « fixed »."""
+    scan = _scan([{"name": "linux-image-6.1.0-54-amd64", "version": "6.1.192-2",
+                   "source": "linux", "srcversion": "6.1.192-2"}])
+    vulns = stmatcher.match_debian(scan, COMPACT, "bookworm")
+    assert _find(vulns, "CVE-2004-0230", "linux")["classification"] == "unfixable-release"
+    assert _find(vulns, "CVE-2003-1604", "linux")["classification"] == "fixed"
+
+
 def test_undetermined_bucket():
     scan = _scan([{"name": "adplug", "version": "2.3.3+dfsg-1",
                    "source": "adplug", "srcversion": "2.3.3+dfsg-1"}])

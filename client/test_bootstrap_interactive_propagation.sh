@@ -3,24 +3,24 @@
 # à l'étape d'enrôlement.
 #
 # Le bootstrap doit PROPAGER l'interactivité réelle de l'opérateur à
-# watchtower-enroll.sh (fonction export_enroll_interactivity) : le mode
-# explicite (WATCHTOWER_NONINTERACTIVE) l'emporte ; sinon TTY lisible -> 0
+# vigicortex-enroll.sh (fonction export_enroll_interactivity) : le mode
+# explicite (VIGICORTEX_NONINTERACTIVE) l'emporte ; sinon TTY lisible -> 0
 # (les difficultés réelles sont interrogées sur le terminal, ex. espace
 # d'extraction Alloy), TTY absent -> 1 (automatisation, dégradation chiffrée).
 #
 # Régression couverte : avant D34, le template forçait
-# WATCHTOWER_NONINTERACTIVE=1 sur toute l'étape d'enrôlement — les branches
+# VIGICORTEX_NONINTERACTIVE=1 sur toute l'étape d'enrôlement — les branches
 # interactives d'enroll.sh (choose, prompt d'espace d'alloy_pick_tmpdir)
 # étaient injoignables dans le flux réel : dégradation silencieuse au lieu
 # du prompt, même opérateur au terminal.
 #
 # Sans root, sans réseau, sans ressource prod :
 #   - la fonction sous test est extraite du bootstrap GÉNÉRÉ
-#     (client/watchtower-bootstrap.sh — l'artefact, pas un copier-coller) ;
+#     (client/vigicortex-bootstrap.sh — l'artefact, pas un copier-coller) ;
 #   - df / curl / alloy stubés par des shims PATH (harnais identique à
 #     test_alloy_space_flow.sh) ; zip alloy SYNTHÉTIQUE (local) ;
-#   - WT_ALLOY_BIN_DEST et WATCHTOWER_CONF_DIR dans un tmp du test ;
-#   - le « TTY » est un fichier (WATCHTOWER_TTY) : déterministe, sans pty.
+#   - WT_ALLOY_BIN_DEST et VIGICORTEX_CONF_DIR dans un tmp du test ;
+#   - le « TTY » est un fichier (VIGICORTEX_TTY) : déterministe, sans pty.
 #
 # Scénarios (spec §4) :
 #   P1  explicite 1 + TTY lisible        -> reste 1 (C1, automatisation)
@@ -36,8 +36,8 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BOOT="$HERE/watchtower-bootstrap.sh"
-ENROLL="$HERE/watchtower-enroll.sh"
+BOOT="$HERE/vigicortex-bootstrap.sh"
+ENROLL="$HERE/vigicortex-enroll.sh"
 [[ -f "$BOOT" ]] || { echo "KO - bootstrap absent : $BOOT"; exit 1; }
 [[ -f "$ENROLL" ]] || { echo "KO - enroll absent : $ENROLL"; exit 1; }
 
@@ -102,7 +102,7 @@ chmod +x "$BIN/curl"
 # alloy shim — binaire factice (alloy --version) pour l'étape post-install.
 cat > "$BIN/alloy" <<'AL'
 #!/usr/bin/env bash
-echo "alloy version 1.22.0 (wt-shim)"
+echo "alloy version 1.22.0 (vc-shim)"
 AL
 chmod +x "$BIN/alloy"
 
@@ -143,7 +143,7 @@ bash -n "$TMP/enroll-nomain.sh" || { echo "KO - enroll-nomain : syntaxe KO"; exi
 # Arbre de source pour la résolution de $0 dans install_alloy (le générateur
 # alloy/gen_alloy.py doit être visible depuis le répertoire du script).
 mkdir -p "$TMP/src/alloy"
-cp "$TMP/enroll-nomain.sh" "$TMP/src/watchtower-enroll.sh"
+cp "$TMP/enroll-nomain.sh" "$TMP/src/vigicortex-enroll.sh"
 cp "$HERE/alloy/gen_alloy.py" "$TMP/src/alloy/"
 
 # Fonction sous test : extraite du bootstrap GÉNÉRÉ (artefact). Absence =
@@ -162,15 +162,15 @@ prop() {
   local tty="$1" ni="${2:-}"
   if [[ "$tty" == "-" ]]; then
     if [[ -n "$ni" ]]; then
-      WATCHTOWER_NONINTERACTIVE="$ni" bash -c 'source "$1"; export_enroll_interactivity; printenv WATCHTOWER_NONINTERACTIVE' _ "$TMP/fn.sh"
+      VIGICORTEX_NONINTERACTIVE="$ni" bash -c 'source "$1"; export_enroll_interactivity; printenv VIGICORTEX_NONINTERACTIVE' _ "$TMP/fn.sh"
     else
-      bash -c 'source "$1"; export_enroll_interactivity; printenv WATCHTOWER_NONINTERACTIVE' _ "$TMP/fn.sh"
+      bash -c 'source "$1"; export_enroll_interactivity; printenv VIGICORTEX_NONINTERACTIVE' _ "$TMP/fn.sh"
     fi
   else
     if [[ -n "$ni" ]]; then
-      WATCHTOWER_NONINTERACTIVE="$ni" WATCHTOWER_TTY="$tty" bash -c 'source "$1"; export_enroll_interactivity; printenv WATCHTOWER_NONINTERACTIVE' _ "$TMP/fn.sh"
+      VIGICORTEX_NONINTERACTIVE="$ni" VIGICORTEX_TTY="$tty" bash -c 'source "$1"; export_enroll_interactivity; printenv VIGICORTEX_NONINTERACTIVE' _ "$TMP/fn.sh"
     else
-      WATCHTOWER_TTY="$tty" bash -c 'source "$1"; export_enroll_interactivity; printenv WATCHTOWER_NONINTERACTIVE' _ "$TMP/fn.sh"
+      VIGICORTEX_TTY="$tty" bash -c 'source "$1"; export_enroll_interactivity; printenv VIGICORTEX_NONINTERACTIVE' _ "$TMP/fn.sh"
     fi
   fi
 }
@@ -194,41 +194,41 @@ run_e2e() {
   local tty="$1"
   OUT=""
   if [[ "$tty" == "-" ]]; then
-    OUT="$( WATCHTOWER_HUB="http://test" \
-    WATCHTOWER_LOKI_URL="http://test/loki" WATCHTOWER_LOKI_USER=vuls \
-      WATCHTOWER_LOKI_PASS="${WT_FAKE_PASS}" \
-      WATCHTOWER_CONF_DIR="$TMP/conf" \
+    OUT="$( VIGICORTEX_HUB="http://test" \
+    VIGICORTEX_LOKI_URL="http://test/loki" VIGICORTEX_LOKI_USER=vuls \
+      VIGICORTEX_LOKI_PASS="${WT_FAKE_PASS}" \
+      VIGICORTEX_CONF_DIR="$TMP/conf" \
       bash -c '
         set -uo pipefail
         source "$1"; source "$0"
         sel_logs="journal"; log_files=""; log_dockers=""
         export_enroll_interactivity
         install_alloy
-      ' "$TMP/src/watchtower-enroll.sh" "$TMP/fn.sh" 2>&1 )"
+      ' "$TMP/src/vigicortex-enroll.sh" "$TMP/fn.sh" 2>&1 )"
   else
-    OUT="$( WATCHTOWER_TTY="$tty" \
-      WATCHTOWER_HUB="http://test" \
-      WATCHTOWER_LOKI_URL="http://test/loki" WATCHTOWER_LOKI_USER=vuls \
-      WATCHTOWER_LOKI_PASS="${WT_FAKE_PASS}" \
-      WATCHTOWER_CONF_DIR="$TMP/conf" \
+    OUT="$( VIGICORTEX_TTY="$tty" \
+      VIGICORTEX_HUB="http://test" \
+      VIGICORTEX_LOKI_URL="http://test/loki" VIGICORTEX_LOKI_USER=vuls \
+      VIGICORTEX_LOKI_PASS="${WT_FAKE_PASS}" \
+      VIGICORTEX_CONF_DIR="$TMP/conf" \
       bash -c '
         set -uo pipefail
         source "$1"; source "$0"
         sel_logs="journal"; log_files=""; log_dockers=""
         export_enroll_interactivity
         install_alloy
-      ' "$TMP/src/watchtower-enroll.sh" "$TMP/fn.sh" 2>&1 )"
+      ' "$TMP/src/vigicortex-enroll.sh" "$TMP/fn.sh" 2>&1 )"
   fi
   RC=$?
 }
 
 # ============================ P1 : explicite 1 l'emporte ======================
-echo "P1 : WATCHTOWER_NONINTERACTIVE=1 + TTY lisible -> reste 1 (C1)"
+echo "P1 : VIGICORTEX_NONINTERACTIVE=1 + TTY lisible -> reste 1 (C1)"
 V="$(prop "$TTY_OK" 1)"
 [[ "$V" == "1" ]] && ok "mode explicite 1 conservé" || bad "valeur=$V (attendu 1)"
 
 # ============================ P2 : explicite 0 l'emporte ======================
-echo "P2 : WATCHTOWER_NONINTERACTIVE=0 + TTY non lisible -> reste 0 (C1)"
+echo "P2 : VIGICORTEX_NONINTERACTIVE=0 + TTY non lisible -> reste 0 (C1)"
 V="$(prop "$TTY_BAD" 0)"
 [[ "$V" == "0" ]] && ok "mode explicite 0 conservé" || bad "valeur=$V (attendu 0)"
 

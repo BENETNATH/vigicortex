@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# E2E Watchtower — capteur logs : Alloy (binaire réel) → gateway nginx (auth
+# E2E VigiCortex — capteur logs : Alloy (binaire réel) → gateway nginx (auth
 # basic) → Loki hub → query. Le binaire alloy est mis en cache
-# (~/.hermes/cache/watchtower/alloy) pour éviter ~90 Mo de re-téléchargement.
+# (~/.hermes/cache/vigicortex/alloy) pour éviter ~90 Mo de re-téléchargement.
 #
 # Couvre aussi le bloc docker GÉNÉRÉ (discovery.docker + keep, spec
 # 2026-11-18) via un conteneur jetable busybox émetteur de logs : le seul
@@ -14,7 +14,7 @@
 #   ni le htpasswd prod détruit — accident 2026-11-18).
 set -euo pipefail
 
-HUB_DIR="${WATCHTOWER_HUB_DIR:-/opt/watchtower/hub}"
+HUB_DIR="${VIGICORTEX_HUB_DIR:-/opt/vigicortex/hub}"
 # Garde : ce test redémarre les conteneurs loki+gateway de PRODUCTION →
 # il ne doit tourner que sur le hub (docker dispo). Sinon SKIP propre.
 if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
@@ -27,17 +27,22 @@ if [[ "$(id -u)" != "0" ]]; then
 fi
 LOKI_LOCAL="http://127.0.0.1:8794"      # hub-local (queries)
 GW="http://127.0.0.1:8792"              # gateway cibles (push, auth basic)
-GW_PASSWD="$HUB_DIR/gateway/htpasswd"
+# spec 2026-11-23 gateway-log-hardening : le fichier de la gateway s'appelle
+# htpasswd_source (le reconcile gateway le régénère — le test l'écrase pour
+# ses besoins puis restaure l'original en cleanup ; l'allowlist.conf est
+# laissée telle quelle : le flux hôte → port publié arrive avec l'IP passerelle
+# du bridge en source, que le reconcile a allowlistée).
+GW_PASSWD="$HUB_DIR/gateway/htpasswd_source"
 GW_USER="vuls"
-CACHE_DIR="$HOME/.hermes/cache/watchtower"
+CACHE_DIR="$HOME/.hermes/cache/vigicortex"
 ALLOY_BIN="$CACHE_DIR/alloy"
-WORK="$(mktemp -d "${TMPDIR:-/tmp}"/wt-alloy-e2e.XXXX)"
-MARK="wt-alloy-marker-$(date +%s)"
-HOST_LBL="wt-alloy-e2e"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}"/vc-alloy-e2e.XXXX)"
+MARK="vc-alloy-marker-$(date +%s)"
+HOST_LBL="vc-alloy-e2e"
 # Conteneur jetable émetteur de logs (spec §5) : seule preuve que le tailer
 # docker discovery+keep MARCHE de bout en bout, pas juste que le HCL est
 # bien formé.
-CTR="wt-alloy-e2e-logs-$(date +%s)"
+CTR="vc-alloy-e2e-logs-$(date +%s)"
 
 cleanup() {
   [[ -n "${ALLOY_PID:-}" ]] && kill "$ALLOY_PID" 2>/dev/null || true
@@ -49,7 +54,7 @@ cleanup() {
   cd "$HUB_DIR" 2>/dev/null || true
   if [[ -f "$WORK/htpasswd.orig" ]]; then
     cp "$WORK/htpasswd.orig" "$GW_PASSWD" 2>/dev/null || true
-    chmod 600 "$GW_PASSWD" 2>/dev/null || true
+    chmod 640 "$GW_PASSWD" 2>/dev/null || true
   elif [[ -f "$GW_PASSWD" && -f "$WORK/htpasswd.mine" ]]; then
     rm -f "$GW_PASSWD"
   fi
@@ -73,7 +78,7 @@ if [[ -f "$GW_PASSWD" ]]; then
 fi
 GW_PASS="$(openssl rand -base64 18)"
 printf '%s\n' "$GW_USER:$(openssl passwd -apr1 "$GW_PASS")" > "$GW_PASSWD"
-chmod 600 "$GW_PASSWD"
+chmod 640 "$GW_PASSWD"
 cp "$GW_PASSWD" "$WORK/htpasswd.mine"   # preuve d'ownership pour le nettoyage
 docker compose up -d loki >/dev/null
 # --force-recreate : la gateway recharge le htpasswd du test au startup
@@ -126,7 +131,7 @@ echo "$MARK second-line-after-wait" >> "$WORK/logs/testapp.log"
 # 3bis. conteneur jetable émetteur de logs — e2e du bloc docker généré
 # (discovery + keep) : seul test qui prouve que le tailer docker MARCHE
 docker run -d --name "$CTR" busybox \
-  sh -c "while :; do echo $MARK wt-e2e-docker-line; sleep 2; done" >/dev/null \
+  sh -c "while :; do echo $MARK vc-e2e-docker-line; sleep 2; done" >/dev/null \
   || { echo "FAIL: conteneur jetable busybox non démarrable (busybox dispo ?)"; exit 1; }
 
 JOURNAL_BLOCK=""
@@ -140,11 +145,11 @@ JOURNAL_BLOCK=""
 # reprend la forme exacte générée par gen_alloy.py (§1 spec 2026-11-18) —
 # relabel_rules est une RÉFÉRENCE capsule (loki.relabel), jamais littérale
 # (la forme littérale échoue à la charge : « should be capsule, got array »)
-DOCKER_BLOCK='discovery.docker "watchtower" {
+DOCKER_BLOCK='discovery.docker "vigicortex" {
   host = "unix:///var/run/docker.sock"
 }
 
-loki.relabel "watchtower" {
+loki.relabel "vigicortex" {
   forward_to = []
   rule {
     source_labels = ["__meta_docker_container_name"]
@@ -163,8 +168,8 @@ loki.relabel "watchtower" {
 loki.source.docker "containers" {
   host = "unix:///var/run/docker.sock"
   labels = { host = "'"$HOST_LBL"'" }
-  targets = discovery.docker.watchtower.targets
-  relabel_rules = loki.relabel.watchtower.rules
+  targets = discovery.docker.vigicortex.targets
+  relabel_rules = loki.relabel.vigicortex.rules
   forward_to = [loki.write.hub.receiver]
 }
 
@@ -205,7 +210,7 @@ for i in $(seq 1 45); do
     --data-urlencode "start=$qstart" --data-urlencode "end=$qend" 2>/dev/null || true)"
   if grep -qF "$MARK first-line" <<<"$res" \
      && grep -qF "$MARK second-line-after-wait" <<<"$res" \
-     && grep -qF "$MARK wt-e2e-docker-line" <<<"$res" \
+     && grep -qF "$MARK vc-e2e-docker-line" <<<"$res" \
      && grep -qF "\"container\":\"$CTR\"" <<<"$res"; then
     found=1
     break
@@ -230,7 +235,7 @@ fi
 # APRÈS chaque élément, DERNIER INCLUS — le générateur l'oubliait (config
 # refusée à la charge sur la cible 1, 2026-11). Le test ci-dessus écrit sa
 # config à la main (avec la virgule) : il ne couvrait pas ce chemin.
-CLIENT_DIR="${WATCHTOWER_CLIENT_DIR:-/opt/watchtower/client}"
+CLIENT_DIR="${VIGICORTEX_CLIENT_DIR:-/opt/vigicortex/client}"
 printf 'journal\n/var/log/dpkg.log\n/var/log/alternatives.log\nmyapp:/opt/myapp/logs/*.log\ndocker:first\ndocker:second\n' \
   > "$WORK/gen-sources.conf"
 if ! python3 "$CLIENT_DIR/alloy/gen_alloy.py" generate "$WORK/gen-sources.conf" \

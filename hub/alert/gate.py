@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Watchtower — gate de livraison : tout email/alerte passe par l'agent.
+"""VigiCortex — gate de livraison : tout email/alerte passe par l'agent.
 
 Protocole d'item partagé par les notifieurs (CVE notify.py, disque
 disk_alert.py, rapport report_mail.py) :
@@ -12,12 +12,12 @@ disk_alert.py, rapport report_mail.py) :
              si les deux lèvent ; audit reviewed_by "agent"
   dismiss  : écarté par l'agent, raison tracée ; audit dismissed
   sla_scan : filet de sécurité — item critical OU âge > SLA_S (défaut 7200 s,
-             env WATCHTOWER_ALERT_SLA_S) → envoi automatique avec la mention
+             env VIGICORTEX_ALERT_SLA_S) → envoi automatique avec la mention
              « non révisé par l'agent (SLA) » ; audit reviewed_by "sla"
   heartbeat: le « LLM dispo » — l'agent (job watch) touche
              <data>/alerts/agent_heartbeat à chaque réveil (sub-command
              ``notify.py heartbeat``) ; s'il est plus vieux qu'AGENT_WINDOW_S
-             (défaut 1800 s, env WATCHTOWER_AGENT_WINDOW_S), le run envoie
+             (défaut 1800 s, env VIGICORTEX_AGENT_WINDOW_S), le run envoie
              l'alerte en email direct (repli « LLM indispo → mail classique
              », mention _FALLBACK_TAG) au lieu de la stager. deliver/dismiss
              le rafraîchissent aussi (une action agent = LLM dispo).
@@ -54,7 +54,7 @@ SLA_S = 7200                       # défaut : un item non révisé depuis 2 h p
 CAP_S = 24 * 3600                  # cap de pending avant abandon
 AUDIT_TTL_S = 7 * 24 * 3600        # rétention de l'audit (purge à l'écriture)
 SLA_TAG = "non révisé par l'agent (SLA)"
-_SLA_ENV = "WATCHTOWER_ALERT_SLA_S"
+_SLA_ENV = "VIGICORTEX_ALERT_SLA_S"
 # Repli « LLM indispo → mail classique » : l'agent (job watch) touche
 # alerts/agent_heartbeat à chaque réveil ; si ce heartbeat est plus vieux
 # qu'AGENT_WINDOW_S, l'agent est considéré indisponible et le run envoie l'item
@@ -62,7 +62,7 @@ _SLA_ENV = "WATCHTOWER_ALERT_SLA_S"
 # filet de fond : un item déjà stagié part après SLA_S.
 HEARTBEAT_FILE = "agent_heartbeat"
 AGENT_WINDOW_S = 1800              # défaut : 30 min sans heartbeat = LLM indispo
-_AGENT_WINDOW_ENV = "WATCHTOWER_AGENT_WINDOW_S"
+_AGENT_WINDOW_ENV = "VIGICORTEX_AGENT_WINDOW_S"
 _FALLBACK_TAG = "agent indisponible — envoi direct (repli LLM)"
 _ALERTS_DIR = "alerts"
 _PENDING_DIRNAME = "pending"
@@ -121,7 +121,7 @@ def agent_available(data_dir: str, now: float | None = None,
                     window_s: float | None = None) -> bool:
     """Vrai si le heartbeat LLM est frais (≤ window_s). Absent, plus vieux ou
     corrompu → False (l'agent est considéré indisponible). window_s par défaut
-    AGENT_WINDOW_S, env WATCHTOWER_AGENT_WINDOW_S."""
+    AGENT_WINDOW_S, env VIGICORTEX_AGENT_WINDOW_S."""
     now = now if now is not None else _now_s()
     if window_s is None:
         window_s = float(_env_int(_AGENT_WINDOW_ENV, AGENT_WINDOW_S))
@@ -174,9 +174,9 @@ def _audit_id(item: dict, path: str) -> str:
 
 
 # Contrat de mode du data-dir d'alertes : 2770 (rwxr-s---). Le groupe
-# watchtower DOIT écrire — l'agent (user hermes, via `sg watchtower`)
+# vigicortex DOIT écrire — l'agent (user hermes, via `sg vigicortex`)
 # écrit le heartbeat et les items pending, les timers tournent en
-# watchtower. Un dossier créé à la volée par `makedirs` sans mode, sous
+# vigicortex. Un dossier créé à la volée par `makedirs` sans mode, sous
 # UMask=027 des unités, atterrit en 750 : le heartbeat est bloqué et le
 # repli « LLM indispo → mail classique » est PERMANENT (incident
 # 2026-11-20, le tri agent du gated-delivery contourné).
@@ -324,7 +324,7 @@ def record_dismissed(data_dir: str, item_id: str, reason: str,
 # ------------------------------------------------------------------ envoi ----
 def _default_send_fn(item: dict):
     """Canal primaire par défaut : email (module mail partagé). Le niveau
-    critique ajoute les destinataires WATCHTOWER_CRITICAL_TO."""
+    critique ajoute les destinataires VIGICORTEX_CRITICAL_TO."""
     level = "critical" if item.get("critical") else "warn"
     return lambda text, subject: mail.send(subject, text, level=level)
 
@@ -347,7 +347,7 @@ def _attempt(data_dir: str, path: str, item: dict, send_fn=None,
     if sla:
         text = f"[{SLA_TAG}]\n\n{text}"
     via_list = channels.deliver_parallel(
-        send_fn, text, item.get("subject", "watchtower"),
+        send_fn, text, item.get("subject", "vigicortex"),
         last_resort_fn=fallback_post_fn)
     via = "+".join(via_list) if via_list else None
     if via is None:

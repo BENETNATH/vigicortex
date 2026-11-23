@@ -108,7 +108,7 @@ def test_post_success_room_id(monkeypatch):
 
 def test_post_resolves_alias(monkeypatch):
     httpd = _start(monkeypatch)
-    monkeypatch.setenv("MATRIX_ROOM", "#watchtower:test.local")
+    monkeypatch.setenv("MATRIX_ROOM", "#vigicortex:test.local")
     matrix.post("ALERTE alias")
     gets = [p for m, p, _ in httpd.requests if m == "GET"]
     assert any("directory/lookup/" in p for p in gets)

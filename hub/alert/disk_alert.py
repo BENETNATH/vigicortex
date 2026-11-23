@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Watchtower — notifieur santé (systemd, sans agent) — livraison gated.
+"""VigiCortex — notifieur santé (systemd, sans agent) — livraison gated.
 
 Surveille, pour les cibles (push) ET le hub (local) :
   - les partitions (disques : 85 % warn / 95 % critical par défaut),
@@ -34,13 +34,13 @@ métriques) :
               alertes warn vit dans gate.py).
 Repli email + ntfy en parallèle (D33), Matrix dernier recours (D21).
 
-Seuils : WATCHTOWER_DISK_WARN_PCT (défaut 85), WATCHTOWER_DISK_CRIT_PCT (95) —
+Seuils : VIGICORTEX_DISK_WARN_PCT (défaut 85), VIGICORTEX_DISK_CRIT_PCT (95) —
 MÊME liste de pseudo-FS/loop que le collecteur et le digest ; charge :
-WATCHTOWER_LOAD_WARN_FACTOR (2.0) / WATCHTOWER_LOAD_CRIT_FACTOR (4.0) × nproc
-appliqués à load15 ; mémoire : WATCHTOWER_MEM_WARN_PCT (90) /
-WATCHTOWER_MEM_CRIT_PCT (95) ; swap : WATCHTOWER_SWAP_WARN_PCT (50) /
-WATCHTOWER_SWAP_CRIT_PCT (90).
-Variables email : voir mail.py (EMAIL_*, WATCHTOWER_ALERT_TO, ...) ;
+VIGICORTEX_LOAD_WARN_FACTOR (2.0) / VIGICORTEX_LOAD_CRIT_FACTOR (4.0) × nproc
+appliqués à load15 ; mémoire : VIGICORTEX_MEM_WARN_PCT (90) /
+VIGICORTEX_MEM_CRIT_PCT (95) ; swap : VIGICORTEX_SWAP_WARN_PCT (50) /
+VIGICORTEX_SWAP_CRIT_PCT (90).
+Variables email : voir mail.py (EMAIL_*, VIGICORTEX_ALERT_TO, ...) ;
 repli Matrix : voir matrix.py (MATRIX_*).
 
 Usage :
@@ -99,10 +99,10 @@ def _env_float(name: str, default: float) -> float:
 def current_alerts(data_dir: str) -> dict:
     """(host, mount) -> alerte courante (cibles + hub) au-dessus du seuil.
 
-    Seuils WATCHTOWER_DISK_*_PCT appliqués aux cibles ET au hub (re-calcul
+    Seuils VIGICORTEX_DISK_*_PCT appliqués aux cibles ET au hub (re-calcul
     cohérent, indépendamment du pré-calcul du digest)."""
-    warn = _env_int("WATCHTOWER_DISK_WARN_PCT", digest.DISK_WARN_PCT)
-    crit = _env_int("WATCHTOWER_DISK_CRIT_PCT", digest.DISK_CRIT_PCT)
+    warn = _env_int("VIGICORTEX_DISK_WARN_PCT", digest.DISK_WARN_PCT)
+    crit = _env_int("VIGICORTEX_DISK_CRIT_PCT", digest.DISK_CRIT_PCT)
     report = digest.inject_hub(digest.build_report(data_dir), warn, crit)
     out: dict = {}
     for name, d in report.get("hosts", {}).items():
@@ -240,12 +240,12 @@ def metrics_alerts_map(data_dir: str) -> tuple[dict, set]:
     veille — pas de fausse levée, pas d'alerte sur des valeurs mortes).
     Renvoie aussi l'ensemble des hosts effectivement évalués (cibles fraîches
     + hub si local_metrics() a réussi) : la logique de levée s'y appuie."""
-    warn_f = _env_float("WATCHTOWER_LOAD_WARN_FACTOR", LOAD_WARN_FACTOR)
-    crit_f = _env_float("WATCHTOWER_LOAD_CRIT_FACTOR", LOAD_CRIT_FACTOR)
-    warn_mem = _env_int("WATCHTOWER_MEM_WARN_PCT", MEM_WARN_PCT)
-    crit_mem = _env_int("WATCHTOWER_MEM_CRIT_PCT", MEM_CRIT_PCT)
-    warn_swap = _env_int("WATCHTOWER_SWAP_WARN_PCT", SWAP_WARN_PCT)
-    crit_swap = _env_int("WATCHTOWER_SWAP_CRIT_PCT", SWAP_CRIT_PCT)
+    warn_f = _env_float("VIGICORTEX_LOAD_WARN_FACTOR", LOAD_WARN_FACTOR)
+    crit_f = _env_float("VIGICORTEX_LOAD_CRIT_FACTOR", LOAD_CRIT_FACTOR)
+    warn_mem = _env_int("VIGICORTEX_MEM_WARN_PCT", MEM_WARN_PCT)
+    crit_mem = _env_int("VIGICORTEX_MEM_CRIT_PCT", MEM_CRIT_PCT)
+    warn_swap = _env_int("VIGICORTEX_SWAP_WARN_PCT", SWAP_WARN_PCT)
+    crit_swap = _env_int("VIGICORTEX_SWAP_CRIT_PCT", SWAP_CRIT_PCT)
     out: dict = {}
     fresh: set = set()
     try:
@@ -362,7 +362,7 @@ def build_message(alerts: dict, cleared: list) -> tuple[str, str]:
     """(subject, body) : alertes actuelles (nouvelles/escalade) + levées —
     disques ET métriques dans le même message."""
     ts = datetime.now(timezone.utc).strftime("%d/%m/%Y %H:%M UTC")
-    lines = ["WATCHTOWER — santé (cibles + hub)",
+    lines = ["VIGICORTEX — santé (cibles + hub)",
              f"{ts} — notifié par le hub (systemd)", ""]
     if alerts:
         lines.append("ALERTES (nouvelles ou escalade) :")
@@ -390,7 +390,7 @@ def build_message(alerts: dict, cleared: list) -> tuple[str, str]:
     n_crit = sum(1 for a in alerts.values() if a.get("level") == "critical")
     prefix = "CRITIQUE" if n_crit else "alerte(s)"
     hosts = sorted({a.get("host") for a in list(alerts.values()) + cleared})
-    subject = (f"[watchtower] {label} : {len(alerts)} {prefix} / "
+    subject = (f"[vigicortex] {label} : {len(alerts)} {prefix} / "
                f"{len(cleared)} levée(s) — {', '.join(hosts)}")
     return subject, "\n".join(lines)
 

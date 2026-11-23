@@ -1,6 +1,6 @@
 # Rapport QA e2e — garde espace disque alloy (spec 2026-11-17-alloy-space-check)
 
-Date : 2026-11-17 — Machine : hub watchtower (serv-pi-bot-i-01) — Repo : /home/hermes/watchtower (branch main @ d42c76d, travail non commité, staged)
+Date : 2026-11-17 — Machine : hub vigicortex (serv-pi-bot-i-01) — Repo : /home/hermes/vigicortex (branch main @ d42c76d, travail non commité, staged)
 Persona : QA e2e variante CLI (test en condition réelle, lecture seule du repo, exécution des scripts de test)
 
 ## VERDICT GLOBAL
@@ -32,12 +32,12 @@ Commande : `df -k --output=avail /tmp /var/tmp /data`
 ### [2] Sélection §1 en condition réelle, non-interactif — **PASS**
 
 Méthode : pattern de `client/test_alloy_space_flow.sh` (enroll sans `main "$@"`,
-`set -euo` → `set -uo`), **sans shim** (df réel), `WATCHTOWER_NONINTERACTIVE=1`,
+`set -euo` → `set -uo`), **sans shim** (df réel), `VIGICORTEX_NONINTERACTIVE=1`,
 seuil non forcé (défaut 1200000 KB). Appel direct de `alloy_pick_tmpdir`.
 
 ```
 == alloy_pick_tmpdir (réel, non-inter, seuil défaut) ==
-[watchtower:warn] espace insuffisant pour l'extraction alloy [/tmp=362 Mo /var/tmp=936 Mo ; seuil 1,14 Go] — logs désactivés (vuls/état restent actifs)
+[vigicortex:warn] espace insuffisant pour l'extraction alloy [/tmp=362 Mo /var/tmp=936 Mo ; seuil 1,14 Go] — logs désactivés (vuls/état restent actifs)
 RC=1
 RESIDU=[]
 ```
@@ -45,7 +45,7 @@ RESIDU=[]
 - Aucun candidat éligible (362 Mo et 936 Mo < seuil 1,14 Go) ✓
 - Message dégradé avec les chiffres réels par candidat + seuil (§4) ✓
 - Code retour 1 ✓
-- Zéro résidu `wt-alloy.*` dans /tmp et /var/tmp (marqueur + `find -newer`) ✓
+- Zéro résidu `vc-alloy.*` dans /tmp et /var/tmp (marqueur + `find -newer`) ✓
 
 ### [3] Taille exacte §2 avec la vraie donnée — **PASS**
 
@@ -67,7 +67,7 @@ dans la fenêtre
 
 ### [4] Test flow avec shims — **PASS**
 
-`bash client/test_alloy_space_flow.sh` depuis /home/hermes/watchtower :
+`bash client/test_alloy_space_flow.sh` depuis /home/hermes/vigicortex :
 
 ```
 S1 : /tmp ~100 Mo, /var/tmp ~2 Go -> choix /var/tmp      (3 ok)
@@ -120,20 +120,20 @@ sans shim, seuil défaut, prompt lisible sur le VRAI /dev/tty** :
 
 ```
 ########## Run A : réponse = Entrée (désactiver les logs) ##########
-[watchtower:warn] espace insuffisant pour l'extraction alloy [/tmp=361 Mo /var/tmp=936 Mo ; seuil 1,14 Go] — un autre emplacement reste possible
-Entrée pour désactiver les logs, ou chemin absolu d'un autre répertoire : [watchtower:warn] logs désactivés (pas d'emplacement d'extraction suffisant : /tmp=361 Mo /var/tmp=936 Mo)
+[vigicortex:warn] espace insuffisant pour l'extraction alloy [/tmp=361 Mo /var/tmp=936 Mo ; seuil 1,14 Go] — un autre emplacement reste possible
+Entrée pour désactiver les logs, ou chemin absolu d'un autre répertoire : [vigicortex:warn] logs désactivés (pas d'emplacement d'extraction suffisant : /tmp=361 Mo /var/tmp=936 Mo)
 INNER_RC=1
 
 ########## Run B : 3 chemins factices (rejet + 3 essais épuisés) ##########
-[watchtower:warn] chemin non éligible : /nonexistent-qa7-a (essai 1/3) [/tmp=361 Mo /var/tmp=936 Mo]
-[watchtower:warn] chemin non éligible : /nonexistent-qa7-b (essai 2/3) [/tmp=361 Mo /var/tmp=936 Mo]
-[watchtower:warn] chemin non éligible : /nonexistent-qa7-c (essai 3/3) [/tmp=361 Mo /var/tmp=936 Mo]
-[watchtower:warn] 3 essais épuisés — logs désactivés [/tmp=361 Mo /var/tmp=936 Mo]
+[vigicortex:warn] chemin non éligible : /nonexistent-qa7-a (essai 1/3) [/tmp=361 Mo /var/tmp=936 Mo]
+[vigicortex:warn] chemin non éligible : /nonexistent-qa7-b (essai 2/3) [/tmp=361 Mo /var/tmp=936 Mo]
+[vigicortex:warn] chemin non éligible : /nonexistent-qa7-c (essai 3/3) [/tmp=361 Mo /var/tmp=936 Mo]
+[vigicortex:warn] 3 essais épuisés — logs désactivés [/tmp=361 Mo /var/tmp=936 Mo]
 INNER_RC=1
 
 ########## Run C : 1 fake + 1 chemin valide (scratch, 24 Go) -> accepté ##########
-[watchtower:warn] chemin non éligible : /nonexistent-qa7-d (essai 1/3) [...]
-CHOISI=[/data/hermes-home/cache/scratch/wt-qa-alloy/wt-alloy.pekQQ0]
+[vigicortex:warn] chemin non éligible : /nonexistent-qa7-d (essai 1/3) [...]
+CHOISI=[/data/hermes-home/cache/scratch/vc-qa-alloy/vc-alloy.pekQQ0]
 INNER_RC=0
 ```
 
@@ -141,7 +141,7 @@ INNER_RC=0
   affichée sur le tty (§4) ✓
 - Entrée → dégradé chiffré, rc=1 ✓ ; 3 chemins factices rejetés → « 3 essais épuisés »,
   rc=1 ✓ ; chemin valide → accepté, tmp émis, rc=0 ✓
-- Aucun résidu `wt-alloy.*` créé dans /tmp ni /var/tmp ✓
+- Aucun résidu `vc-alloy.*` créé dans /tmp ni /var/tmp ✓
 - Périmètre respecté : `alloy_pick_tmpdir` appelé directement (jamais `install_alloy`)
   → aucun téléchargement ni extraction dans ces runs (aucune chevauchement avec [6]).
 
@@ -151,7 +151,7 @@ Aucun blocant au commit du point de vue tests. Deux éléments à noter (non blo
 
 1. **Convention bootstrap (à faire au commit, hors périmètre testé)** : le bootstrap
    embarqué est cohérent AVEC le travail en cours (checksum embarqué
-   `179cebbf…` == sha256 du `client/watchtower-enroll.sh` live, vérifié octet par octet
+   `179cebbf…` == sha256 du `client/vigicortex-enroll.sh` live, vérifié octet par octet
    par hash), mais la ligne « Revision client embarquée : d42c76d » correspond au dernier
    commit poussé. Conformément à la convention du repo (bootstrap content-addressé sur
    l'arbre client, régénéré depuis le commit PUSHÉ, commit séparé
@@ -177,7 +177,7 @@ Aucun blocant au commit du point de vue tests. Deux éléments à noter (non blo
   du zip), et le re-run du bootstrap sur serv-pi-diggy-p-01 après deploy (44 Go sur /var).
 - Intégrité embarquée du bootstrap : vérifiée par hash (checksum embarqué == live) et par
   `test_bootstrap_embed.sh` 9/9 ; pas de run du bootstrap complet en condition réelle
-  (le bootstrap one-shot déploierait le client dans /etc/watchtower — hors périmètre,
+  (le bootstrap one-shot déploierait le client dans /etc/vigicortex — hors périmètre,
   réservé au re-run cible).
 - `$TMPDIR` comme candidat : explicitement hors périmètre de la spec (liste déterministe
   /tmp puis /var/tmp — noté dans la spec « Hors périmètre »).
@@ -187,12 +187,12 @@ Aucun blocant au commit du point de vue tests. Deux éléments à noter (non blo
 
 - Aucune modification du repo : `git status --porcelain` = les 5 fichiers staged du
   travail (inchangés avant/après) ; `git diff` (worktree vs index) vide.
-- Rien écrit dans /opt/watchtower.
+- Rien écrit dans /opt/vigicortex.
 - Réseau utilisé : api.github.com (résolution d'URL) + github.com/objects (zip v1.22.0,
   déclarée au plan [3]).
-- Scratch : /data/hermes-home/cache/scratch/wt-qa-alloy/ (harnais q2, q7, zip transient,
-  tmp interactif wt-alloy.pekQQ0) — nettoyé en entier après le rapport :
-  `ls /data/hermes-home/cache/scratch/ | grep wt-qa-alloy` → ABSENT (preuve exécutée).
-  Résidus /tmp et /var/tmp : `find /tmp /var/tmp -maxdepth 1 -name 'wt-alloy.*' | wc -l`
+- Scratch : /data/hermes-home/cache/scratch/vc-qa-alloy/ (harnais q2, q7, zip transient,
+  tmp interactif vc-alloy.pekQQ0) — nettoyé en entier après le rapport :
+  `ls /data/hermes-home/cache/scratch/ | grep vc-qa-alloy` → ABSENT (preuve exécutée).
+  Résidus /tmp et /var/tmp : `find /tmp /var/tmp -maxdepth 1 -name 'vc-alloy.*' | wc -l`
   → 0 ; aucun autre artefact du QA laissé (les fichiers `alloy-*`, `agent*.conf` etc.
   visibles dans /tmp pré-existaient au test).

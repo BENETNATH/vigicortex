@@ -1,0 +1,13 @@
+[Unit]
+Description=VigiCortex hub — digest horaire (base des diffs de l'acteur)
+
+[Timer]
+# Digest toutes les heures : l'acteur (Hermes) lit ensuite data/_last_report.json
+# et le rapport courant. Fréquence ajustable ; les alertes restent à trancher.
+OnBootSec=2min
+OnUnitActiveSec=1h
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

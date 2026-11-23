@@ -9,8 +9,8 @@ soit en confiance.
 ## Décision
 
 Probe ICMP depuis le hub (`ping -c1 -W2`, IP depuis la DB enrollments,
-lecture seule via le groupe `watchtower`) dans le monitor de veille
-`/data/hermes-home/scripts/watchtower-night-watch.sh` (agent-side, hors du
+lecture seule via le groupe `vigicortex`) dans le monitor de veille
+`/data/hermes-home/scripts/vigicortex-night-watch.sh` (agent-side, hors du
 repo) — ligne déterministe `probe:<host>=up|down|noip|unreachable`.
 
 **La probe ne trancha jamais seule** ; elle croise `push:<host>` :
@@ -29,7 +29,7 @@ filtre l'ICMP (firewall sous admin réseau, 20/11) — le premier réflexe
 ## Surface
 
 - Monitor (agent-side) : section probe après la section push.
-- Prompt du job `watchtower-watch` (cron b32d4b9fc41b) : matrice de croisage
+- Prompt du job `vigicortex-watch` (cron b32d4b9fc41b) : matrice de croisage
   ajoutée dans SIGNAUX.
 
 Aucun code repo, aucune action sur les cibles (push-only conservé). La

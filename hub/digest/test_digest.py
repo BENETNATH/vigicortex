@@ -222,7 +222,7 @@ def test_inject_hub(monkeypatch):
     fake = [{"fs": "/dev/vda1", "mount": "/", "size_kb": 100, "used_kb": 96,
              "avail_kb": 4, "use_pct": 96}]
     monkeypatch.setattr(digest, "local_disks", lambda: fake)
-    monkeypatch.setenv("WATCHTOWER_HUB_NAME", "hub-test")
+    monkeypatch.setenv("VIGICORTEX_HUB_NAME", "hub-test")
     rep = {"hosts": {}}
     out = digest.inject_hub(rep)
     assert out["hub"]["name"] == "hub-test"
@@ -387,3 +387,139 @@ def test_render_summary_capacity_lines():
     # sans nouvelle prévision → pas de ligne, no change préservé
     diff["new_capacity_alerts"] = []
     assert "no change since last report." in digest.render_summary({"hosts": {}}, diff)
+
+
+# --- audit lot 2 : écriture atomique partagée (MOYEN-12) ------------------------
+# Les JSON de baseline/échantillons sont lus en continu (acteur, digest,
+# retention) : une écriture non atomique (open("w") + dump) expose un fichier
+# PARTIEL au lecteur concurrent. digest.atomic_write_json = tmp (nom unique par
+# pid) + os.replace — le lecteur ne voit jamais que le contenu complet.
+
+def test_atomic_write_json_basic(tmp_path):
+    p = tmp_path / "x.json"
+    digest.atomic_write_json(str(p), {"a": 1})
+    assert json.loads(p.read_text()) == {"a": 1}
+    digest.atomic_write_json(str(p), {"b": 2})  # réécriture
+    assert json.loads(p.read_text()) == {"b": 2}
+    # aucun tmp résiduel
+    assert [f for f in os.listdir(tmp_path) if "tmp" in f] == []
+
+
+def test_atomic_write_json_preserves_permissions(tmp_path):
+    """Si le fichier cible existe, ses permissions sont conservées
+    (pas de ré-initialisation 0o644 par défaut d'open())."""
+    import stat
+    p = tmp_path / "perm.json"
+    p.write_text("{}", encoding="utf-8")
+    os.chmod(p, 0o640)
+    digest.atomic_write_json(str(p), {"x": 1})
+    assert stat.S_IMODE(os.stat(p).st_mode) == 0o640
+    assert json.loads(p.read_text()) == {"x": 1}
+
+
+def test_atomic_write_json_concurrent_reader(tmp_path):
+    """Stress : un lecteur fait json.load en boucle pendant que l'écrivain
+    réécrit un payload ~3 Mo — le lecteur ne doit JAMAIS observer un fichier
+    partiel (JSONDecodeError). Avec l'écriture non atomique, ce test est
+    instable (rouge sur l'ancien code)."""
+    import threading
+    payload = {"blob": "x" * (3 * 1024 * 1024), "n": 0}
+    p = tmp_path / "concurrent.json"
+    p.write_text(json.dumps(payload), encoding="utf-8")
+    errors = []
+    stop = False
+    def reader():
+        while not stop:
+            try:
+                with open(p) as f:
+                    json.load(f)
+            except json.JSONDecodeError as e:
+                errors.append(str(e))
+                break
+            except OSError:
+                break
+    t = threading.Thread(target=reader, daemon=True)
+    t.start()
+    try:
+        for i in range(200):
+            digest.atomic_write_json(str(p), {"blob": "y" * (3 * 1024 * 1024), "n": i})
+    finally:
+        stop = True
+        t.join()
+    assert errors == [], f"lecteur a vu un fichier partiel : {errors[:3]}"
+    assert json.loads(p.read_text())["n"] == 199
+
+
+def test_capacity_sample_uses_atomic_write(tmp_path, monkeypatch):
+    """Le sampler disque passe par atomic_write_json (jamais de écriture
+    partielle visible par le run suivant / l'acteur)."""
+    calls = []
+    real = digest.atomic_write_json
+    monkeypatch.setattr(digest, "atomic_write_json",
+                        lambda path, obj: (calls.append(path), real(path, obj))[1])
+    rep = {"hosts": {"vm-a": {"disks": [{"mount": "/", "use_pct": 60}]}}}
+    digest.capacity_sample(str(tmp_path), rep, now=1_700_000_000)
+    assert calls == [str(tmp_path / "_capacity" / "samples.json")]
+
+
+def test_cli_run_last_report_uses_atomic_write(tmp_path, monkeypatch):
+    """digest run : la baseline _last_report.json est écrite atomiquement."""
+    dd = _tmpdir(tmp_path)
+    _mkhost(dd, "h", vuls={"vulns": []})
+    calls = []
+    real = digest.atomic_write_json
+    monkeypatch.setattr(digest, "atomic_write_json",
+                        lambda path, obj: (calls.append(path), real(path, obj))[1])
+    digest.main(["run", "--data-dir", dd])
+    # capacity_sample écrit aussi _capacity/samples.json atomiquement (les
+    # disques réels du hub via local_disks) — ce qui compte : la baseline
+    # _last_report.json EST écrite en dernier, via atomic_write_json.
+    assert calls[-1] == os.path.join(dd, digest.LAST_REPORT_REL)
+
+
+# --- audit lot 2 : seuils disque configurables (MOYEN-13a) ----------------------
+def test_capacity_etas_env_thresholds(monkeypatch):
+    """capacity_etas lit VIGICORTEX_DISK_WARN_PCT / CRIT_PCT (défauts 85/95 —
+    mêmes env que disk_level/disk_alerts, jamais deux sources de seuils)."""
+    series = _cap_series(70.0, 0.5, 14)  # pct final = 77,0
+    # retour : {"host|mount": {pct, rate, warn_days, crit_days}} — indexer
+    e = digest.capacity_etas({"h:/": series})["h:/"]
+    assert abs(e["warn_days"] - (85 - 77.0) / 0.5) < 0.5      # défauts
+    # seuils env AU-DESSUS de l'usage : l'ETA est calculée sur les valeurs
+    # env (≠ défauts) → prouve que l'env est réellement lue, pas ignorée.
+    monkeypatch.setenv("VIGICORTEX_DISK_WARN_PCT", "90")
+    monkeypatch.setenv("VIGICORTEX_DISK_CRIT_PCT", "96")
+    e2 = digest.capacity_etas({"h:/": series})["h:/"]
+    assert abs(e2["warn_days"] - (90 - 77.0) / 0.5) < 0.5     # seuil env
+    assert abs(e2["crit_days"] - (96 - 77.0) / 0.5) < 0.5
+    # seuils env SOUS l'usage : ETA bornée à 0 (déjà dépassés)
+    monkeypatch.setenv("VIGICORTEX_DISK_WARN_PCT", "50")
+    monkeypatch.setenv("VIGICORTEX_DISK_CRIT_PCT", "60")
+    e3 = digest.capacity_etas({"h:/": series})["h:/"]
+    assert e3["warn_days"] == 0.0 and e3["crit_days"] == 0.0  # déjà dépassés
+    monkeypatch.delenv("VIGICORTEX_DISK_WARN_PCT")
+    monkeypatch.delenv("VIGICORTEX_DISK_CRIT_PCT")
+    assert digest.capacity_etas({"h:/": series})["h:/"]["warn_days"] == e["warn_days"]
+
+
+# --- audit lot 2 : dossiers internes du data-dir (HAUT-10) ----------------------
+def test_build_report_ignores_internal_dirs(tmp_path):
+    """alerts/ et analysis/ (dossiers internes du hub) ne sont JAMAIS des
+    « hosts » du rapport — même s'ils portent un *.latest.json."""
+    dd = _tmpdir(tmp_path)
+    for name in ("alerts", "analysis"):
+        d = os.path.join(dd, name)
+        os.makedirs(d)
+        json.dump({"os": {"name": "internal"}},
+                  open(os.path.join(d, "os.latest.json"), "w"))
+    _mkhost(dd, "vm-a", os_data={"os": {"name": "Debian 12"}})
+    rep = digest.build_report(dd)
+    assert set(rep["hosts"]) == {"vm-a"}
+
+
+# --- audit lot 2 : baselines séparées digest / rapport mail (CRITIQUE-8) -------
+def test_baseline_rel_constants():
+    """Le digest horaire garde _last_report.json ; le rapport mail quotidien
+    a sa propre baseline _last_mail_report.json (deux cadences, deux baselines)."""
+    assert digest.LAST_REPORT_REL == "_last_report.json"
+    assert digest.MAIL_LAST_REPORT_REL == "_last_mail_report.json"

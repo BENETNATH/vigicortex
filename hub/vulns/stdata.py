@@ -23,12 +23,17 @@ def load_st(path: str) -> dict:
 
 
 def _suite_rel(rel: dict, suite: str) -> dict:
-    """{status, sec, arc, fver} pour une suite, depuis une entrée CVE du ST.
+    """{status, sec, arc, fver, urgency, nodsa_reason} pour une suite, depuis
+    une entrée CVE du ST.
 
     sec  = repositories.<suite>-security (version du repo security — le CHAMP
            de correction ; cf. spec D25, NI fixed_version NI l'archive).
     arc  = repositories.<suite> (archive main).
     fver = fixed_version (amont, souvent '0'/None — jamais comparé).
+    urgency / nodsa_reason = le jugement Debian (audit HAUT-5 / MOYEN-6) :
+    la severity est dérivée de l'urgency ; nodsa_reason distingue « Debian a
+    décidé de ne pas corriger » (postponed/ignored) d'un simple « pas encore
+    de DSA » (None).
     """
     repos = rel.get("repositories") or {}
     return {
@@ -36,6 +41,8 @@ def _suite_rel(rel: dict, suite: str) -> dict:
         "sec": repos.get(f"{suite}-security"),
         "arc": repos.get(suite),
         "fver": rel.get("fixed_version"),
+        "urgency": rel.get("urgency"),
+        "nodsa_reason": rel.get("nodsa_reason"),
     }
 
 

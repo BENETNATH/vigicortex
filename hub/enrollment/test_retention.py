@@ -2,13 +2,15 @@
 
 Couvre :
 - suppression sélective <type>-<ts>.json au-delà de la fenêtre,
-- invariants : *.latest.json, _last_report.json, watchtower.db intacts,
+- invariants : *.latest.json, _last_report.json, vigicortex.db intacts,
 - fenêtre 0 = tout purger, nom exotique ignoré,
-- purge du dossier results/ Vuls par mtime,
+- UNITÉ : le timer ne purge QUE data/ (plus de chemin Vuls mort — CRITIQUE-9
+  lot 2 : le serveur Vuls est retiré, la source de données CVE est native),
 - le CLI --dry-run ne supprime rien.
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 
@@ -45,7 +47,7 @@ def test_prune_host_history_removes_old_keeps_recent(tmp_path):
 def test_prune_host_history_never_touches_protected(tmp_path):
     d = tmp_path / "host-b"
     d.mkdir()
-    protected = ["os.latest.json", "_last_report.json", "watchtower.db",
+    protected = ["os.latest.json", "_last_report.json", "vigicortex.db",
                  "vuls.latest.json", "state-20261113.json"]  # ts invalide
     for f in protected:
         (d / f).write_text("x")
@@ -82,27 +84,82 @@ def test_prune_data_dir_skips_underscore_entries(tmp_path):
     assert not (d / "host-x" / old).exists()
 
 
-def test_prune_vuls_results_by_mtime(tmp_path):
-    d = tmp_path / "results"
-    d.mkdir()
-    old_f = d / "host-2026-11-01T00:00:00Z.json"
-    new_f = d / "host-2026-11-13T23:00:00Z.json"
-    old_f.write_text("{}")
-    new_f.write_text("{}")
-    (d / "subdir.json").mkdir()  # pas un fichier : ignoré
-    import time
-    os.utime(old_f, (NOW - 10 * 86400, NOW - 10 * 86400))
-    os.utime(new_f, (NOW - 3600, NOW - 3600))
-    deleted = retention.prune_vuls_results(str(d), 7, now=NOW)
-    assert deleted == [old_f.name]
-    assert not old_f.exists()
-    assert new_f.exists()
-
-
 def test_missing_dirs_return_empty(tmp_path):
     assert retention.prune_host_history(str(tmp_path / "nope"), 7, now=NOW) == []
     assert retention.prune_data_dir(str(tmp_path / "nope"), 7, now=NOW) == {}
-    assert retention.prune_vuls_results(str(tmp_path / "nope"), 7, now=NOW) == []
+
+
+# --- audit lot 2 : le chemin Vuls est mort (CRITIQUE-9) -------------------------
+# Le serveur Vuls est retiré (le match natif consomme data/ directement) :
+# la fonction prune_vuls_results, le flag --vuls-results du CLI et le chemin
+# /data/vigicortex/vuls-data/results dans l'unité systemd ne doivent plus
+# exister — l'unité root du timer ne sert QUE data/.
+
+import os.path as _osp  # noqa: E402
+_REPO_ROOT = _osp.normpath(_osp.join(_osp.dirname(os.path.abspath(__file__)), "..", ".."))
+
+
+def test_unit_retention_has_no_vuls_paths():
+    """L'unité vigicortex-retention.service ne référence plus le dossier
+    results/ Vuls (ni en ExecStart, ni en ReadWritePaths)."""
+    unit = open(_osp.join(_REPO_ROOT, "deploy", "systemd",
+                          "vigicortex-retention.service")).read()
+    assert "--vuls-results" not in unit
+    assert "/data/vigicortex/vuls-data" not in unit
+
+
+def test_timer_comment_no_vuls_mention():
+    """Le commentaire du timer ne mentionne plus le dossier Vuls."""
+    timer = open(_osp.join(_REPO_ROOT, "deploy", "systemd",
+                           "vigicortex-retention.timer")).read()
+    assert "Vuls" not in timer
+
+
+def test_prune_vuls_results_removed():
+    """La fonction morte est retirée du module (plus de surface d'API)."""
+    assert not hasattr(retention, "prune_vuls_results")
+
+
+def test_cli_rejects_vuls_results_flag(tmp_path, capsys):
+    """Le flag --vuls-results est refusé (argparse : code 2)."""
+    d = tmp_path / "data"
+    d.mkdir()
+    # un flag inconnu → argparse lève SystemExit(2) (ne retourne pas un rc)
+    try:
+        retention.main(["--data-dir", str(d), "--vuls-results", str(tmp_path / "r")])
+        raise AssertionError("SystemExit attendu")
+    except SystemExit as e:
+        assert e.code == 2
+    assert "vuls-results" in capsys.readouterr().err
+
+
+def test_cli_output_no_vuls_key(tmp_path, capsys):
+    """La sortie JSON du CLI ne porte plus la clé vuls_results_deleted."""
+    d = tmp_path / "data"
+    (d / "host-a").mkdir(parents=True)
+    rc = retention.main(["--data-dir", str(d), "--retention-days", "7"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert "vuls_results_deleted" not in out
+    assert out["data_deleted"] == {} and out["total_deleted"] == 0
+
+
+def test_prune_data_dir_skips_internal_dirs(tmp_path):
+    """HAUT-10 : les dossiers internes (alerts/, analysis/) ne sont jamais
+    purgés — même s'ils contiennent de l'historique horodaté ancien."""
+    d = tmp_path
+    old = _ts(30)
+    for name in ("alerts", "analysis"):
+        (d / name).mkdir()
+        (d / name / old).write_text("{}")
+        (d / name / "state.latest.json").write_text("{}")
+    (d / "host-x").mkdir()
+    (d / "host-x" / old).write_text("{}")
+    deleted = retention.prune_data_dir(str(d), 7, now=NOW)
+    assert list(deleted) == ["host-x"]
+    for name in ("alerts", "analysis"):
+        assert (d / name / old).exists()          # jamais touché
+        assert (d / name / "state.latest.json").exists()
 
 
 def _ts_real(days_ago: float, prefix: str = "state") -> str:
@@ -191,7 +248,7 @@ def test_gz_deleted_after_retention(tmp_path):
 
 
 def test_compression_disabled(tmp_path):
-    """WATCHTOWER_COMPRESS_DAYS<=0 : pas de compression (comportement ancien)."""
+    """VIGICORTEX_COMPRESS_DAYS<=0 : pas de compression (comportement ancien)."""
     import retention as R
     import time as _time
     now = _time.time()
@@ -199,13 +256,13 @@ def test_compression_disabled(tmp_path):
     hd.mkdir()
     old = hd / _ts_rel(3.0, "state")
     old.write_text("{}")
-    os.environ["WATCHTOWER_COMPRESS_DAYS"] = "0"
+    os.environ["VIGICORTEX_COMPRESS_DAYS"] = "0"
     try:
         R.prune_host_history(str(hd), retention_days=7, now=now)
         assert old.is_file()  # pas de compression : le .json reste en clair
         assert not (hd / (_ts_rel(3.0, "state") + ".gz")).exists()
     finally:
-        del os.environ["WATCHTOWER_COMPRESS_DAYS"]
+        del os.environ["VIGICORTEX_COMPRESS_DAYS"]
 
 
 def test_prune_vulns_snapshots_bounded_by_count(tmp_path):

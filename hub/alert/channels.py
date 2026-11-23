@@ -13,7 +13,7 @@ pending (retry au run suivant, cap 24 h) — jamais de perte silencieuse.
 from __future__ import annotations
 
 
-def ntfy_post(text: str, subject: str = "Watchtower") -> None:
+def ntfy_post(text: str, subject: str = "VigiCortex") -> None:
     """Canal ntfy (ntfy.py). Lève si NTFY_TOPIC non configuré ou down."""
     from ntfy import configured, post
     if not configured():
@@ -21,13 +21,13 @@ def ntfy_post(text: str, subject: str = "Watchtower") -> None:
     post(text, subject)
 
 
-def matrix_post(text: str, subject: str = "Watchtower") -> None:
+def matrix_post(text: str, subject: str = "VigiCortex") -> None:
     """Canal Matrix (dernier recours, D21). Lève si non configuré ou down."""
     from matrix import post
     post(text, subject)
 
 
-def deliver_parallel(email_fn, text: str, subject: str = "Watchtower",
+def deliver_parallel(email_fn, text: str, subject: str = "VigiCortex",
                      ntfy_fn=None, last_resort_fn=None) -> list:
     """D33 — email + ntfy EN PARALLÈLE (les deux partent toujours), puis
     dernier recours si les deux lèvent. Renvoie la liste des canaux
@@ -48,18 +48,35 @@ def deliver_parallel(email_fn, text: str, subject: str = "Watchtower",
     if last_resort_fn is None:
         last_resort_fn = matrix_post
 
+    # Audit MOYEN-13c : « parallèle » au sens FORT — les deux canaux sont
+    # soumis au pool (max_workers=2) AVANT d'attendre le premier : le temps
+    # total est le max des deux, pas leur somme (l'ancienne écriture
+    # attendait l'email avant de lancer ntfy — une succession déguisée).
     via = []
-    try:
-        email_fn(text, subject)
-        via.append("smtp")
-    except Exception as e:
-        print(f"[warn] channels : email : {e}")
-    if ntfy_fn is not None:
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        futures: dict = {}
+        submit_errors: dict = {}
         try:
-            ntfy_fn(text, subject)
-            via.append("ntfy")
-        except Exception as e:
-            print(f"[warn] channels : ntfy : {e}")
+            futures["smtp"] = ex.submit(email_fn, text, subject)
+        except Exception as e:  # noqa: BLE001 — canal non appelable
+            submit_errors["smtp"] = e
+        if ntfy_fn is not None:
+            try:
+                futures["ntfy"] = ex.submit(ntfy_fn, text, subject)
+            except Exception as e:  # noqa: BLE001
+                submit_errors["ntfy"] = e
+        for name, e in submit_errors.items():
+            print(f"[warn] channels : {name} : {e}")
+        # L'ordre du résultat est l'ordre d'insertion ("smtp", "ntfy"),
+        # indépendant de l'ordre de complétion.
+        for name, fut in futures.items():
+            try:
+                fut.result()
+            except Exception as e:  # noqa: BLE001 — chaque canal est indépendant
+                print(f"[warn] channels : {name} : {e}")
+            else:
+                via.append(name)
     if not via:
         try:
             last_resort_fn(text, subject)

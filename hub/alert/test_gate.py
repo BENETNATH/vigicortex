@@ -46,7 +46,7 @@ class _Matrix:
 def _stage(data_dir, **kw):
     kw.setdefault("kind", "cve")
     kw.setdefault("hosts", ["vm-a"])
-    kw.setdefault("subject", "[watchtower] sujet")
+    kw.setdefault("subject", "[vigicortex] sujet")
     kw.setdefault("message", "corps de l'alerte")
     kw.setdefault("critical", False)
     kw.setdefault("now", NOW)
@@ -61,7 +61,7 @@ def test_stage_creates_atomic_item(tmp_path):
     assert os.path.isfile(p)
     item = json.loads(open(p).read())
     assert item == {"id": iid, "kind": "cve", "hosts": ["vm-a"],
-                    "subject": "[watchtower] sujet", "message": "corps de l'alerte",
+                    "subject": "[vigicortex] sujet", "message": "corps de l'alerte",
                     "critical": False, "created_ts": NOW, "attempts": 0}
     # écriture atomique : aucun fichier .tmp résiduel
     assert not [n for n in os.listdir(gate.pending_dir(dd)) if n.endswith(".tmp")]
@@ -109,7 +109,7 @@ def test_deliver_smtp_audit_agent(tmp_path):
     via = gate.deliver(dd, item, send_fn=smtp, fallback_post_fn=rc, now=NOW + 1)
     assert via == "smtp"
     assert len(smtp.sent) == 1
-    assert smtp.sent[0][0] == "[watchtower] sujet"
+    assert smtp.sent[0][0] == "[vigicortex] sujet"
     assert smtp.sent[0][1] == "corps de l'alerte"  # pas de mention SLA (agent)
     assert rc.calls == []
     # l'item livré est supprimé de pending/ (la rétention vit dans l'audit)
@@ -142,8 +142,8 @@ def test_deliver_email_and_ntfy_parallel(tmp_path, monkeypatch):
     item = gate.list_pending(dd)[0]
     smtp, rc = _SMTP(), _Matrix()
     sent = []
-    monkeypatch.setenv("NTFY_TOPIC", "wt-test-parallel-topic")
-    monkeypatch.setattr(ntfy, "post", lambda text, subject="Watchtower": sent.append(text))
+    monkeypatch.setenv("NTFY_TOPIC", "vc-test-parallel-topic")
+    monkeypatch.setattr(ntfy, "post", lambda text, subject="VigiCortex": sent.append(text))
     via = gate.deliver(dd, item, send_fn=smtp, fallback_post_fn=rc, now=NOW + 1)
     assert via == "smtp+ntfy"
     assert len(smtp.sent) == 1 and sent == ["corps de l'alerte"]
@@ -213,7 +213,7 @@ def test_dismiss_unknown_item_false(tmp_path):
 
 # ------------------------------------------------------------------- SLA ----
 def test_sla_critical_sent_immediately_with_header(tmp_path, monkeypatch):
-    monkeypatch.delenv("WATCHTOWER_ALERT_SLA_S", raising=False)
+    monkeypatch.delenv("VIGICORTEX_ALERT_SLA_S", raising=False)
     dd = str(tmp_path)
     _stage(dd, critical=True, now=NOW)
     smtp = _SMTP()
@@ -228,7 +228,7 @@ def test_sla_critical_sent_immediately_with_header(tmp_path, monkeypatch):
 
 
 def test_sla_age_over_default_sla_s(tmp_path, monkeypatch):
-    monkeypatch.delenv("WATCHTOWER_ALERT_SLA_S", raising=False)
+    monkeypatch.delenv("VIGICORTEX_ALERT_SLA_S", raising=False)
     dd = str(tmp_path)
     _stage(dd, now=NOW - 7201)  # > 7200 s (SLA par défaut)
     smtp = _SMTP()
@@ -238,7 +238,7 @@ def test_sla_age_over_default_sla_s(tmp_path, monkeypatch):
 
 
 def test_sla_env_override(tmp_path, monkeypatch):
-    monkeypatch.setenv("WATCHTOWER_ALERT_SLA_S", "3600")
+    monkeypatch.setenv("VIGICORTEX_ALERT_SLA_S", "3600")
     dd = str(tmp_path)
     _stage(dd, now=NOW - 3601)
     smtp = _SMTP()
@@ -247,7 +247,7 @@ def test_sla_env_override(tmp_path, monkeypatch):
 
 def test_sla_no_action_before_sla(tmp_path, monkeypatch):
     """< SLA et non critical : pas d'envoi automatique (l'agent a le temps)."""
-    monkeypatch.delenv("WATCHTOWER_ALERT_SLA_S", raising=False)
+    monkeypatch.delenv("VIGICORTEX_ALERT_SLA_S", raising=False)
     dd = str(tmp_path)
     _stage(dd, now=NOW - 1000)
     smtp = _SMTP()
@@ -257,7 +257,7 @@ def test_sla_no_action_before_sla(tmp_path, monkeypatch):
 
 
 def test_sla_channel_down_retry_then_sla_delivers(tmp_path, monkeypatch):
-    monkeypatch.delenv("WATCHTOWER_ALERT_SLA_S", raising=False)
+    monkeypatch.delenv("VIGICORTEX_ALERT_SLA_S", raising=False)
     dd = str(tmp_path)
     _stage(dd, critical=True, now=NOW)
     assert gate.sla_scan(dd, send_fn=_SMTP(fail=True),
@@ -272,7 +272,7 @@ def test_sla_channel_down_retry_then_sla_delivers(tmp_path, monkeypatch):
 
 
 def test_sla_cap_24h_abandoned_with_log(tmp_path, monkeypatch, capsys):
-    monkeypatch.delenv("WATCHTOWER_ALERT_SLA_S", raising=False)
+    monkeypatch.delenv("VIGICORTEX_ALERT_SLA_S", raising=False)
     dd = str(tmp_path)
     _stage(dd, now=NOW - 25 * 3600)  # cap 24 h dépassé, quel que soit le canal
     smtp = _SMTP()
@@ -292,7 +292,7 @@ def test_heartbeat_touch_creates_file(tmp_path):
 
 
 def test_agent_available_fresh_heartbeat(tmp_path, monkeypatch):
-    monkeypatch.delenv("WATCHTOWER_AGENT_WINDOW_S", raising=False)
+    monkeypatch.delenv("VIGICORTEX_AGENT_WINDOW_S", raising=False)
     dd = str(tmp_path)
     gate.touch_heartbeat(dd, now=NOW)
     assert gate.agent_available(dd, now=NOW) is True
@@ -301,7 +301,7 @@ def test_agent_available_fresh_heartbeat(tmp_path, monkeypatch):
 
 
 def test_agent_available_stale_heartbeat(tmp_path, monkeypatch):
-    monkeypatch.delenv("WATCHTOWER_AGENT_WINDOW_S", raising=False)
+    monkeypatch.delenv("VIGICORTEX_AGENT_WINDOW_S", raising=False)
     dd = str(tmp_path)
     gate.touch_heartbeat(dd, now=NOW)
     # 31 min après : trop vieux → LLM indispo
@@ -309,14 +309,14 @@ def test_agent_available_stale_heartbeat(tmp_path, monkeypatch):
 
 
 def test_agent_available_absent(tmp_path, monkeypatch):
-    monkeypatch.delenv("WATCHTOWER_AGENT_WINDOW_S", raising=False)
+    monkeypatch.delenv("VIGICORTEX_AGENT_WINDOW_S", raising=False)
     dd = str(tmp_path)
     # pas de heartbeat → indispo (repli mail classique)
     assert gate.agent_available(dd, now=NOW) is False
 
 
 def test_agent_available_env_override(tmp_path, monkeypatch):
-    monkeypatch.setenv("WATCHTOWER_AGENT_WINDOW_S", "60")  # fenêtre 1 min
+    monkeypatch.setenv("VIGICORTEX_AGENT_WINDOW_S", "60")  # fenêtre 1 min
     dd = str(tmp_path)
     gate.touch_heartbeat(dd, now=NOW)
     assert gate.agent_available(dd, now=NOW + 30) is True
@@ -324,7 +324,7 @@ def test_agent_available_env_override(tmp_path, monkeypatch):
 
 
 def test_agent_available_corrupt(tmp_path, monkeypatch):
-    monkeypatch.delenv("WATCHTOWER_AGENT_WINDOW_S", raising=False)
+    monkeypatch.delenv("VIGICORTEX_AGENT_WINDOW_S", raising=False)
     dd = str(tmp_path)
     os.makedirs(os.path.dirname(gate.heartbeat_path(dd)), exist_ok=True)
     open(gate.heartbeat_path(dd), "w").write("not json")
@@ -333,7 +333,7 @@ def test_agent_available_corrupt(tmp_path, monkeypatch):
 
 def test_deliver_takes_heartbeat(tmp_path, monkeypatch):
     """Une action agent (deliver) rafraîchit le heartbeat → LLM dispo."""
-    monkeypatch.delenv("WATCHTOWER_AGENT_WINDOW_S", raising=False)
+    monkeypatch.delenv("VIGICORTEX_AGENT_WINDOW_S", raising=False)
     dd = str(tmp_path)
     _stage(dd)
     item = gate.list_pending(dd)[0]
@@ -344,7 +344,7 @@ def test_deliver_takes_heartbeat(tmp_path, monkeypatch):
 
 def test_dismiss_takes_heartbeat(tmp_path, monkeypatch):
     """Une action agent (dismiss) rafraîchit aussi le heartbeat."""
-    monkeypatch.delenv("WATCHTOWER_AGENT_WINDOW_S", raising=False)
+    monkeypatch.delenv("VIGICORTEX_AGENT_WINDOW_S", raising=False)
     dd = str(tmp_path)
     _stage(dd)
     item = gate.list_pending(dd)[0]
@@ -411,7 +411,7 @@ def test_list_pending_nan_created_ts_never_raises(tmp_path):
 def test_sla_corrupt_ts_young_item_not_sent(tmp_path, monkeypatch):
     """created_ts illisible → âge 0 (pas traité comme vieux) : pas d'envoi,
     l'item reste pending, aucune exception — le timer ne s'arrête pas."""
-    monkeypatch.delenv("WATCHTOWER_ALERT_SLA_S", raising=False)
+    monkeypatch.delenv("VIGICORTEX_ALERT_SLA_S", raising=False)
     dd = str(tmp_path)
     _write_item(dd, "cve-bad", created_ts="zzz")
     smtp = _SMTP()
@@ -423,7 +423,7 @@ def test_sla_corrupt_ts_young_item_not_sent(tmp_path, monkeypatch):
 def test_sla_corrupt_ts_critical_still_sent(tmp_path, monkeypatch):
     """La branche critical ne dépend pas de l'âge : envoi même avec
     timestamp corrompu (l'urgence passe)."""
-    monkeypatch.delenv("WATCHTOWER_ALERT_SLA_S", raising=False)
+    monkeypatch.delenv("VIGICORTEX_ALERT_SLA_S", raising=False)
     dd = str(tmp_path)
     _write_item(dd, "cve-bad-crit", created_ts="zzz", critical=True)
     smtp = _SMTP()
@@ -554,7 +554,7 @@ def test_sla_scan_mixed_items_bad_id_no_crash(tmp_path):
 
 
 # ------------------------------------- mode data/alerts (D27, 2026-11-20) ----
-# Incident : le timer (User=watchtower, UMask=027) a créé data/alerts à la
+# Incident : le timer (User=vigicortex, UMask=027) a créé data/alerts à la
 # volée en 750 (makedirs sans mode) → le groupe n'écrivait pas → le
 # heartbeat agent est bloqué → le repli « LLM indispo → mail classique »
 # est permanent. Contrat : ensure_dir crée ET converge en 2770.

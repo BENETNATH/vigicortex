@@ -66,7 +66,8 @@ def test_fr_report_with_diff(tmp_path):
         {"id": "CVE-2026-0003", "cvss": 5.0, "severity": "medium", "package": "libcairo2",
          "installed": "1.18.0-1", "fixed": "1.18.1-1", "fixedState": "fixed"},
     ]})
-    with open(os.path.join(dd, "_last_report.json"), "w") as f:
+    # audit CRITIQUE-8 : l'acteur diff contre SA baseline MAIL
+    with open(os.path.join(dd, "_last_mail_report.json"), "w") as f:
         json.dump(digest.build_report(dd), f)
     # 2. le scan suivant ajoute CVE-2026-0002
     _write(os.path.join(dd, "lab-vm-09"), "vuls.latest.json", {"host": "lab-vm-09", "vulns": [
@@ -140,7 +141,7 @@ def test_fr_report_hub_section_ok(tmp_path, monkeypatch):
     monkeypatch.setattr(digest, "local_disks", lambda: [
         {"fs": "/dev/vda1", "mount": "/", "size_kb": 100000, "used_kb": 40000,
          "avail_kb": 60000, "use_pct": 40}])
-    monkeypatch.setenv("WATCHTOWER_HUB_NAME", "hub-labo")
+    monkeypatch.setenv("VIGICORTEX_HUB_NAME", "hub-labo")
     dd = _data_dir(str(tmp_path))
     text = actor.fr_report(dd)
     assert "Hub de supervision : hub-labo" in text
@@ -165,7 +166,7 @@ def test_fr_report_disk_alert_diff(tmp_path, monkeypatch):
            {"host": "lab-vm-09", "disks": [
                {"fs": "/dev/sdb1", "mount": "/data", "size_kb": 100000, "used_kb": 70000,
                 "avail_kb": 30000, "use_pct": 70}]})
-    with open(os.path.join(dd, "_last_report.json"), "w") as f:
+    with open(os.path.join(dd, "_last_mail_report.json"), "w") as f:
         json.dump(digest.build_report(dd), f)
     _write(os.path.join(dd, "lab-vm-09"), "disk.latest.json",
            {"host": "lab-vm-09", "disks": [
@@ -182,7 +183,8 @@ def test_run_report_persists_hub_baseline(tmp_path, monkeypatch):
     monkeypatch.setattr(digest, "local_disks", lambda: fake)
     dd = _data_dir(str(tmp_path))
     actor.run_report(dd)
-    last = json.load(open(os.path.join(dd, "_last_report.json")))
+    # audit CRITIQUE-8 : run_report pose la baseline MAIL
+    last = json.load(open(os.path.join(dd, "_last_mail_report.json")))
     assert "hub" in last and last["hub"]["disk_alerts"][0]["mount"] == "/"
     # 2e run : la partition reste au même niveau → pas de nouvelle alerte
     text2 = actor.run_report(dd)
@@ -234,3 +236,84 @@ def test_host_lines_no_reboot_no_noise(tmp_path):
     text = actor.fr_report(dd)
     assert "REBOOT REQUIS" not in text
     assert "en échec" not in text
+
+
+# --- audit lot 2 : top risques par severity sans CVSS (HAUT-5) ----------------
+def test_top_risks_sorted_by_severity_without_cvss(tmp_path):
+    """audit HAUT-5 : les vulns natives n'ont PAS de CVSS (source NVD
+    séparée) — le top se trie par severity réelle (critical → high →
+    medium). Avant le fix, le filtre `cvss is not None` vidait le top :
+    le rapport ne listait AUCUN risque."""
+    dd = _data_dir(str(tmp_path))
+    _write(os.path.join(dd, "lab-vm-09"), "vuls.latest.json",
+           {"host": "lab-vm-09", "vulns": [
+               {"id": "CVE-2026-7001", "cvss": None, "severity": "medium",
+                "package": "pkg-m", "installed": "1.0-1", "fixed": None,
+                "fixedState": "unfixed"},
+               {"id": "CVE-2026-7002", "cvss": None, "severity": "high",
+                "package": "pkg-h", "installed": "2.0-1", "fixed": None,
+                "fixedState": "unfixed"},
+               {"id": "CVE-2026-7003", "cvss": None, "severity": "critical",
+                "package": "pkg-c", "installed": "3.0-1", "fixed": None,
+                "fixedState": "unfixed"}]})
+    text = actor.fr_report(dd)
+    for cid in ("CVE-2026-7003", "CVE-2026-7002", "CVE-2026-7001"):
+        assert cid in text                      # le top n'est plus vide
+    assert text.index("CVE-2026-7003") < text.index("CVE-2026-7002") \
+        < text.index("CVE-2026-7001")           # critical → high → medium
+
+
+# --- audit lot 2 : baseline du rapport MAIL (CRITIQUE-8) -----------------------
+# L'acteur produit le RAPPORT QUOTIDIEN : il diff contre SA baseline
+# (_last_mail_report.json), pas la baseline du digest horaire
+# (_last_report.json) — sinon le diff du mail s'annulerait avec le run
+# horaire du digest et le rapport quotidien ne verrait plus rien.
+
+def _write_baseline(dd, name, obj):
+    """Les baselines _last_*.json vivent DIRECTEMENT sous le data-dir
+    (pas dans un dossier host) — écriture json directe."""
+    with open(os.path.join(dd, name), "w") as f:
+        json.dump(obj, f)
+
+
+def test_fr_report_diffs_against_mail_baseline(tmp_path):
+    dd = _data_dir(str(tmp_path))
+    # seulement la baseline du DIGEST horaire est posée (sans les 2e/3e vulns
+    # du scan courant — _data_dir pose les 3 CVE, on ne l'écrase PAS : le diff
+    # doit voir les nouveautés du scan réel) : le rapport mail doit la
+    # IGNORE → « Premier rapport », pas un diff.
+    _write_baseline(dd, "_last_report.json", {"hosts": {"lab-vm-09": {
+        "vulns": [{"id": "CVE-2026-0001", "severity": "critical"}]}}})
+    text = actor.fr_report(dd)
+    assert "premier rapport" in text.lower() or "baseline" in text.lower()
+    assert "Nouveaux risques" not in text
+    # posée la baseline MAIL → le diff se fait contre elle
+    _write_baseline(dd, "_last_mail_report.json", {"hosts": {"lab-vm-09": {
+        "vulns": [{"id": "CVE-2026-0001", "severity": "critical"}]}}})
+    text2 = actor.fr_report(dd)
+    assert "Nouveaux risques" in text2 and "CVE-2026-0002" in text2
+
+
+def test_run_report_persists_mail_baseline_only(tmp_path, monkeypatch):
+    """run_report écrit _last_mail_report.json et ne touche PAS
+    _last_report.json (la baseline du digest horaire appartient au digest)."""
+    import digest
+    monkeypatch.setattr(digest, "local_disks", lambda: [])
+    dd = _data_dir(str(tmp_path))
+    actor.run_report(dd)
+    mail = json.load(open(os.path.join(dd, "_last_mail_report.json")))
+    assert "hosts" in mail and "lab-vm-09" in mail["hosts"]
+    assert not os.path.exists(os.path.join(dd, "_last_report.json"))
+
+
+def test_run_report_uses_atomic_write(tmp_path, monkeypatch):
+    """MOYEN-12 : la baseline mail est écrite atomiquement (tmp + replace)."""
+    import digest
+    monkeypatch.setattr(digest, "local_disks", lambda: [])
+    calls = []
+    real = digest.atomic_write_json
+    monkeypatch.setattr(digest, "atomic_write_json",
+                        lambda path, obj: (calls.append(path), real(path, obj))[1])
+    dd = _data_dir(str(tmp_path))
+    actor.run_report(dd)
+    assert calls == [os.path.join(dd, "_last_mail_report.json")]

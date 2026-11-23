@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test_alloy_space_flow.sh — garde espace disque pour l'installation alloy.
 #
-# Teste install_alloy (client/watchtower-enroll.sh) : sélection du répertoire
+# Teste install_alloy (client/vigicortex-enroll.sh) : sélection du répertoire
 # temporaire d'extraction (/tmp puis /var/tmp, seuil WT_ALLOY_MIN_FREE_KB),
 # vérification EXACTE post-téléchargement (alloy_zip_size_kb), vérification de
 # la destination finale (WT_ALLOY_BIN_DEST), messagerie chiffrée + mode
@@ -23,7 +23,7 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ENROLL="$HERE/watchtower-enroll.sh"
+ENROLL="$HERE/vigicortex-enroll.sh"
 [[ -f "$ENROLL" ]] || { echo "KO - enroll absent : $ENROLL"; exit 1; }
 
 TMP="$(mktemp -d)"
@@ -87,7 +87,7 @@ chmod +x "$BIN/curl"
 # alloy shim — binaire factice (alloy --version) pour l'étape post-install.
 cat > "$BIN/alloy" <<'AL'
 #!/usr/bin/env bash
-echo "alloy version 1.22.0 (wt-shim)"
+echo "alloy version 1.22.0 (vc-shim)"
 AL
 chmod +x "$BIN/alloy"
 
@@ -125,12 +125,12 @@ bash -n "$TMP/enroll-nomain.sh" || { echo "KO - enroll-nomain : syntaxe KO"; exi
 
 # run_alloy : réinitialise dest+conf, exécute install_alloy dans un sous-shell
 # (source fraîche des fonctions), renvoie la sortie dans $OUT et le rc dans $RC.
-# Les env de scénario (WT_DF_MAP, WT_ALLOY_MIN_FREE_KB, WATCHTOWER_TTY,
-# WATCHTOWER_NONINTERACTIVE) doivent être exportées AVANT l'appel.
+# Les env de scénario (WT_DF_MAP, WT_ALLOY_MIN_FREE_KB, VIGICORTEX_TTY,
+# VIGICORTEX_NONINTERACTIVE) doivent être exportées AVANT l'appel.
 run_alloy() {
   rm -rf "$DEST" "$TMP/conf"; mkdir -p "$DEST"
-  OUT="$( WATCHTOWER_HUB="http://test" WATCHTOWER_CONF_DIR="$TMP/conf" \
-    WATCHTOWER_LOKI_URL="http://test/loki" \
+  OUT="$( VIGICORTEX_HUB="http://test" VIGICORTEX_CONF_DIR="$TMP/conf" \
+    VIGICORTEX_LOKI_URL="http://test/loki" \
     bash -c '
       source "$1"
       sel_logs="journal"; log_files=""; log_dockers=""
@@ -139,10 +139,10 @@ run_alloy() {
   RC=$?
 }
 
-# no_residue <marque-fichier> : aucun répertoire wt-alloy.* créé après la marque.
+# no_residue <marque-fichier> : aucun répertoire vc-alloy.* créé après la marque.
 no_residue() {
   local r
-  r="$(find /tmp /var/tmp -maxdepth 1 -name 'wt-alloy.*' -newer "$1" 2>/dev/null)"
+  r="$(find /tmp /var/tmp -maxdepth 1 -name 'vc-alloy.*' -newer "$1" 2>/dev/null)"
   if [[ -z "$r" ]]; then ok "pas de résidu de tmp"; else bad "résidu de tmp : $r"; fi
 }
 
@@ -161,8 +161,8 @@ DEST_MAP="$DEST"   # prefix du fs de destination (pour §3)
 # ============================ S1 : /var/tmp choisi ===========================
 echo "S1 : /tmp ~100 Mo, /var/tmp ~2 Go -> choix /var/tmp"
 set_map "/tmp" 102400 "/var/tmp" 2097152 "$DEST_MAP" 999999999
-export WT_ALLOY_MIN_FREE_KB=1200000 WATCHTOWER_NONINTERACTIVE=1
-unset WATCHTOWER_TTY
+export WT_ALLOY_MIN_FREE_KB=1200000 VIGICORTEX_NONINTERACTIVE=1
+unset VIGICORTEX_TTY
 touch "$TMP/mS1"; run_alloy
 has "$OUT" "utilisation de /var/tmp" && ok "message « utilisation de /var/tmp »" || bad "pas de « utilisation de /var/tmp » ($(tail -2 "$OUT" 2>/dev/null | tr '\n' ' '))"
 [[ -e "$DEST/alloy" ]] && ok "binaire installé à la destination" || bad "binaire absent de $DEST/alloy"
@@ -171,8 +171,8 @@ no_residue "$TMP/mS1"
 # ============================ S2 : dégradé non-inter =========================
 echo "S2 : /tmp et /var/tmp ~100 Mo, non-interactif -> dégradé chiffré"
 set_map "/tmp" 102400 "/var/tmp" 102400 "$DEST_MAP" 999999999
-export WT_ALLOY_MIN_FREE_KB=1200000 WATCHTOWER_NONINTERACTIVE=1
-unset WATCHTOWER_TTY
+export WT_ALLOY_MIN_FREE_KB=1200000 VIGICORTEX_NONINTERACTIVE=1
+unset VIGICORTEX_TTY
 touch "$TMP/mS2"; run_alloy
 has "$OUT" "espace insuffisant" && ok "message « espace insuffisant »" || bad "pas de « espace insuffisant »"
 has "$OUT" "100 Mo" && ok "chiffres présents (100 Mo dispo)" || bad "chiffres absents (100 Mo)"
@@ -183,8 +183,8 @@ no_residue "$TMP/mS2"
 # ============================ S3 : /tmp (comportement actuel) =================
 echo "S3 : /tmp ~4 Go -> choix /tmp (comportement actuel conservé)"
 set_map "/tmp" 4194304 "/var/tmp" 2097152 "$DEST_MAP" 999999999
-export WT_ALLOY_MIN_FREE_KB=1200000 WATCHTOWER_NONINTERACTIVE=1
-unset WATCHTOWER_TTY
+export WT_ALLOY_MIN_FREE_KB=1200000 VIGICORTEX_NONINTERACTIVE=1
+unset VIGICORTEX_TTY
 touch "$TMP/mS3"; run_alloy
 has "$OUT" "utilisation de /tmp/" && ok "choix de /tmp (message loggé)" || bad "pas de « utilisation de /tmp/ »"
 if has "$OUT" "utilisation de /var/tmp"; then bad "a choisi /var/tmp au lieu de /tmp"; else ok "pas de /var/tmp (premier candidat /tmp conservé)"; fi
@@ -194,8 +194,8 @@ no_residue "$TMP/mS3"
 # ============================ S4 : dégradé post-téléchargement ===============
 echo "S4 : zip ~200 Ko + tmp ~50 Ko -> dégradé post-téléchargement (chiffres exacts)"
 set_map "/tmp" 50 "/var/tmp" 50 "$DEST_MAP" 999999999
-export WT_ALLOY_MIN_FREE_KB=10 WATCHTOWER_NONINTERACTIVE=1
-unset WATCHTOWER_TTY
+export WT_ALLOY_MIN_FREE_KB=10 VIGICORTEX_NONINTERACTIVE=1
+unset VIGICORTEX_TTY
 touch "$TMP/mS4"; run_alloy
 has "$OUT" "espace insuffisant" && ok "dégradé « espace insuffisant » (post-téléchargement)" || bad "pas de dégradé post-téléchargement ($(tail -2 "$OUT" 2>/dev/null | tr '\n' ' '))"
 has "$OUT" "50 Ko" && ok "chiffre disponible (50 Ko)" || bad "chiffre disponible absent (50 Ko)"
@@ -207,8 +207,8 @@ no_residue "$TMP/mS4"
 # ============================ S5 : dégradé destination =======================
 echo "S5 : extraction ok + fs de destination insuffisant -> dégradé destination"
 set_map "/tmp" 500000 "/var/tmp" 500000 "$DEST_MAP" 10
-export WT_ALLOY_MIN_FREE_KB=100 WATCHTOWER_NONINTERACTIVE=1
-unset WATCHTOWER_TTY
+export WT_ALLOY_MIN_FREE_KB=100 VIGICORTEX_NONINTERACTIVE=1
+unset VIGICORTEX_TTY
 touch "$TMP/mS5"; run_alloy
 has "$OUT" "espace insuffisant" && ok "dégradé « espace insuffisant » (destination)" || bad "pas de dégradé destination ($(tail -2 "$OUT" 2>/dev/null | tr '\n' ' '))"
 has "$OUT" "$DEST_MAP" && ok "message cite la destination ($DEST_MAP)" || bad "destination non citée dans le message"
@@ -221,8 +221,8 @@ no_residue "$TMP/mS5"
 # ============================ S6a : interactif, /var/tmp ok ==================
 echo "S6a : interactif, /tmp insuffisant, /var/tmp ok, réponse Entrée -> /var/tmp"
 set_map "/tmp" 102400 "/var/tmp" 2097152 "$DEST_MAP" 999999999
-export WT_ALLOY_MIN_FREE_KB=1200000 WATCHTOWER_NONINTERACTIVE=0
-ttyS6a="$TMP/ttyS6a"; printf '\n' > "$ttyS6a"; export WATCHTOWER_TTY="$ttyS6a"
+export WT_ALLOY_MIN_FREE_KB=1200000 VIGICORTEX_NONINTERACTIVE=0
+ttyS6a="$TMP/ttyS6a"; printf '\n' > "$ttyS6a"; export VIGICORTEX_TTY="$ttyS6a"
 touch "$TMP/mS6a"; run_alloy
 has "$OUT" "utilisation de /var/tmp" && ok "choix /var/tmp (auto, même en interactif)" || bad "pas de « utilisation de /var/tmp » ($(tail -2 "$OUT" 2>/dev/null | tr '\n' ' '))"
 [[ -e "$DEST/alloy" ]] && ok "binaire installé à la destination" || bad "binaire absent de $DEST/alloy"
@@ -231,10 +231,10 @@ no_residue "$TMP/mS6a"
 # ============================ S6b : interactif, 3 chemins fakes ==============
 echo "S6b : interactif, aucun candidat, 3 chemins factices -> dégradé après 3 essais"
 set_map "/tmp" 102400 "/var/tmp" 102400 "$DEST_MAP" 999999999
-export WT_ALLOY_MIN_FREE_KB=1200000 WATCHTOWER_NONINTERACTIVE=0
+export WT_ALLOY_MIN_FREE_KB=1200000 VIGICORTEX_NONINTERACTIVE=0
 ttyS6b="$TMP/ttyS6b"
 printf '/nonexistent-one\n/nonexistent-two\n/nonexistent-three\n' > "$ttyS6b"
-export WATCHTOWER_TTY="$ttyS6b"
+export VIGICORTEX_TTY="$ttyS6b"
 touch "$TMP/mS6b"; run_alloy
 has "$OUT" "Entrée pour désactiver les logs" && ok "invite affichée (mode interactif)" || bad "invite manquante (pas de prompt interactif)"
 has "$OUT" "non éligible" && ok "chemins factices rejetés (non éligible)" || bad "pas de « non éligible »"

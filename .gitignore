@@ -19,4 +19,4 @@ hub/vuls/vuls-data/results/
 .DS_Store
 *.log
 hub/data/
-rebuild_watchtower.py
+rebuild_vigicortex.py

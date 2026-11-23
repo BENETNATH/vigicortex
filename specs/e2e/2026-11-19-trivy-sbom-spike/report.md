@@ -1,7 +1,7 @@
 # Rapport spike — Trivy SBOM, fidélité du matching vs baseline Vuls (spec 2026-11-19-trivy-spike)
 
-Date : 2026-11-19 — Machine : hub watchtower (serv-pi-bot-i-01), travail dans scratch
-/data/hermes-home/cache/scratch/wt-trivy-spike/ — Repo : /home/hermes/watchtower (main @ b61fff9)
+Date : 2026-11-19 — Machine : hub vigicortex (serv-pi-bot-i-01), travail dans scratch
+/data/hermes-home/cache/scratch/vc-trivy-spike/ — Repo : /home/hermes/vigicortex (main @ b61fff9)
 Méthode : données réelles poussées par les cibles (inventaire dpkg + payload Vuls de 14:24),
 SBOM CycloneDX 1.6 générés côté hub, trivy v0.76.2 (sha256 vérifié) en mode offline
 (`--skip-db-update --offline-scan`), DB trivy build 2026-11-19T13:02Z. Baseline =

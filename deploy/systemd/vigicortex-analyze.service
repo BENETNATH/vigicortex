@@ -1,0 +1,21 @@
+[Unit]
+Description=VigiCortex hub — analyse structurée (triage CVE Debian + signaux logs/attaque)
+
+[Service]
+Type=oneshot
+User=vigicortex
+Group=vigicortex
+# 027 : les fichiers data/ restent écrits par le groupe (l'acteur Hermes lit
+# latest.json ; avec l'umask systemd 022 ils seraient 644).
+UMask=027
+WorkingDirectory=/opt/vigicortex/hub
+# Sortie : data/analysis/latest.json (+ previous.json pour les diffs).
+# URLs par défaut (127.0.0.1:8794/8790) ; overridable via les args si besoin.
+ExecStart=/opt/vigicortex/hub/enrollment/.venv/bin/python /opt/vigicortex/hub/analysis/analyze.py run --data-dir /opt/vigicortex/hub/data --out-dir /opt/vigicortex/hub/data/analysis
+StandardOutput=journal
+StandardError=journal
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/vigicortex/hub/data

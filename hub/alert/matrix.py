@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Watchtower — canal d'alerte Matrix (repli email), partagé.
+"""VigiCortex — canal d'alerte Matrix (repli email), partagé.
 
 Repli de livraison des alertes quand l'email est down/non configuré
 (D21 : Matrix remplace Rocket.Chat). Un seul module, réutilisé par les
@@ -8,9 +8,9 @@ dépendance additionnelle.
 
 Variables d'env (EnvironmentFile alert.env — jamais dans les logs) :
   MATRIX_URL      homeserver, ex. https://matrix.example.org
-  MATRIX_USER     identifiant local, ex. bot-watchtower
+  MATRIX_USER     identifiant local, ex. bot-vigicortex
   MATRIX_PASSWORD mot de passe (ou mot de passe applicatif)
-  MATRIX_ROOM     room ID (« !xyz:serveur ») ou alias (« #watchtower:serveur »)
+  MATRIX_ROOM     room ID (« !xyz:serveur ») ou alias (« #vigicortex:serveur »)
 
 Un run = login + envoi du message : stateless, pas de token persistant
 (les notificateurs tournent toutes les 15 min — un login par envoi est
@@ -88,10 +88,10 @@ def _room_id(token: str) -> str:
     return room
 
 
-def post(text: str, subject: str = "watchtower") -> None:
+def post(text: str, subject: str = "vigicortex") -> None:
     """Publie ``text`` dans la room. Lève si le homeserver est down / non
     configuré — l'appelant gère le retry. Le corps est borné à ~4000
-    caractères (plafond pragmatique ; les alertes watchtower sont courtes)."""
+    caractères (plafond pragmatique ; les alertes vigicortex sont courtes)."""
     if not configured():
         raise RuntimeError("Matrix non configuré (MATRIX_URL/USER/PASSWORD/ROOM)")
     token = _login()

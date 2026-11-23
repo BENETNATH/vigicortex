@@ -31,7 +31,7 @@ labels. Le no-op est sémantique, aucun test existant ne le couvre.
 - `client/test_log_sources_flow.sh` : assertions HCL mises à jour au nouveau
   format.
 - Hors périmètre : le format de `log-sources.conf` (`docker:<conteneur>` reste
-  identique), `wt-genlogs` (inchangé), le hub (Loki/gateway/analyseur), le
+  identique), `vc-genlogs` (inchangé), le hub (Loki/gateway/analyseur), le
   flow d'enrôlement (seule la sélection traverse).
 
 ## §1 — HCL généré pour les sources docker
@@ -40,13 +40,13 @@ Si la sélection contient au moins une source `docker:<nom>` :
 
 - un bloc de service discovery :
   ```
-  discovery.docker "watchtower" {
+  discovery.docker "vigicortex" {
     host = "unix:///var/run/docker.sock"
   }
   ```
 - un bloc fournisseur des règles (capsule) :
   ```
-  loki.relabel "watchtower" {
+  loki.relabel "vigicortex" {
     forward_to = []
     rule {
       source_labels = ["__meta_docker_container_name"]
@@ -74,10 +74,10 @@ Si la sélection contient au moins une source `docker:<nom>` :
 - le bloc `loki.source.docker "containers"` :
   - `host = "unix:///var/run/docker.sock"`,
   - `labels = { host = "<host>" }` (inchangé),
-  - `targets = discovery.docker.watchtower.targets` — les cibles viennent de
+  - `targets = discovery.docker.vigicortex.targets` — les cibles viennent de
     la discovery (elles portent `__meta_docker_container_id`, que le composant
     exige) ;
-  - `relabel_rules = loki.relabel.watchtower.rules` — une **référence
+  - `relabel_rules = loki.relabel.vigicortex.rules` — une **référence
     capsule**, JAMAIS une valeur littérale (cf. §3) ;
   - `forward_to = [loki.write.hub.receiver]` (inchangé).
 
@@ -90,7 +90,7 @@ Si la sélection ne contient AUCUNE source docker : pas de bloc
 backslash, espace, …) fait échouer le générateur avec un message explicite
 (rc=1) — un nom hors allowlist casserait le HCL ou la regex générés, au pire
 en rendant la config ENTIÈRE non chargeable (journal + fichiers + docker
-tombent ensemble). `wt-genlogs` n'a donc jamais à générer un HCL cassé :
+tombent ensemble). `vc-genlogs` n'a donc jamais à générer un HCL cassé :
 l'ancienne config reste en place.
 
 La docstring de `gen_alloy.py` est mise à jour : `docker:<nom>` → « service
@@ -103,16 +103,16 @@ conteneur).
 `test_alloy_hcl_parse.sh` : après `alloy fmt` + `alloy validate` (conservés),
 ajouter les assertions strictes sur le HCL généré :
 
-1. présence de `discovery.docker "watchtower"` ;
-2. `targets = discovery.docker.watchtower.targets` dans le bloc
+1. présence de `discovery.docker "vigicortex"` ;
+2. `targets = discovery.docker.vigicortex.targets` dans le bloc
    `loki.source.docker "containers"` ;
 3. la règle de keep porte `action = "keep"` et la regex contient les deux
    noms de la conf de test **dans l'ordre**, comparés à l'octet (`grep -F`) ;
 4. ABSENCE de cibles par simple nom : aucun `name = "` dans la liste
    `targets` du bloc docker (c'est cette forme qui produisait le no-op
    silencieux — c'est elle qu'on bannit formellement) ;
-5. FORME CAPSULE : présence du composant `loki.relabel "watchtower"` ET
-   `relabel_rules = loki.relabel.watchtower.rules` (une valeur littérale
+5. FORME CAPSULE : présence du composant `loki.relabel "vigicortex"` ET
+   `relabel_rules = loki.relabel.vigicortex.rules` (une valeur littérale
    échoue à la charge — cf. §3) ;
 5c/5d/5e. METALABEL : présence de la règle `replace` vers le label propre
    `container` (`target_label = "container"`, `regex = "^/?(.*)$"`,
@@ -135,7 +135,7 @@ garde sémantique + charge.
 
 `test_log_sources_flow.sh` : l'assertion `grep 'loki.source.docker
 "containers"'` est conservée (le nom de bloc ne change pas) ; une assertion
-`discovery.docker "watchtower"` y est ajoutée pour le cas docker ; l'assertion
+`discovery.docker "vigicortex"` y est ajoutée pour le cas docker ; l'assertion
 de parse (`"name":"mycontainer"`) reste valable (le parse de la conf n'est
 pas touché).
 
@@ -199,9 +199,9 @@ Les cibles existantes gardent leur `alloy.hcl` généré (le sync auto ne
 régénère pas le HCL ; seule l'enrôlation le fait). Pour chaque cible avec des
 sources docker :
 
-1. `sudo wt-genlogs` — régénère `alloy.hcl` depuis `log-sources.conf`
+1. `sudo vc-genlogs` — régénère `alloy.hcl` depuis `log-sources.conf`
    (inchangé, les entrées `docker:` sont déjà présentes) + `systemctl
-   restart watchtower-alloy`.
+   restart vigicortex-alloy`.
 2. Vérification côté hub : `series` Loki `{host=<cible>}` sur 10 min doit
    montrer les flux docker (labels `__meta_docker_container_name` /
    `__meta_docker_container_id`).
@@ -214,7 +214,7 @@ dans Loki, donc le même no-op y est actif).
 
 `test_alloy_flow.sh` (hub, root, conteneurs loki/gateway) : ajouter un
 conteneur jetable qui émet des logs (ex. `busybox sh -c 'while :; do echo
-wt-e2e; sleep 2; done'`), le déclarer dans la conf de test, et ASSERT que le
+vc-e2e; sleep 2; done'`), le déclarer dans la conf de test, et ASSERT que le
 flux arrive dans Loki (`127.0.0.1:8794`, query `{...}` sur 2 min) **AVEC le
 label `container` = nom du conteneur** (piège METALABEL : sans la règle
 replace, les entrées arrivent sans identifiant de conteneur — §3). C'est le
@@ -230,4 +230,4 @@ restauration htpasswd/compose) inchangées.
 - Bootstrap : régénération dans un commit `chore(client)` séparé, depuis le
   commit poussé (embed 9/9).
 - Ne jamais committer : `hub/data/`, `gateway/htpasswd`, `hub/alert.env`,
-  `rebuild_watchtower.py`.
+  `rebuild_vigicortex.py`.

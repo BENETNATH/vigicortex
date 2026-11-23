@@ -50,3 +50,28 @@ def test_compact_kernel_has_security_version():
     r = c["linux"]["CVE-2003-1604"]["bookworm"]
     assert r["status"] == "resolved"
     assert r["sec"] == "6.1.192-2"
+
+
+# --- audit lot 2 : urgency + nodsa_reason dans le compact (HAUT-5/MOYEN-6) ---
+
+def test_suite_rel_exposes_urgency():
+    """audit HAUT-5 : _suite_rel expose l'urgency ST — la source de la
+    severity (le ST ne porte pas de CVSS ; l'urgency est le jugement Debian)."""
+    r = stdata._suite_rel(ST["nginx"]["CVE-2009-2629"]["releases"]["bookworm"],
+                          "bookworm")
+    assert r["urgency"] == "medium"
+    r2 = stdata._suite_rel(ST["bash"]["CVE-2012-6711"]["releases"]["bookworm"],
+                           "bookworm")
+    assert r2["urgency"] == "not yet assigned"
+
+
+def test_suite_rel_exposes_nodsa_reason():
+    """audit MOYEN-6 : _suite_rel expose nodsa_reason (None si absent) — il
+    distingue « Debian a décidé de ne pas corriger » (postponed/ignored)
+    d'un simple « pas encore de DSA »."""
+    r = stdata._suite_rel(ST["samba"]["CVE-2026-15779"]["releases"]["bookworm"],
+                          "bookworm")
+    assert r["nodsa_reason"] == "postponed"
+    r2 = stdata._suite_rel(ST["samba"]["CVE-2026-58218"]["releases"]["bookworm"],
+                           "bookworm")
+    assert r2["nodsa_reason"] is None

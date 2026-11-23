@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Watchtower — notifieur CVE direct (systemd, sans agent) — livraison gated.
+"""VigiCortex — notifieur CVE direct (systemd, sans agent) — livraison gated.
 
 Lit le dernier push vuls de chaque cible (vuls.latest.json), re-classe via
 analyze.classify_vuln (la SEULE source de vérité du triage), et STAGE un
@@ -20,8 +20,8 @@ l'analyse (incident 2026-11-17 : email de 1800 lignes jugé non pertinent).
 La section `pending` par-CVE de l'ancien design (retry canal) est ignorée
 et purgée au prochain run — le retry par item vit dans gate.py.
 
-Variables d'env : voir mail.py / matrix.py (EMAIL_*, WATCHTOWER_ALERT_TO,
-MATRIX_*) + WATCHTOWER_ALERT_SLA_S (SLA du gate, défaut 7200 s).
+Variables d'env : voir mail.py / matrix.py (EMAIL_*, VIGICORTEX_ALERT_TO,
+MATRIX_*) + VIGICORTEX_ALERT_SLA_S (SLA du gate, défaut 7200 s).
 
 Usage :
   notify.py run --data-dir <dir> [--dry-run]       # le timer systemd
@@ -57,9 +57,13 @@ def _now_s() -> float:
 
 
 def host_dirs(data_dir: str) -> list[str]:
-    """Sous-répertoires de data-dir contenant un scan vuls (les cibles)."""
+    """Sous-répertoires de data-dir contenant un scan vuls (les cibles).
+    Les dossiers internes du hub (alerts/, analysis/, _…) sont exclus via le
+    prédicat partagé analyze.is_target_dir (audit HAUT-10)."""
     out = []
     for name in sorted(os.listdir(data_dir)):
+        if not analyze.is_target_dir(name):
+            continue
         p = os.path.join(data_dir, name)
         if os.path.isdir(p) and os.path.isfile(os.path.join(p, "vuls.latest.json")):
             out.append(name)
@@ -167,7 +171,7 @@ def save_state(data_dir: str, state: dict) -> None:
 
 
 # ----------------------------------------------------------------- canaux ------
-def matrix_post(text: str, subject: str = "Watchtower") -> None:
+def matrix_post(text: str, subject: str = "VigiCortex") -> None:
     """Dernier recours (D33) : Matrix (D21) — tenté seulement si l'email ET
     ntfy lèvent. ntfy n'est plus dans la chaine : c'est un canal EN
     PARALLÈLE de l'email (channels.deliver_parallel). (Optionnel — absent
@@ -222,7 +226,7 @@ def run(data_dir: str, dry_run: bool = False, fallback_post_fn=None,
     if fresh:
         n = sum(len(v) for v in fresh.values())
         text = build_message(fresh)
-        subject = f"[watchtower] {n} CVE actionnable — {', '.join(sorted(fresh))}"
+        subject = f"[vigicortex] {n} CVE actionnable — {', '.join(sorted(fresh))}"
         if dry_run:
             llm = gate.agent_available(data_dir, now=now)
             print(f"[dry-run] LLM {'dispo' if llm else 'INDISPO'} "

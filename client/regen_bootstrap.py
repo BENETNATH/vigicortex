@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate watchtower-bootstrap.sh from the client files in this directory.
+"""Regenerate vigicortex-bootstrap.sh from the client files in this directory.
 
 The bootstrap is self-contained: it embeds the client files (enroll, collect,
 alloy config + unit) as quoted heredocs and checks their sha256 before doing
@@ -8,7 +8,7 @@ regenerates the whole bootstrap from the source of truth (the repo client
 files), so the embedded content and the checksums can never disagree.
 
 Usage:  python3 client/regen_bootstrap.py
-Output: client/watchtower-bootstrap.sh (rewritten in place)
+Output: client/vigicortex-bootstrap.sh (rewritten in place)
 
 Run it after ANY change to the embedded client files, then re-run
 test_bootstrap_embed.sh to prove the result is intact.
@@ -21,25 +21,30 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.join(HERE, "watchtower-bootstrap.sh")
+OUT = os.path.join(HERE, "vigicortex-bootstrap.sh")
 
 EMBEDDED = [
     # (relative path inside the bootstrap's client dir, template placeholder)
-    ("watchtower-enroll.sh", "{{ENROLL_EMBED}}"),
-    ("watchtower-collect.sh", "{{COLLECT_EMBED}}"),
-    ("watchtower-collect.service", "{{COLLECT_SVC_EMBED}}"),
-    ("watchtower-collect.timer", "{{COLLECT_TIMER_EMBED}}"),
-    ("watchtower-sync.sh", "{{SYNC_EMBED}}"),
-    ("watchtower-sync.service", "{{SYNC_SVC_EMBED}}"),
-    ("watchtower-sync.timer", "{{SYNC_TIMER_EMBED}}"),
-    ("alloy/watchtower-alloy.hcl", "{{ALLOY_HCL_EMBED}}"),
+    ("vigicortex-enroll.sh", "{{ENROLL_EMBED}}"),
+    ("vigicortex-collect.sh", "{{COLLECT_EMBED}}"),
+    ("vigicortex-collect.service", "{{COLLECT_SVC_EMBED}}"),
+    ("vigicortex-collect.timer", "{{COLLECT_TIMER_EMBED}}"),
+    ("vigicortex-sync.sh", "{{SYNC_EMBED}}"),
+    ("vigicortex-sync.service", "{{SYNC_SVC_EMBED}}"),
+    ("vigicortex-sync.timer", "{{SYNC_TIMER_EMBED}}"),
+    ("alloy/vigicortex-alloy.hcl", "{{ALLOY_HCL_EMBED}}"),
     ("alloy/gen_alloy.py", "{{GEN_ALLOY_EMBED}}"),
-    ("alloy/watchtower-alloy.service", "{{ALLOY_SVC_EMBED}}"),
+    ("alloy/vigicortex-alloy.service", "{{ALLOY_SVC_EMBED}}"),
+    # CA du labo (audit HAUT-3) : épinglée pour le canal enrollment TLS.
+    # Le repo embarque un PLACEHOLDER : tant que le CA labo n'est pas câblé
+    # (deploy/hub-deploy.sh le copie ici + régénère ce bootstrap), tout TLS
+    # échoue proprement côté cible (fail-closed).
+    ("vigicortex-ca.crt", "{{CA_EMBED}}"),
 ]
 
 TEMPLATE = r"""#!/usr/bin/env bash
-# Watchtower — bootstrap one-shot d'une CIBLE (modèle push, sans scanner).
-# Revision client embarquée : {{REV}} (repo BENETNATH/watchtower)
+# VigiCortex — bootstrap one-shot d'une CIBLE (modèle push, sans scanner).
+# Revision client embarquée : {{REV}} (repo BENETNATH/vigicortex)
 #
 # AUCUN GitHub / AUCUN OAuth sur la cible : le script embarque les fichiers
 # client (enroll, collect, alloy) et ne télécharge que le binaire PUBLIC
@@ -50,24 +55,24 @@ TEMPLATE = r"""#!/usr/bin/env bash
 # des CVEs se fait entièrement côté hub (serveur Vuls local, DB CVE 15 Go).
 #
 # Usage (cible, utilisateur normal — un seul sudo demandé) :
-#   1. nano ~/watchtower-bootstrap.sh  → coller tout ce contenu → Ctrl+O, Ctrl+X
-#   2. bash -n ~/watchtower-bootstrap.sh          (contrôle syntaxe du paste)
-#   3. bash ~/watchtower-bootstrap.sh
-#      → le script vérifie que le hub répond (8790), DEMANDE le mot de passe
-#        Loki du hub (saisie MASQUÉE, jamais dans l'historique ni en argument
-#        de commande), vérifie que la gateway du hub l'accepte (HTTP 401 =
-#        refus, jusqu'à 3 essais), puis demande le sudo unique et déroule
-#        l'installation.
-# (mot de passe = WATCHTOWER_LOKI_PASS dans /root/watchtower-hub-secrets.env
+#   1. nano ~/vigicortex-bootstrap.sh  → coller tout ce contenu → Ctrl+O, Ctrl+X
+#   2. bash -n ~/vigicortex-bootstrap.sh          (contrôle syntaxe du paste)
+#   3. bash ~/vigicortex-bootstrap.sh
+#      → le script vérifie que le hub répond (8790, TLS — le CA du labo est
+#        épinglé, jamais de -k), DEMANDE le mot de passe Loki du hub (saisie
+#        MASQUÉE, jamais dans l'historique ni en argument de commande),
+#        vérifie que la gateway du hub l'accepte (HTTP 401 = refus, jusqu'à
+#        3 essais), puis demande le sudo unique et déroule l'installation.
+# (mot de passe = VIGICORTEX_LOKI_PASS dans /root/vigicortex-hub-secrets.env
 #  côté hub — un seul jeu de credentials gateway)
-# En variable d'env (automatisation sans terminal), WATCHTOWER_GW_PASS le
+# En variable d'env (automatisation sans terminal), VIGICORTEX_GW_PASS le
 # fournit sans prompt (il est alors vérifié de la même façon).
 # Variante ssh depuis le hub, sans rien copier (le prompt se fait sur le
 # terminal de la session ssh, via /dev/tty) :
-#   ssh <user>@<cible> 'bash -s' < /opt/watchtower/client/watchtower-bootstrap.sh
+#   ssh <user>@<cible> 'bash -s' < /opt/vigicortex/client/vigicortex-bootstrap.sh
 #
 # Étapes (côté cible) :
-#   1. déploie le client dans /opt/watchtower/client (fichiers embarqués)
+#   1. déploie le client dans /opt/vigicortex/client (fichiers embarqués)
 #   2. enrollment NON-INTERACTIF (tout ce qui est détecté est reporté)
 #   3. installe le shipper de logs Alloy (opt-out en env)
 #   4. timers systemd du collecteur ET du sync client (15 min) + premier push (smoke)
@@ -75,41 +80,63 @@ TEMPLATE = r"""#!/usr/bin/env bash
 # n'a pas approuvé la demande ; le token est ensuite délivré et persisté.
 set -euo pipefail
 
-log()  { printf '\033[1;34m[wt-bootstrap]\033[0m %s\n' "$*" >&2; }
-warn() { printf '\033[1;33m[wt-bootstrap:warn]\033[0m %s\n' "$*" >&2; }
-die()  { printf '\033[1;31m[wt-bootstrap:error]\033[0m %s\n' "$*" >&2; exit 1; }
+log()  { printf '\033[1;34m[vc-bootstrap]\033[0m %s\n' "$*" >&2; }
+warn() { printf '\033[1;33m[vc-bootstrap:warn]\033[0m %s\n' "$*" >&2; }
+die()  { printf '\033[1;31m[vc-bootstrap:error]\033[0m %s\n' "$*" >&2; exit 1; }
 
 # --------------------------- configuration (défauts) ------------------------
-HUB_IP="${WATCHTOWER_HUB_IP:-192.168.122.224}"
-ENROLL_PORT="${WATCHTOWER_ENROLL_PORT:-8790}"
-GW_PORT="${WATCHTOWER_GW_PORT:-8792}"
-GW_USER="${WATCHTOWER_GW_USER:-vuls}"
-GW_PASS="${WATCHTOWER_GW_PASS:-}"
-INSTALL_ALLOY="${WATCHTOWER_INSTALL_ALLOY:-1}"
-CLIENT_DIR="${WATCHTOWER_CLIENT_DIR:-/opt/watchtower/client}"
+HUB_IP="${VIGICORTEX_HUB_IP:-192.168.122.224}"
+ENROLL_PORT="${VIGICORTEX_ENROLL_PORT:-8790}"
+GW_PORT="${VIGICORTEX_GW_PORT:-8792}"
+GW_USER="${VIGICORTEX_GW_USER:-vuls}"
+GW_PASS="${VIGICORTEX_GW_PASS:-}"
+INSTALL_ALLOY="${VIGICORTEX_INSTALL_ALLOY:-1}"
+CLIENT_DIR="${VIGICORTEX_CLIENT_DIR:-/opt/vigicortex/client}"
 # Terminal de saisie : /dev/tty en production (la variante ssh « bash -s »
-# garde son terminal), surchargeable par WATCHTOWER_TTY pour les tests.
-TTY="${WATCHTOWER_TTY:-/dev/tty}"
+# garde son terminal), surchargeable par VIGICORTEX_TTY pour les tests.
+TTY="${VIGICORTEX_TTY:-/dev/tty}"
 # Emplacement de la config agent (défaut standard ; surchargeable pour tests)
-CONF="${WATCHTOWER_CONF:-/etc/watchtower/agent.conf}"
+CONF="${VIGICORTEX_CONF:-/etc/vigicortex/agent.conf}"
 
 command -v curl >/dev/null 2>&1 || die "curl requis"
 command -v systemctl >/dev/null 2>&1 || die "systemctl requis"
 
+# ------------------- épinglage CA (audit HAUT-3, canal TLS) -----------------
+# Le CA du labo est EMBARQUÉ dans ce script (bloc vérifié par sha256, même
+# contrat que les fichiers client). L'enrollment est en TLS (8790 https) et
+# la cible vérifie le hub CONTRE CE CA — jamais de -k. Le préflight (non
+# root) l'extrait d'abord dans un tmp ; le phase root le pose ensuite
+# /etc/vigicortex/ca.crt (600) + dans l'arbre client. FAIL-CLOSED : CA
+# altérée = échec explicite (le CA est le point d'ancrage de la confiance —
+# une altération ici ouvrirait le MITM). Le repo embarque un PLACEHOLDER de
+# CA : tant que le deploy du hub n'a pas câblé le CA labo, tout TLS échoue
+# proprement (rotation CA = re-déploiement hub + re-bootstrap des cibles).
+CA_TMP="$(mktemp)"
+trap 'rm -f "$CA_TMP"' EXIT
+
+cat > "${CA_TMP}" <<'WTBOOT_CA_EOF'
+{{CA_EMBED}}
+WTBOOT_CA_EOF
+
+ca_sha="$(sha256sum "${CA_TMP}" | awk '{print $1}')"
+[[ "${ca_sha}" == "{{CA_SHA256}}" ]] \
+  || die "certificat CA embarqué altéré (sha256 inattendu) — le script a mal été copié/collé : recopier tout le contenu"
+
 # ------------------------ préflight : hub joignable -------------------------
 # Échouer tôt et lisiblement plutôt que de bloquer 1 h en « waiting for
-# approval » : le port enrollment doit répondre avant tout le reste.
-if ! curl -fsS --max-time 5 "http://${HUB_IP}:${ENROLL_PORT}/inventory" >/dev/null 2>&1; then
-  die "hub injoignable sur ${HUB_IP}:${ENROLL_PORT} — vérifier le réseau labo (et que le hub est déployé, port 8790)"
+# approval » : le port enrollment (TLS) doit répondre avant tout le reste.
+if ! curl -fsS --max-time 5 --cacert "${CA_TMP}" \
+    "https://${HUB_IP}:${ENROLL_PORT}/health" >/dev/null 2>&1; then
+  die "hub injoignable sur ${HUB_IP}:${ENROLL_PORT} (canal TLS, /health) — vérifier le réseau labo, que le hub est déployé, et que le CA embarqué est celui du hub (placeholder = non câblé : déployer d'abord le hub via deploy/hub-deploy.sh)"
 fi
-log "hub joignable (${HUB_IP}:${ENROLL_PORT})"
+log "hub joignable (${HUB_IP}:${ENROLL_PORT}, TLS vérifié contre le CA embarqué)"
 
 # ------------------- préflight : cible déjà enregistrée ? -------------------
 # Un re-run (doute sur l'état, réinstallation) crée une NOUVELLE demande
 # d'approval au hub : à confirmer explicitement.
 if [[ -e "$CONF" ]]; then
   warn "cible déjà enregistrée ($CONF présent) — le re-run demandera une nouvelle approval au hub"
-  if [[ "${WATCHTOWER_FORCE:-0}" != "1" ]]; then
+  if [[ "${VIGICORTEX_FORCE:-0}" != "1" ]]; then
     if [[ -r "$TTY" ]]; then
       exec 3<"$TTY"
       printf 'Continuer quand même ? [o/N] ' >&2
@@ -132,7 +159,7 @@ fi
 #   000/refus  = gateway injoignable (réseau)
 #   autre code = credentials acceptés (la requête arrive bien chez Loki)
 ask_gw_pass() {
-  printf 'Mot de passe Loki du hub (WATCHTOWER_LOKI_PASS) : ' >&2
+  printf 'Mot de passe Loki du hub (VIGICORTEX_LOKI_PASS) : ' >&2
   IFS= read -r -s GW_PASS <&3 || die "lecture du terminal impossible"
   printf '\n' >&2
 }
@@ -164,7 +191,7 @@ verify_gw_pass() {
 
 attempt=1
 if [[ -z "${GW_PASS}" ]]; then
-  [[ -r "$TTY" ]] || die "mot de passe gateway non fourni et pas de terminal — relancer avec WATCHTOWER_GW_PASS='...' (= WATCHTOWER_LOKI_PASS dans /root/watchtower-hub-secrets.env côté hub)"
+  [[ -r "$TTY" ]] || die "mot de passe gateway non fourni et pas de terminal — relancer avec VIGICORTEX_GW_PASS='...' (= VIGICORTEX_LOKI_PASS dans /root/vigicortex-hub-secrets.env côté hub)"
   # fd 3 ouvert UNE fois : chaque essai avance dans le terminal sans le
   # réinitialiser (vrai sur /dev/tty, et déterministe sur un fichier en test).
   exec 3<"$TTY" || die "ouverture du terminal impossible : $TTY"
@@ -175,14 +202,14 @@ if [[ -z "${GW_PASS}" ]]; then
       break
     fi
     if (( attempt >= 3 )); then
-      die "mot de passe refusé (HTTP 401) après 3 essais — vérifier WATCHTOWER_LOKI_PASS dans /root/watchtower-hub-secrets.env côté hub"
+      die "mot de passe refusé (HTTP 401) après 3 essais — vérifier VIGICORTEX_LOKI_PASS dans /root/vigicortex-hub-secrets.env côté hub"
     fi
     warn "mot de passe refusé (HTTP 401) — nouvel essai ($((attempt + 1))/3)"
     attempt=$((attempt + 1))
   done
   exec 3>&-
 else
-  verify_gw_pass || die "WATCHTOWER_GW_PASS non accepté par la gateway (HTTP 401) — vérifier la valeur (= WATCHTOWER_LOKI_PASS dans /root/watchtower-hub-secrets.env côté hub)"
+  verify_gw_pass || die "VIGICORTEX_GW_PASS non accepté par la gateway (HTTP 401) — vérifier la valeur (= VIGICORTEX_LOKI_PASS dans /root/vigicortex-hub-secrets.env côté hub)"
 fi
 
 # ------- non-root : s'élever une seule fois via sudo (systemd, /etc) --------
@@ -193,17 +220,17 @@ fi
 if [[ "${EUID}" -ne 0 ]]; then
   command -v sudo >/dev/null 2>&1 || die "utilisateur courant sans sudo — donner au user un accès sudo (ou lancer en root)"
   SRC="${BASH_SOURCE[0]:-$0}"
-  [[ -f "${SRC}" ]] || die "en utilisateur normal le script doit être SAUVÉ DANS UN FICHIER (pas pipé) : nano ~/watchtower-bootstrap.sh → coller → bash ~/watchtower-bootstrap.sh"
+  [[ -f "${SRC}" ]] || die "en utilisateur normal le script doit être SAUVÉ DANS UN FICHIER (pas pipé) : nano ~/vigicortex-bootstrap.sh → coller → bash ~/vigicortex-bootstrap.sh"
   warn "reprise sous sudo (1 seule demande de mot de passe) : ${SRC}"
   exec sudo \
-    WATCHTOWER_GW_PASS="${GW_PASS}" \
-    WATCHTOWER_HUB_IP="${HUB_IP}" \
-    WATCHTOWER_ENROLL_PORT="${ENROLL_PORT}" \
-    WATCHTOWER_GW_PORT="${GW_PORT}" \
-    WATCHTOWER_GW_USER="${GW_USER}" \
-    WATCHTOWER_INSTALL_ALLOY="${INSTALL_ALLOY}" \
-    WATCHTOWER_CLIENT_DIR="${CLIENT_DIR}" \
-    WATCHTOWER_NONINTERACTIVE="${WATCHTOWER_NONINTERACTIVE:-}" \
+    VIGICORTEX_GW_PASS="${GW_PASS}" \
+    VIGICORTEX_HUB_IP="${HUB_IP}" \
+    VIGICORTEX_ENROLL_PORT="${ENROLL_PORT}" \
+    VIGICORTEX_GW_PORT="${GW_PORT}" \
+    VIGICORTEX_GW_USER="${GW_USER}" \
+    VIGICORTEX_INSTALL_ALLOY="${INSTALL_ALLOY}" \
+    VIGICORTEX_CLIENT_DIR="${CLIENT_DIR}" \
+    VIGICORTEX_NONINTERACTIVE="${VIGICORTEX_NONINTERACTIVE:-}" \
     bash "${SRC}" "$@"
 fi
 
@@ -212,35 +239,35 @@ fi
 # ------------------ 1. déploiement des fichiers client ----------------------
 mkdir -p "${CLIENT_DIR}/alloy"
 
-cat > "${CLIENT_DIR}/watchtower-enroll.sh" <<'WTBOOT_ENROLL_EOF'
+cat > "${CLIENT_DIR}/vigicortex-enroll.sh" <<'WTBOOT_ENROLL_EOF'
 {{ENROLL_EMBED}}
 WTBOOT_ENROLL_EOF
 
-cat > "${CLIENT_DIR}/watchtower-collect.sh" <<'WTBOOT_COLLECT_EOF'
+cat > "${CLIENT_DIR}/vigicortex-collect.sh" <<'WTBOOT_COLLECT_EOF'
 {{COLLECT_EMBED}}
 WTBOOT_COLLECT_EOF
 
-cat > "${CLIENT_DIR}/watchtower-collect.service" <<'WTBOOT_COLLECT_SVC_EOF'
+cat > "${CLIENT_DIR}/vigicortex-collect.service" <<'WTBOOT_COLLECT_SVC_EOF'
 {{COLLECT_SVC_EMBED}}
 WTBOOT_COLLECT_SVC_EOF
 
-cat > "${CLIENT_DIR}/watchtower-collect.timer" <<'WTBOOT_COLLECT_TIMER_EOF'
+cat > "${CLIENT_DIR}/vigicortex-collect.timer" <<'WTBOOT_COLLECT_TIMER_EOF'
 {{COLLECT_TIMER_EMBED}}
 WTBOOT_COLLECT_TIMER_EOF
 
-cat > "${CLIENT_DIR}/watchtower-sync.sh" <<'WTBOOT_SYNC_EOF'
+cat > "${CLIENT_DIR}/vigicortex-sync.sh" <<'WTBOOT_SYNC_EOF'
 {{SYNC_EMBED}}
 WTBOOT_SYNC_EOF
 
-cat > "${CLIENT_DIR}/watchtower-sync.service" <<'WTBOOT_SYNC_SVC_EOF'
+cat > "${CLIENT_DIR}/vigicortex-sync.service" <<'WTBOOT_SYNC_SVC_EOF'
 {{SYNC_SVC_EMBED}}
 WTBOOT_SYNC_SVC_EOF
 
-cat > "${CLIENT_DIR}/watchtower-sync.timer" <<'WTBOOT_SYNC_TIMER_EOF'
+cat > "${CLIENT_DIR}/vigicortex-sync.timer" <<'WTBOOT_SYNC_TIMER_EOF'
 {{SYNC_TIMER_EMBED}}
 WTBOOT_SYNC_TIMER_EOF
 
-cat > "${CLIENT_DIR}/alloy/watchtower-alloy.hcl" <<'WTBOOT_ALLOY_HCL_EOF'
+cat > "${CLIENT_DIR}/alloy/vigicortex-alloy.hcl" <<'WTBOOT_ALLOY_HCL_EOF'
 {{ALLOY_HCL_EMBED}}
 WTBOOT_ALLOY_HCL_EOF
 
@@ -248,11 +275,20 @@ cat > "${CLIENT_DIR}/alloy/gen_alloy.py" <<'WTBOOT_GEN_ALLOY_EOF'
 {{GEN_ALLOY_EMBED}}
 WTBOOT_GEN_ALLOY_EOF
 
-cat > "${CLIENT_DIR}/alloy/watchtower-alloy.service" <<'WTBOOT_ALLOY_SVC_EOF'
+cat > "${CLIENT_DIR}/alloy/vigicortex-alloy.service" <<'WTBOOT_ALLOY_SVC_EOF'
 {{ALLOY_SVC_EMBED}}
 WTBOOT_ALLOY_SVC_EOF
 
-chmod +x "${CLIENT_DIR}/watchtower-enroll.sh" "${CLIENT_DIR}/watchtower-collect.sh" "${CLIENT_DIR}/watchtower-sync.sh"
+chmod +x "${CLIENT_DIR}/vigicortex-enroll.sh" "${CLIENT_DIR}/vigicortex-collect.sh" "${CLIENT_DIR}/vigicortex-sync.sh"
+
+# CA épinglée (audit HAUT-3) : posée AVANT l'enrollment — enroll/collect/sync
+# piquent $CONF_DIR/ca.crt (600) et échouent explicitement si elle manque
+# (fail-closed : https sans CA = jamais de -k, jamais de repli http).
+CA_CONF_DIR="$(dirname "${CONF}")"
+mkdir -p "${CA_CONF_DIR}"
+install -m 600 "${CA_TMP}" "${CA_CONF_DIR}/ca.crt"
+install -m 644 "${CA_TMP}" "${CLIENT_DIR}/vigicortex-ca.crt"
+log "CA épinglée : ${CA_CONF_DIR}/ca.crt (600) — canal enrollment TLS vérifié"
 
 # Intégrité : un paste/transport corrompu rendrait les fichiers embarqués
 # inutilisables — vérifier les empreintes AVANT d'en faire quoi que ce soit.
@@ -270,7 +306,7 @@ if [[ "${INSTALL_ALLOY}" == "1" ]] && ! command -v python3 >/dev/null 2>&1; then
 fi
 
 # D34 : interactivité de l'étape d'enrôlement — au lieu de forcer
-# WATCHTOWER_NONINTERACTIVE=1 (ce qui rendait injoignables les branches
+# VIGICORTEX_NONINTERACTIVE=1 (ce qui rendait injoignables les branches
 # interactives d'enroll.sh), propager le mode réel de l'opérateur : une valeur
 # explicite (portée à travers le re-exec sudo) l'emporte ; sinon, un TTY
 # lisible signifie qu'un opérateur est présent et peut répondre aux
@@ -278,58 +314,61 @@ fi
 # prompt 3 essais). Pas de TTY (automatisation, ssh sans pty, stdin pipé)
 # -> non-interactif, avec dégradations chiffrées comme avant.
 export_enroll_interactivity() {
-  if [[ -z "${WATCHTOWER_NONINTERACTIVE:-}" ]]; then
-    if [[ -r "${WATCHTOWER_TTY:-/dev/tty}" ]]; then
-      WATCHTOWER_NONINTERACTIVE=0
+  if [[ -z "${VIGICORTEX_NONINTERACTIVE:-}" ]]; then
+    if [[ -r "${VIGICORTEX_TTY:-/dev/tty}" ]]; then
+      VIGICORTEX_NONINTERACTIVE=0
     else
-      WATCHTOWER_NONINTERACTIVE=1
+      VIGICORTEX_NONINTERACTIVE=1
     fi
   fi
-  export WATCHTOWER_NONINTERACTIVE
+  export VIGICORTEX_NONINTERACTIVE
 }
 export_enroll_interactivity
 
-export WATCHTOWER_HUB="http://${HUB_IP}:${ENROLL_PORT}"
-export WATCHTOWER_LOKI_URL="http://${HUB_IP}:${GW_PORT}/loki"
-export WATCHTOWER_LOKI_USER="${GW_USER}"
-export WATCHTOWER_LOKI_PASS="${GW_PASS}"
-export WATCHTOWER_INSTALL_ALLOY="${INSTALL_ALLOY}"
-export WATCHTOWER_POLL_TIMEOUT="${WATCHTOWER_POLL_TIMEOUT:-3600}"
+# Canal enrollment en TLS (audit HAUT-3) : le CA épinglé est posé plus haut
+# (${CA_CONF_DIR}/ca.crt, 600). La gateway Loki reste hors périmètre TLS
+# (D24 optionnel) — LOKI_URL reste http.
+export VIGICORTEX_HUB="https://${HUB_IP}:${ENROLL_PORT}"
+export VIGICORTEX_LOKI_URL="http://${HUB_IP}:${GW_PORT}/loki"
+export VIGICORTEX_LOKI_USER="${GW_USER}"
+export VIGICORTEX_LOKI_PASS="${GW_PASS}"
+export VIGICORTEX_INSTALL_ALLOY="${INSTALL_ALLOY}"
+export VIGICORTEX_POLL_TIMEOUT="${VIGICORTEX_POLL_TIMEOUT:-3600}"
 
-log "enrollment → ${WATCHTOWER_HUB} (alloy=${INSTALL_ALLOY})"
-bash "${CLIENT_DIR}/watchtower-enroll.sh"
+log "enrollment → ${VIGICORTEX_HUB} (alloy=${INSTALL_ALLOY})"
+bash "${CLIENT_DIR}/vigicortex-enroll.sh"
 
-[[ -r /etc/watchtower/agent.conf ]] || die "agent.conf absent après enrollment"
+[[ -r /etc/vigicortex/agent.conf ]] || die "agent.conf absent après enrollment"
 
 # ------------------ 3. collecteur périodique (installé par enroll.sh) -------
 # Le bootstrap ayant lancé enroll.sh en root, le timer est déjà en place ;
 # on vérifie seulement (sinon la cible ne pousserait plus que l'inventaire
 # initial — supervision morte).
-systemctl is-active --quiet watchtower-collect.timer || die "timer du collecteur non actif — journalctl -u watchtower-collect.timer"
+systemctl is-active --quiet vigicortex-collect.timer || die "timer du collecteur non actif — journalctl -u vigicortex-collect.timer"
 
 # ------------------ 4. sync client (installé par enroll.sh) ------------------
 # Idem : si le timer de sync n'est pas actif, la cible dérivera du client du
 # hub (le problème que la mise à jour auto est censée supprimer) — donc
 # échouer franchement, pas dériver silencieusement.
-systemctl is-active --quiet watchtower-sync.timer || die "timer de sync non actif — journalctl -u watchtower-sync.timer"
+systemctl is-active --quiet vigicortex-sync.timer || die "timer de sync non actif — journalctl -u vigicortex-sync.timer"
 
 # ------------------ smoke : premier push immédiat ---------------------------
-"${CLIENT_DIR}/watchtower-collect.sh"
+"${CLIENT_DIR}/vigicortex-collect.sh"
 log "premier push OK (token accepté par le hub)"
 
 # ------------------ récap ----------------------------------------------------
-log "CIBLE $(hostname) opérationnelle vers ${WATCHTOWER_HUB}"
-log "  collecteur : systemd timer watchtower-collect (toutes les 15 min — état + inventaire paquets)"
-log "  sync client : systemd timer watchtower-sync (toutes les 15 min — mise à jour auto du client depuis le hub)"
+log "CIBLE $(hostname) opérationnelle vers ${VIGICORTEX_HUB}"
+log "  collecteur : systemd timer vigicortex-collect (toutes les 15 min — état + inventaire paquets)"
+log "  sync client : systemd timer vigicortex-sync (toutes les 15 min — mise à jour auto du client depuis le hub)"
 if [[ "${INSTALL_ALLOY}" == "1" ]]; then
-  if systemctl is-active --quiet watchtower-alloy.service 2>/dev/null; then
+  if systemctl is-active --quiet vigicortex-alloy.service 2>/dev/null; then
     log "  alloy (logs → Loki) : actif"
   else
-    warn "  alloy (logs → Loki) : non actif — journalctl -u watchtower-alloy"
+    warn "  alloy (logs → Loki) : non actif — journalctl -u vigicortex-alloy"
   fi
 fi
 log "  détection CVEs : entièrement côté hub (cible sans scanner)"
-log "  prochain push : ≤ 15 min (ou à la main : ${CLIENT_DIR}/watchtower-collect.sh)"
+log "  prochain push : ≤ 15 min (ou à la main : ${CLIENT_DIR}/vigicortex-collect.sh)"
 """
 
 
@@ -358,12 +397,16 @@ def main() -> int:
         if content.endswith("\n"):
             content = content[:-1]
         text = text.replace(placeholder, content)
+    with open(os.path.join(HERE, "vigicortex-ca.crt"), "rb") as f:
+        ca_sha = hashlib.sha256(f.read()).hexdigest()
+    text = text.replace("{{CA_SHA256}}", ca_sha)
     text = text.replace("{{CHECKSUMS}}", "\n".join(checksums))
     text = text.replace("{{REV}}", git_rev())
     leftovers = [tok for tok in ("{{ENROLL_EMBED}}", "{{COLLECT_EMBED}}",
                                  "{{COLLECT_SVC_EMBED}}", "{{COLLECT_TIMER_EMBED}}",
                                  "{{SYNC_EMBED}}", "{{SYNC_SVC_EMBED}}", "{{SYNC_TIMER_EMBED}}",
                                  "{{ALLOY_HCL_EMBED}}", "{{GEN_ALLOY_EMBED}}", "{{ALLOY_SVC_EMBED}}",
+                                 "{{CA_EMBED}}", "{{CA_SHA256}}",
                                  "{{CHECKSUMS}}", "{{REV}}") if tok in text]
     if leftovers:
         print(f"ERREUR : placeholders non substitués : {leftovers}", file=sys.stderr)

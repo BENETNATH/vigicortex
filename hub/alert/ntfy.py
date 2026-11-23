@@ -36,13 +36,13 @@ def _url_base() -> str:
     return (os.environ.get("NTFY_URL") or DEFAULT_URL).rstrip("/")
 
 
-def _ascii_title(subject: str, fallback: str = "Watchtower") -> str:
+def _ascii_title(subject: str, fallback: str = "VigiCortex") -> str:
     """Sujet ASCII-securise (NFKD, ignore) pour le header Title (latin-1)."""
     v = unicodedata.normalize("NFKD", subject).encode("ascii", "ignore").decode()
     return " ".join(v.split()) or fallback
 
 
-def post(text: str, subject: str = "Watchtower") -> None:
+def post(text: str, subject: str = "VigiCortex") -> None:
     """Envoie le texte dans le topic. Lève si le canal est down."""
     topic = os.environ.get("NTFY_TOPIC", "").strip()
     if not topic:

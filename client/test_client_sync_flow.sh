@@ -2,7 +2,7 @@
 # test_client_sync_flow.sh — end-to-end test of the client self-update flow.
 #
 # Starts the REAL hub (uvicorn enroll:app) with a test client tree, then runs
-# the REAL watchtower-sync.sh against it with env overrides and verifies:
+# the REAL vigicortex-sync.sh against it with env overrides and verifies:
 #   1. premier run : tous les fichiers installés, état écrit
 #   2. second run  : "à jour" (aucun téléchargement)
 #   3. évolution du hub (modif + ajout + suppression) : appliqué, lastgood =
@@ -12,26 +12,40 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HUB_DIR="$(cd "$HERE/../hub/enrollment" && pwd)"
-# venv : WATCHTOWER_VENV, ou celui du repo, ou le hub de prod (/opt/watchtower)
-VENV="${WATCHTOWER_VENV:-}"
+# venv : VIGICORTEX_VENV, ou celui du repo, ou le hub de prod (/opt/vigicortex)
+VENV="${VIGICORTEX_VENV:-}"
 if [[ -z "$VENV" ]]; then
-  for c in "$HUB_DIR/.venv" /opt/watchtower/hub/enrollment/.venv "$HOME/igbmc-vm/hub/enrollment/.venv" "$HOME/.venv-wt"; do
+  for c in "$HUB_DIR/.venv" /opt/vigicortex/hub/enrollment/.venv "$HOME/.venv-wt"; do
     [[ -x "$c/bin/uvicorn" ]] && { VENV="$c"; break; }
   done
 fi
 PY="$VENV/bin/python"
 command -v curl >/dev/null || { echo "need curl" >&2; exit 1; }
-[[ -x "$PY" ]] || { echo "need hub venv avec uvicorn, ou WATCHTOWER_VENV=<chemin>" >&2; exit 1; }
+[[ -x "$PY" ]] || { echo "need hub venv avec uvicorn, ou VIGICORTEX_VENV=<chemin>" >&2; exit 1; }
 
 WORK="$(mktemp -d)"
 PORT="${PORT:-8798}"   # port dédié : ne pas marcher sur l'enrollment prod (8790)
-HUB="http://127.0.0.1:$PORT"
+HUB="https://127.0.0.1:$PORT"
 DB="$WORK/hub.db"
 DATA="$WORK/data"
 HUBCLIENT="$WORK/hubclient"   # l'arbre client servi par le hub
 CONF="$WORK/conf"             # agent.conf + état de sync (côté cible)
 CLIENT="$WORK/client"         # l'arbre client côté cible
+CA="$WORK/vc-ca.crt"
 mkdir -p "$DATA" "$CONF" "$CLIENT" "$HUBCLIENT/lib"
+
+# --- canal TLS RÉEL (audit HAUT-3, contrat V5) : CA labo + certificat leaf ---
+openssl req -x509 -newkey rsa:2048 -nodes -days 3 \
+  -keyout "$WORK/vc-ca.key" -out "$CA" \
+  -subj '/CN=VigiCortex Test CA' >/dev/null 2>&1 || { echo "openssl indisponible" >&2; exit 1; }
+openssl req -newkey rsa:2048 -nodes -keyout "$WORK/vc-hub.key" \
+  -out "$WORK/vc-hub.csr" -subj '/CN=127.0.0.1' >/dev/null 2>&1
+openssl x509 -req -in "$WORK/vc-hub.csr" -CA "$CA" -CAkey "$WORK/vc-ca.key" \
+  -CAcreateserial -out "$WORK/vc-hub.crt" -days 3 \
+  -extfile <(printf '[v3]\nsubjectAltName = IP:127.0.0.1\n') >/dev/null 2>&1
+
+# La cible a le CA posé par le bootstrap ($CONF_DIR/ca.crt).
+cp "$CA" "$CONF/ca.crt"
 
 PASS=0; FAIL=0
 ok()  { echo "  PASS: $1"; PASS=$((PASS+1)); }
@@ -47,26 +61,34 @@ printf '#!/bin/sh\necho v1\n' > "$HUBCLIENT/a.sh"; chmod 755 "$HUBCLIENT/a.sh"
 printf 'b\n' > "$HUBCLIENT/lib/b.txt"; chmod 644 "$HUBCLIENT/lib/b.txt"
 
 # --- hub réel ------------------------------------------------------------------
-WATCHTOWER_DB="$DB" WATCHTOWER_DATA_DIR="$DATA" WATCHTOWER_CLIENT_DIR="$HUBCLIENT" \
+# TLS natif uvicorn (audit HAUT-3) + secret admin (CRITIQUE-1)
+# VIGICORTEX_TARGET_IP_GATING=0 : le gate IP (V3, spec 2026-11-23) résout le
+# hostname via le DNS labo — le hostname factice du test ne résout pas
+# (fail-closed 403). Le gate est couvert par la suite unitaire ; ici c'est
+# le flux de sync qui est testé.
+VIGICORTEX_DB="$DB" VIGICORTEX_DATA_DIR="$DATA" VIGICORTEX_CLIENT_DIR="$HUBCLIENT" \
+  VIGICORTEX_ADMIN_SECRET="test-admin-secret" \
+  VIGICORTEX_TARGET_IP_GATING=0 \
   PYTHONPATH="$HUB_DIR" \
-  "$VENV/bin/uvicorn" enroll:app --host 127.0.0.1 --port "$PORT" >"$WORK/hub.log" 2>&1 &
+  "$VENV/bin/uvicorn" enroll:app --host 127.0.0.1 --port "$PORT" \
+  --ssl-certfile "$WORK/vc-hub.crt" --ssl-keyfile "$WORK/vc-hub.key" >"$WORK/hub.log" 2>&1 &
 HUB_PID=$!
 for _ in $(seq 1 40); do
-  curl -fsS "$HUB/inventory" >/dev/null 2>&1 && break
+  curl -fsS --cacert "$CA" "$HUB/health" >/dev/null 2>&1 && break
   sleep 0.25
 done
-curl -fsS "$HUB/inventory" >/dev/null 2>&1 || { echo "hub did not come up (log: $(tail -5 "$WORK/hub.log" | tr '\n' ' '))" >&2; exit 1; }
-echo "Hub up on $HUB (client tree: $HUBCLIENT)"
+curl -fsS --cacert "$CA" "$HUB/health" >/dev/null 2>&1 || { echo "hub did not come up (log: $(tail -5 "$WORK/hub.log" | tr '\n' ' '))" >&2; exit 1; }
+echo "Hub up on $HUB (TLS réel, CA épinglée ; client tree: $HUBCLIENT)"
 
 # --- cible : enrôlement + token (via l'API, comme le ferait enroll.sh) ----------
-EID="$(curl -fsS -X POST -H 'Content-Type: application/json' -d '{"hostname":"sync-e2e-01"}' "$HUB/enroll" | "$PY" -c 'import sys,json; print(json.load(sys.stdin)["id"])')"
-TOKEN="$(curl -fsS -X POST "$HUB/enroll/$EID/approve" | "$PY" -c 'import sys,json; print(json.load(sys.stdin)["token"])')"
+EID="$(curl -fsS --cacert "$CA" -X POST -H 'Content-Type: application/json' -d '{"hostname":"sync-e2e-01"}' "$HUB/enroll" | "$PY" -c 'import sys,json; print(json.load(sys.stdin)["id"])')"
+TOKEN="$(curl -fsS --cacert "$CA" -H "X-VigiCortex-Admin: test-admin-secret" -X POST "$HUB/enroll/$EID/approve" | "$PY" -c 'import sys,json; print(json.load(sys.stdin)["token"])')"
 [[ -n "$TOKEN" ]] || { echo "approval failed" >&2; exit 1; }
 printf 'HUB=%s\nTOKEN=%s\n' "$HUB" "$TOKEN" > "$CONF/agent.conf"
 
 run_sync() {
-  WATCHTOWER_CONF_DIR="$CONF" WATCHTOWER_CLIENT_DIR="$CLIENT" \
-    bash "$HERE/watchtower-sync.sh" >"$WORK/sync.out" 2>&1
+  VIGICORTEX_CONF_DIR="$CONF" VIGICORTEX_CLIENT_DIR="$CLIENT" \
+    bash "$HERE/vigicortex-sync.sh" >"$WORK/sync.out" 2>&1
 }
 
 # --- 1. premier run : tout est téléchargé et installé --------------------------
@@ -107,6 +129,22 @@ grep -qE "injoignable|indisponible" "$WORK/sync.out" && ok "token invalide : ave
 printf 'HUB=%s\nTOKEN=%s\n' "$HUB" "$TOKEN" > "$CONF/agent.conf"
 run_sync
 grep -q "client à jour" "$WORK/sync.out" && ok "retour au bon token : « client à jour »" || bad "retour au bon token : pas de « client à jour »"
+
+# --- 5. fail-closed HAUT-3 : canal https SANS CA épinglée -------------------------
+# sync ignorée (avertissement + exit 0, jamais de -k) ; le push (collect) est
+# un service séparé et n'est pas bloqué par ce souci.
+rm -f "$CONF/ca.crt"
+if run_sync; then ok "https sans CA : sync ignorée (exit 0)"; else bad "https sans CA : exit non-zero — la sync ne doit jamais casser le timer"; fi
+grep -q "canal https sans CA épinglée" "$WORK/sync.out" \
+  && ok "https sans CA : avertissement explicite (fail-closed)" \
+  || bad "https sans CA : pas d'avertissement explicite ($(tail -2 "$WORK/sync.out" | tr '\n' ' '))"
+[[ "$(head -n1 "$CONF/client-sync.state")" == "$REV2" ]] \
+  && ok "https sans CA : état de sync intact" \
+  || bad "https sans CA : état de sync modifié"
+# le CA revient → sync de nouveau opérationnelle
+cp "$CA" "$CONF/ca.crt"
+run_sync
+grep -q "client à jour" "$WORK/sync.out" && ok "CA reposée : « client à jour »" || bad "CA reposée : pas de « client à jour »"
 
 echo
 echo "RESULT: $PASS passed, $FAIL failed"

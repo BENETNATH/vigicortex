@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Acteur rapport Watchtower — l'interface de l'Hermes du hub.
+"""Acteur rapport VigiCortex — l'interface de l'Hermes du hub.
 
 Croise le digest (inventaire + vulns + état, data-dir) avec la santé du hub
 (analyse 15 min, data/analysis/latest.json — D22 : remplace les moniteurs
@@ -22,10 +22,12 @@ from datetime import datetime, timezone
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(_HERE, "..", "digest"))
 sys.path.insert(0, os.path.join(_HERE, "..", "alert"))
+sys.path.insert(0, os.path.join(_HERE, "..", "analysis"))
 
 import digest  # noqa: E402
 import push_stats  # noqa: E402
 import pending_health  # noqa: E402  (hub/alert/pending_health.py)
+from analyze import SEV_ORDER  # noqa: E402
 
 SEV_FR = {"critical": "critical", "high": "high", "medium": "medium", "low": "low", "unknown": "non-évalué"}
 
@@ -91,12 +93,18 @@ def _host_lines(name: str, d: dict) -> list[str]:
     if vulns:
         parts = [f"{rc.get(k, 0)} {SEV_FR[k]}" for k in ("critical", "high", "medium", "low", "unknown") if rc.get(k, 0)]
         lines.append(f"  risques  : {len(vulns)} vulns — {', '.join(parts) if parts else '0 évaluées'}")
+        # audit HAUT-5 : tri par severity réelle (urgency ST / severity OVAL) —
+        # le filtre `cvss is not None` vidait le top des vulns natives, qui
+        # n'ont pas de CVSS (source NVD séparée).
         top = sorted(
-            (v for v in vulns if v.get("cvss") is not None),
-            key=lambda v: (-float(v["cvss"]), v.get("id") or ""),
+            vulns,
+            key=lambda v: (SEV_ORDER.get(v.get("severity") or "unknown", 9),
+                           v.get("id") or ""),
         )[:5]
         for v in top:
-            lines.append(f"    {v.get('id')} ({v.get('cvss')}, {SEV_FR.get(v.get('severity'), '?')}) — "
+            sev = SEV_FR.get(v.get("severity"), "?")
+            score = f"cvss {v['cvss']} — {sev}" if v.get("cvss") is not None else sev
+            lines.append(f"    {v.get('id')} ({score}) — "
                          f"{v.get('package')} {v.get('installed') or '?'}")
     else:
         lines.append("  risques  : aucune vuln connue")
@@ -124,14 +132,19 @@ def _host_lines(name: str, d: dict) -> list[str]:
 
 def fr_report(data_dir: str) -> str:
     """Rapport croisé FR (pur : ne modifie pas le data-dir ; le hub est
-    ajouté via inject_hub mais rien n'est persisté ici)."""
+    ajouté via inject_hub mais rien n'est persisté ici).
+
+    Diff contre la baseline du RAPPORT MAIL (audit CRITIQUE-8) — pas celle
+    du digest horaire : l'acteur produit le rapport quotidien, et un diff
+    contre la baseline horaire du digest s'annulerait (run horaire vs
+    quotidien)."""
     curr = digest.inject_hub(digest.build_report(data_dir))
-    last = digest._read_json(os.path.join(data_dir, "_last_report.json"))
+    last = digest._read_json(os.path.join(data_dir, digest.MAIL_LAST_REPORT_REL))
     diff = digest.diff_reports(last, curr) if last else None
 
     ts = datetime.now(timezone.utc).strftime("%d/%m/%Y %H:%M UTC")
     hosts = curr.get("hosts", {})
-    lines = [f"WATCHTOWER — rapport du {ts}", "━" * 32, f"Hosts : {len(hosts)}"]
+    lines = [f"VIGICORTEX — rapport du {ts}", "━" * 32, f"Hosts : {len(hosts)}"]
 
     for name in sorted(hosts):
         lines.extend(_host_lines(name, hosts[name]))
@@ -188,7 +201,7 @@ def fr_report(data_dir: str) -> str:
     # cible a transféré plus que le seuil sur la fenêtre du rapport —
     # télémétrie discrète sinon (le groupe RC reste des faits/alertes).
     try:
-        thr = float(os.environ.get("WATCHTOWER_PUSH_THRESHOLD_MB", "10"))
+        thr = float(os.environ.get("VIGICORTEX_PUSH_THRESHOLD_MB", "10"))
         stats = push_stats.recent_push_bytes(data_dir, push_stats.DEFAULT_WINDOW_S)
         for ln in push_stats.saturation_lines(stats, thr):
             lines.append(f"  {ln}")
@@ -199,21 +212,24 @@ def fr_report(data_dir: str) -> str:
 
 
 def run_report(data_dir: str) -> str:
-    """Rapport FR + persistance de la baseline (même règle que `digest run`) :
-    diff vs `_last_report.json` stocké, puis le rapport courant est re-stocké.
-    Un run = un rapport, idempotent pour un cron."""
-    import json
+    """Rapport FR + persistance de la baseline MAIL (audit CRITIQUE-8) :
+    diff vs `_last_mail_report.json` stocké, puis le rapport courant est
+    re-stocké. La baseline du digest horaire (`_last_report.json`) n'est
+    JAMAIS touchée ici — elle appartient au digest. Un run = un rapport,
+    idempotent pour un cron."""
     text = fr_report(data_dir)
     # MÊME rapport que celui affiché (hub inclus) : la baseline persistée doit
-    # rester comparable au prochain diff (digest timer ou acteur).
+    # rester comparable au prochain diff (acteur).
     curr = digest.inject_hub(digest.build_report(data_dir))
-    with open(os.path.join(data_dir, "_last_report.json"), "w") as f:
-        json.dump(curr, f)
+    # Écriture atomique (audit MOYEN-12) — jamais de fichier partiel visible
+    # par le digest concurrent.
+    digest.atomic_write_json(
+        os.path.join(data_dir, digest.MAIL_LAST_REPORT_REL), curr)
     return text
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Acteur rapport Watchtower (FR)")
+    ap = argparse.ArgumentParser(description="Acteur rapport VigiCortex (FR)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("report", help="produit le rapport croisé FR")
     p.add_argument("--data-dir", required=True)

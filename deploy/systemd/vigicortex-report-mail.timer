@@ -1,0 +1,13 @@
+[Unit]
+Description=VigiCortex hub — digest périodique par email (quotidien)
+
+[Timer]
+# Quotidien : l'état des lieux complet. report_mail.py ne s'exprime que si
+# quelque chose a changé (voir --always pour forcer) ; la fréquence du timer
+# est l'anti-spam. Ajustable (hourly, weekly...) si besoin.
+OnCalendar=daily
+Persistent=true
+AccuracySec=5min
+
+[Install]
+WantedBy=timers.target

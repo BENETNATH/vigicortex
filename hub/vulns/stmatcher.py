@@ -28,22 +28,36 @@ def _fix(sec, arc):
     return sec or arc
 
 
+def _sev_from_urgency(urgency) -> str | None:
+    """audit HAUT-5 : urgency ST → severity (high/medium/low → homonyme).
+
+    Le ST ne porte pas de CVSS : l'urgency EST le jugement Debian. Seules les
+    urgencies high/medium/low sont mappées ; « unimportant », « not yet
+    assigned » et tout le reste → None (jamais de sévérité inventée).
+    """
+    return {"high": "high", "medium": "medium", "low": "low"}.get(urgency)
+
+
 def _major_minor(ver: str) -> str:
     """'6.1.192-2' → '6.1' (matcher la source ST du noyau par série)."""
     parts = (ver or "").split(".")
     return ".".join(parts[:2]) if len(parts) >= 2 else (ver or "")
 
 
-def classify_release(status, sec, arc, inst, fver) -> str:
+def classify_release(status, sec, arc, inst, fver,
+                     nodsa_reason=None, kernel=False) -> str:
     """Classe une CVE pour une suite (la release target) → catégorie.
 
     Sémantique alignée sur la référence sources de données (vuln-data-sources) :
-    le TEST FIABLE est le vercmp contre la version de correction — le status peut
-    laguer (un paquet à la version security exacte est « fixed » au sens
-    pragmatique même si status=open ; les lots kernel portent leur fix en
-    `repositories.<suite>-security` avec status restant `open`). Le status sert
-    SEULEMENT aux buckets dédiés (wontfix / undetermined / removed) ; le reste se
-    règle par vercmp contre la version de correction (security, sinon archive).
+    le TEST FIABLE est le vercmp contre la version de correction (security,
+    sinon archive) ; le status sert aux buckets dédiés (wontfix / undetermined
+    / removed) ET — audit MOYEN-6 — à l'état « open au niveau du fix » :
+    un paquet installé à la version de correction avec status restant `open`
+    n'a PAS de DSA → PAS « fixed ». Le lot kernel documenté (D25 — le fix est
+    porté en `repositories.<suite>-security`, status restant `open`) est un
+    `kernel` : il tombe en `unfixable-release` ; sinon `nodsa_reason`
+    postponed/ignored → `debian-wont-fix` (décision explicite de ne pas
+    corriger), → `unfixed` (pas encore de DSA).
     """
     if status == "removed":
         return "package-removed"
@@ -61,8 +75,17 @@ def classify_release(status, sec, arc, inst, fver) -> str:
         # pas de version sur la release : corrigé ailleurs (upstream / suite plus
         # récente) si un fixed_version amont existe, sinon nulle part.
         return "unfixable-release" if fver else "unfixed"
-    if vercmp(inst, fix) < 0 and not _lineage_conflict(inst, fix):
+    if vercmp(inst, fix) < 0:
+        if _lineage_conflict(inst, fix):
+            return "fixed"  # la correction est déjà embarquée (autre lignée)
         return "update-available"
+    # vercmp(inst, fix) >= 0 — audit MOYEN-6 : installé à la version de
+    # correction SANS status resolved : pas de DSA, donc pas « fixed ».
+    if status == "open":
+        if kernel:
+            return "unfixable-release"
+        return "debian-wont-fix" if nodsa_reason in ("postponed", "ignored") \
+            else "unfixed"
     return "fixed"
 
 
@@ -142,11 +165,13 @@ def _kernel_vulns(scan: dict, st: dict, suite: str, seen: set) -> list[dict]:
             continue
         seen.add(key)
         cls = classify_release(r.get("status"), r.get("sec"), r.get("arc"),
-                               inst, r.get("fver"))
+                               inst, r.get("fver"),
+                               nodsa_reason=r.get("nodsa_reason"),
+                               kernel=True)
         vulns.append({
             "id": cid,
             "cvss": None,
-            "severity": None,
+            "severity": _sev_from_urgency(r.get("urgency")),  # audit HAUT-5
             "package": pkg,
             "installed": inst,
             "fixed": _fix(r.get("sec"), r.get("arc")),
@@ -159,9 +184,10 @@ def match_debian(scan: dict, st: dict, suite: str) -> list[dict]:
     """scan (build_scan_result) + ST compact → liste de vulns normalisées.
 
     Une vuln = {id, cvss, severity, package, installed, fixed, classification}.
-    cvss/severity restent None pour l'instant (source NVD séparée — suive le
-    spec) : le digest les dérive ou les laisse « unknown ». `package` = le nom
-    SOURCE (le matching ST est keyé par source ; le kernel = source « linux »).
+    cvss reste None (source NVD séparée) ; severity = l'urgency ST mappée
+    (high/medium/low → sévérité, sinon None — audit HAUT-5) : le digest la
+    lit directement ou la laisse « unknown ». `package` = le nom SOURCE (le
+    matching ST est keyé par source ; le kernel = source « linux »).
     """
     vulns: list[dict] = []
     seen: set = set()
@@ -180,12 +206,15 @@ def match_debian(scan: dict, st: dict, suite: str) -> list[dict]:
                 continue
             seen.add(key)
             status = r.get("status")
+            # le lot kernel documenté (D25) = les sources linux / linux-<maj.min>
             cls = classify_release(status, r.get("sec"), r.get("arc"), inst,
-                                   r.get("fver"))
+                                   r.get("fver"),
+                                   nodsa_reason=r.get("nodsa_reason"),
+                                   kernel=src.startswith("linux"))
             vulns.append({
                 "id": cid,
                 "cvss": None,
-                "severity": None,
+                "severity": _sev_from_urgency(r.get("urgency")),  # audit HAUT-5
                 "package": src,
                 "installed": inst,
                 "fixed": _fix(r.get("sec"), r.get("arc")),
@@ -226,7 +255,9 @@ def match_ubuntu(scan: dict, oval: dict, codename: str) -> list[dict]:
             vulns.append({
                 "id": cve,
                 "cvss": None,
-                "severity": None,
+                # audit HAUT-5 : severity du <metadata> OVAL (absente dans les
+                # caches anciens → None)
+                "severity": r.get("sev"),
                 "package": name,
                 "installed": inst,
                 "fixed": sec,

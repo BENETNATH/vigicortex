@@ -1,4 +1,4 @@
-"""Watchtower analysis sensor — structured analysis of what the clients provide.
+"""VigiCortex analysis sensor — structured analysis of what the clients provide.
 
 Per host under <data_dir>/<host>/:
   - vuls.latest.json      → CVE triage, Debian-aware (version comparison, not
@@ -23,7 +23,7 @@ run, for diffs). Sections:
   hub:        loki / enrollment / gateway readiness + freshness of the native
               CVE caches (ST + OVAL) + hub disks
 
-Pure stdlib — runs as the `watchtower` user under systemd (15 min timer).
+Pure stdlib — runs as the `vigicortex` user under systemd (15 min timer).
 Never blocks the pipeline: each section degrades to status='error' instead of
 raising. Query functions are injectable for tests (no network in CI).
 """
@@ -34,6 +34,7 @@ import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import time
 import urllib.error
@@ -43,10 +44,21 @@ from collections import Counter
 from datetime import datetime, timezone
 
 DEFAULT_LOKI = "http://127.0.0.1:8794"
-DEFAULT_ENROLL = "http://127.0.0.1:8790"
+DEFAULT_ENROLL = "https://127.0.0.1:8790"  # audit HAUT-3 : canal TLS (CA labo)
 
 SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "unknown": 9}
 VERDICT_ORDER = {"aucun": 0, "bruit": 1, "attention": 2, "alerte": 3, "info": 4}
+
+# Dossiers INTERNES du data-dir écrits par le hub (audit HAUT-10) : ce sont
+# des briques du hub, JAMAIS des cibles. Prédicat partagé `is_target_dir`
+# (imports via sys.path : analyze est stdlib-only en top-level, aucun cycle).
+IGNORED_DIR_NAMES = ("analysis", "alerts")
+
+
+def is_target_dir(name: str) -> bool:
+    """True si `name` est un dossier de CIBLE du data-dir (ni un cache
+    préfixé `_…`, ni un dossier interne du hub)."""
+    return not name.startswith("_") and name not in IGNORED_DIR_NAMES
 
 # Fenêtres des signaux de logs (secondes).
 WINDOW_4H = 4 * 3600
@@ -289,7 +301,10 @@ SIGNALS = [
      [(0, "aucun"), (5, "attention")]),
     ("sudo_failure", 'job="loki.source.journal.journal"', '|~ "incorrect password attempts"',
      [(0, "aucun"), (5, "bruit")]),
-    ("app_error", 'app!=""', '|~ "Traceback (most recent call last)"',
+    # Audit MOYEN-11 : match EXACT LogQL (`|=`) — le littéral ne contient
+    # aucune classe de caractères regex : le `|~` n'apportait que du risque
+    # (Loki évalue le pattern en regex) sans bénéfice.
+    ("app_error", 'app!=""', '|= "Traceback (most recent call last)"',
      [(0, "aucun"), (20, "bruit"), (200, "attention")]),
     ("enospc", 'job="loki.source.journal.journal"', '|= "No space left on device"',
      [(0, "aucun")]),
@@ -341,7 +356,7 @@ def hub_section(probe, parse_df, disk_alerts, data_dir, now) -> dict:
 
     D25 : le serveur Vuls est retiré — la sonde 8791 est remplacée par la
     fraîcheur des caches de données (data_dir/_cve/ : st.json +
-    oval_<codename>.json), peuplés par watchtower-vulns-data-refresh (swap
+    oval_<codename>.json), peuplés par vigicortex-vulns-data-refresh (swap
     atomique : le mtime est le témoin du dernier fetch réussi) :
     - ok      : tous les caches présents, âge ≤ max_age ;
     - stale   : au moins un cache présent, âge > max_age ;
@@ -392,8 +407,16 @@ def hub_section(probe, parse_df, disk_alerts, data_dir, now) -> dict:
 
 
 def _default_probe(url: str):
+    # Canal enrollment en TLS (audit HAUT-3) : https exige le CA du labo
+    # (VIGICORTEX_TLS_CA, défaut /opt/vigicortex/hub/tls/vc-ca.crt — généré
+    # par deploy/hub-deploy.sh). Jamais d'insecure context.
+    ctx = None
+    if url.startswith("https://"):
+        ctx = ssl.create_default_context(
+            cafile=os.environ.get("VIGICORTEX_TLS_CA",
+                                  "/opt/vigicortex/hub/tls/vc-ca.crt"))
     try:
-        with urllib.request.urlopen(url, timeout=5) as r:
+        with urllib.request.urlopen(url, timeout=5, context=ctx) as r:
             return r.status, ""
     except urllib.error.HTTPError as e:
         return e.code, str(e)
@@ -404,7 +427,7 @@ def build_report(data_dir: str, now_ns: int, now_ts: float,
                  query_count=None, query_lines=None, probe=None) -> dict:
     hosts = {}
     for name in sorted(os.listdir(data_dir)):
-        if name.startswith("_") or not os.path.isdir(os.path.join(data_dir, name)):
+        if not is_target_dir(name) or not os.path.isdir(os.path.join(data_dir, name)):
             continue
         hosts[name] = {
             "cve": cve_section(os.path.join(data_dir, name)),
@@ -545,7 +568,7 @@ def main(argv=None) -> int:
     def probe(key, url_path):
         base = {"loki": args.loki_url,
                 "enrollment": args.enroll_url,
-                "gateway": os.environ.get("WATCHTOWER_GATEWAY_URL",
+                "gateway": os.environ.get("VIGICORTEX_GATEWAY_URL",
                                           "http://127.0.0.1:8792")}[key]
         return _default_probe(base.rstrip("/") + url_path)
 

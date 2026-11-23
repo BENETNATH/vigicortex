@@ -1,15 +1,15 @@
-# Watchtower — déploiement du hub
+# VigiCortex — déploiement du hub
 
-Le hub tourne sur la VM Hermes IGBMC (2 CPU / 8 Go / 59 Go). Périmètre **pro/IGBMC uniquement**.
+Le hub tourne sur la VM du hub (2 CPU / 8 Go / 59 Go). Périmètre **pro uniquement**.
 
 ## Architecture (rappel)
 
 ```
- CIBLES IGBMC (labo)                  HUB (VM Hermes)
+ CIBLES (labo)                  HUB (VM Hermes)
  ┌─────────────────────┐   push    ┌─────────────────────────────────────┐
  │ collect.sh (timer)  │ ────────► │ 8790 enrollment (token/cible)       │
  │  - état services    │           │ 8792 gateway nginx (auth basic)     │
- │  - inventaire dpkg  │           │   /loki  → wt-loki (127.0.0.1)      │
+ │  - inventaire dpkg  │           │   /loki  → vc-loki (127.0.0.1)      │
  │ Alloy (logs)        │ ────────► │ Loki 8794                          │
  │ (journal/fichiers/  │           │ (hub-local uniquement)              │
  │  containers docker) │           │                                    │
@@ -109,13 +109,13 @@ Le script est **idempotent** (re-lançable : pull + up + enable). Il :
 
 1. vérifie les prérequis (docker + compose, git, python3, openssl, curl)
    et les **installe via apt** s'ils manquent (mode root, Debian —
-   VM IGBMC minimale sans python3-venv ni pip) ; testé par
+   VM minimale sans python3-venv ni pip) ; testé par
    `deploy/test_prereqs.sh`
-2. crée l'utilisateur système `watchtower`
-3. clone/pull le repo dans `/opt/watchtower`
+2. crée l'utilisateur système `vigicortex`
+3. clone/pull le repo dans `/opt/vigicortex`
 4. crée le venv python (fastapi, uvicorn, httpx)
 5. génère les secrets : htpasswd gateway
-   → `/root/watchtower-hub-secrets.env` (mode 600, **hors git**)
+   → `/root/vigicortex-hub-secrets.env` (mode 600, **hors git**)
 6. lance le stack compose (loki, gateway — D22 : Kuma retiré, D25 : Vuls retiré)
 7. installe les unités systemd (enrollment, digest horaire, vulns-detect
    15 min, vulns-data-refresh 24 h, analyse structurée 15 min, rétention
@@ -124,7 +124,7 @@ Le script est **idempotent** (re-lançable : pull + up + enable). Il :
    les timers)
 
 **Données CVE (moteur natif, D25)** : au 1ᵉʳ run, le timer
-`watchtower-vulns-data-refresh` télécharge les données focalisées (Security
+`vigicortex-vulns-data-refresh` télécharge les données focalisées (Security
 Tracker Debian compacté ~16 Mo + OVAL Ubuntu par codename ~2 Mo/release) dans
 `hub/vulns/data/` et les refresh ensuite toutes les 24 h (par source,
 `max_age` ~24 h). Un fetch mort garde le cache existant — la détection ne
@@ -132,10 +132,10 @@ s'arrête jamais à cause d'une source momentanément indisponible.
 
 ## Secrets
 
-Tout est dans `/root/watchtower-hub-secrets.env` (mode 600) :
+Tout est dans `/root/vigicortex-hub-secrets.env` (mode 600) :
 
-- `WATCHTOWER_HUB` / `WATCHTOWER_LOKI_URL` — URLs hub pour les cibles
-- `WATCHTOWER_LOKI_USER/PASS` — credentials gateway (à transmettre aux
+- `VIGICORTEX_HUB` / `VIGICORTEX_LOKI_URL` — URLs hub pour les cibles
+- `VIGICORTEX_LOKI_USER/PASS` — credentials gateway (à transmettre aux
   cibles à l'enrollment ; seul usage réseau du hub par les cibles)
 
 Le hub n'expose **aucun** service sensible dans ces secrets : la détection
@@ -147,7 +147,7 @@ par l'acteur.
 ## Ajouter une cible (enrollment)
 
 Le mode principal est le **bootstrap one-shot** : l'utilisateur normal copie/
-colle le contenu de `client/watchtower-bootstrap.sh` sur la cible (nano →
+colle le contenu de `client/vigicortex-bootstrap.sh` sur la cible (nano →
 coller → `bash -n` → lancer), **un seul `sudo` demandé**, aucun repo ni
 OAuth sur la cible. Le script embarque les fichiers client (contrôle
 sha256), fait l'enrollment non-interactif, installe Alloy (logs) et le
@@ -155,13 +155,13 @@ timer du collecteur, puis pousse le premier état.
 
 ```bash
 # sur la cible (utilisateur normal, un seul sudo demandé) :
-nano ~/watchtower-bootstrap.sh   # coller tout le contenu du fichier
-bash -n ~/watchtower-bootstrap.sh
-WATCHTOWER_GW_PASS='<secrets WATCHTOWER_LOKI_PASS>' bash ~/watchtower-bootstrap.sh
+nano ~/vigicortex-bootstrap.sh   # coller tout le contenu du fichier
+bash -n ~/vigicortex-bootstrap.sh
+VIGICORTEX_GW_PASS='<secrets VIGICORTEX_LOKI_PASS>' bash ~/vigicortex-bootstrap.sh
 ```
 
 Variante sans rien copier (depuis le hub) :
-`ssh <user>@<cible> 'bash -s' < /opt/watchtower/client/watchtower-bootstrap.sh`
+`ssh <user>@<cible> 'bash -s' < /opt/vigicortex/client/vigicortex-bootstrap.sh`
 
 Sur le **hub** :
 
@@ -180,7 +180,7 @@ curl -s -X POST http://127.0.0.1:8790/enroll/<id>/revoke
 Le token est détruit (le push renvoie 401, l'hôte sort de l'inventaire).
 Pour la retrouver, la cible doit se ré-enregistrer (nouveau token).
 
-Après approbation, la cible reçoit son token, écrit `/etc/watchtower/agent.conf`
+Après approbation, la cible reçoit son token, écrit `/etc/vigicortex/agent.conf`
 (mode 600) et pousse son inventaire OS. Le collecteur (timer systemd sur la
 cible, 15 min) pousse ensuite **état + inventaire de paquets dpkg** ;
 Alloy pousse les logs. La détection CVE de cet inventaire se fait côté hub
@@ -218,8 +218,8 @@ offset file dans `storage_path`) : au restart d'Alloy il reprend à l'offset,
 un backfill one-shot n'arrive que si une source est ajoutée pour la
 première fois — les logs déjà lus ne sont jamais re-poussés. Pour ajouter
 une source sur une cible déjà enrollée, on re-génère la config Alloy
-(même sélection que l'enrollment) — voir `client/watchtower-bootstrap.sh`
-fonction `install_alloy` / template `client/alloy/watchtower-alloy.hcl`.
+(même sélection que l'enrollment) — voir `client/vigicortex-bootstrap.sh`
+fonction `install_alloy` / template `client/alloy/vigicortex-alloy.hcl`.
 
 ## Rapports & alertes (Hermes)
 
@@ -227,7 +227,7 @@ L'acteur croise digest + santé hub (analyse 15 min) et produit un
 rapport **FR** :
 
 ```bash
-cd /opt/watchtower/hub
+cd /opt/vigicortex/hub
 enrollment/.venv/bin/python report/actor.py report --data-dir data
 ```
 
@@ -240,42 +240,42 @@ enrollment/.venv/bin/python report/actor.py report --data-dir data
 
 ```bash
 # État du stack (2 conteneurs : loki + gateway, + 6 timers/services systemd)
-docker ps --filter name=wt-
-systemctl is-active watchtower-enrollment \
-  watchtower-digest.timer watchtower-vulns-detect.timer \
-  watchtower-vulns-data-refresh.timer \
-  watchtower-analyze.timer watchtower-retention.timer
+docker ps --filter name=vc-
+systemctl is-active vigicortex-enrollment \
+  vigicortex-digest.timer vigicortex-vulns-detect.timer \
+  vigicortex-vulns-data-refresh.timer \
+  vigicortex-analyze.timer vigicortex-retention.timer
 
 # Dernier rapport digest (baseline) + rapport FR de l'acteur
-cat /opt/watchtower/hub/data/_last_report.json
-/opt/watchtower/hub/enrollment/.venv/bin/python /opt/watchtower/hub/report/actor.py \
-  report --data-dir /opt/watchtower/hub/data
+cat /opt/vigicortex/hub/data/_last_report.json
+/opt/vigicortex/hub/enrollment/.venv/bin/python /opt/vigicortex/hub/report/actor.py \
+  report --data-dir /opt/vigicortex/hub/data
 
 # Dernier run de détection CVE (statut par cible : ok / no-inventory /
 # unsupported-os / server-error) — relance manuelle :
-/opt/watchtower/hub/enrollment/.venv/bin/python /opt/watchtower/hub/vulns/detect.py \
-  --data-dir /opt/watchtower/hub/data
-systemctl start watchtower-vulns-detect && journalctl -u watchtower-vulns-detect --no-pager | tail
+/opt/vigicortex/hub/enrollment/.venv/bin/python /opt/vigicortex/hub/vulns/detect.py \
+  --data-dir /opt/vigicortex/hub/data
+systemctl start vigicortex-vulns-detect && journalctl -u vigicortex-vulns-detect --no-pager | tail
 
 # Analyse structurée (triage CVE Debian-aware + signaux logs + fraîcheur) :
-# latest.json est 640 watchtower:watchtower — lecture hermes via `sg watchtower`
-sg watchtower -c 'cat /opt/watchtower/hub/data/analysis/latest.json'
-systemctl start watchtower-analyze && journalctl -u watchtower-analyze --no-pager | tail
+# latest.json est 640 vigicortex:vigicortex — lecture hermes via `sg vigicortex`
+sg vigicortex -c 'cat /opt/vigicortex/hub/data/analysis/latest.json'
+systemctl start vigicortex-analyze && journalctl -u vigicortex-analyze --no-pager | tail
 
 # Prévisualiser la rétention avant purge (rien n'est supprimé) :
-/opt/watchtower/hub/enrollment/.venv/bin/python /opt/watchtower/hub/enrollment/retention.py \
-  --data-dir /opt/watchtower/hub/data --dry-run
+/opt/vigicortex/hub/enrollment/.venv/bin/python /opt/vigicortex/hub/enrollment/retention.py \
+  --data-dir /opt/vigicortex/hub/data --dry-run
 
 # Santé des briques du hub (l'acteur le fait déjà ; en direct)
 # → section hub de data/analysis/latest.json (sondes loki/enrollment/gateway)
 
 # Données CVE (moteur natif, D25) : caches ST + OVAL (petits, refresh 24 h)
-ls -lah /opt/watchtower/hub/vulns/data/   # de.json.gz (~16 Mo) + *.oval (par codename)
+ls -lah /opt/vigicortex/hub/vulns/data/   # de.json.gz (~16 Mo) + *.oval (par codename)
 # le timer les refresh ; un fetch mort garde le cache (fraîcheur = age_s)
-systemctl status watchtower-vulns-data-refresh.timer --no-pager
+systemctl status vigicortex-vulns-data-refresh.timer --no-pager
 
 # détection : moteur natif (le job detect.py lit l'inventaire + les caches)
-systemctl status watchtower-vulns-detect.service --no-pager
+systemctl status vigicortex-vulns-detect.service --no-pager
 
 # Logs d'une cible dans Loki (via l'API locale 8794, timestamps ns absolus)
 curl -s -G http://127.0.0.1:8794/loki/api/v1/query_range \
@@ -289,14 +289,14 @@ curl -s http://127.0.0.1:8790/inventory
 # Bande passante : volume push récent par cible (anti-saturation)
 # Les cibles ne re-poussent l'inventaire paquets QUE s'il a changé
 # (empreinte locale) ; state/disk (petits) partent à chaque run de 15 min.
-/opt/watchtower/hub/enrollment/.venv/bin/python /opt/watchtower/hub/report/push_stats.py \
-  --data-dir /opt/watchtower/hub/data --window 3600
+/opt/vigicortex/hub/enrollment/.venv/bin/python /opt/vigicortex/hub/report/push_stats.py \
+  --data-dir /opt/vigicortex/hub/data --window 3600
 #   --json pour l'analyse ; sortie lisible + ⚠ si un host dépasse le seuil
-#   (WATCHTOWER_PUSH_THRESHOLD_MB, défaut 10 Mo/1 h ; au-delà, l'acteur
+#   (VIGICORTEX_PUSH_THRESHOLD_MB, défaut 10 Mo/1 h ; au-delà, l'acteur
 #    ajoute une ligne « bande passante » au rapport RC)
 
 # Revoyer un secret cible (jamais dans les logs/bot : fichier 600)
-cat /root/watchtower-hub-secrets.env
+cat /root/vigicortex-hub-secrets.env
 ```
 
 ## Mise à jour
@@ -304,7 +304,7 @@ cat /root/watchtower-hub-secrets.env
 **Hub** (action utilisateur) :
 
 ```bash
-cd /opt/watchtower && sudo git pull && sudo bash deploy/hub-deploy.sh
+cd /opt/vigicortex && sudo git pull && sudo bash deploy/hub-deploy.sh
 ```
 
 Le deploy est idempotent : compose (images pinnées), venv,
@@ -313,10 +313,10 @@ sans ce redémarrage, un pull qui change `hub/` laisserait l'ancien code en
 mémoire et le live divergerait du repo (fix `d1e984e`).
 
 **Cibles** : **rien à faire** — chaque cible tire son client du hub toutes
-les 15 min (`watchtower-sync.timer` : `GET /client/manifest` puis, seulement
+les 15 min (`vigicortex-sync.timer` : `GET /client/manifest` puis, seulement
 si l'empreinte (rev) a changé, téléchargement change-only des fichiers,
 vérification sha256, swap atomique, suppression des fichiers sortis de
-l'arbre, `/etc/watchtower/client-lastgood` conservé). Une évolution du
+l'arbre, `/etc/vigicortex/client-lastgood` conservé). Une évolution du
 `client/` du repo est donc effective sur les cibles en ≤ 15 min, sans aucun
 script jetable (le push-only reste intact : la cible ne fait que des GET
 sortants avec son token).
@@ -325,12 +325,12 @@ Diagnostic et rollback :
 
 ```bash
 # cible : timer actif + état de sync (ligne 1 = rev appliqué)
-systemctl is-active watchtower-sync.timer
-sudo head -1 /etc/watchtower/client-sync.state
+systemctl is-active vigicortex-sync.timer
+sudo head -1 /etc/vigicortex/client-sync.state
 
 # cible : run manuel — « client à jour (rev … ) » si rien n'a changé ;
 # sinon journalise téléchargements/installations/suppressions
-sudo bash /opt/watchtower/client/watchtower-sync.sh
+sudo bash /opt/vigicortex/client/vigicortex-sync.sh
 
 # hub : rev de l'arbre servi (token d'une cible approuvée requis)
 curl -s -H "Authorization: Bearer ${TOKEN}" \
@@ -339,11 +339,11 @@ curl -s -H "Authorization: Bearer ${TOKEN}" \
 
 # rollback manuel : restaure l'arbre client précédent (avant le dernier sync
 # qui a changé quelque chose) ; le timer reprendra ensuite la main
-sudo cp -a /etc/watchtower/client-lastgood/. /opt/watchtower/client/
+sudo cp -a /etc/vigicortex/client-lastgood/. /opt/vigicortex/client/
 ```
 
 Les données (stockage Loki, données CVE focalisées, inventaires) sont en
-volumes docker persistants + `/opt/watchtower/hub/data` : survivent au
+volumes docker persistants + `/opt/vigicortex/hub/data` : survivent au
 re-déploiement.
 
 ## Rétention (ne pas laisser les données s'accumuler)
@@ -356,17 +356,17 @@ Trois surfaces, trois mécanismes :
   écrit un fichier horodaté **en plus** de `<type>.latest.json`. La purge est
   **au moment de l'écriture** (le handler `/report` appelle
   `retention.prune_host_history`, best effort, ne bloque jamais un push) +
-  un **timer horaire** `watchtower-retention` (filet de sécurité pour les
-  cibles qui ne poussent plus). Fenêtre : `WATCHTOWER_RETENTION_DAYS`
+  un **timer horaire** `vigicortex-retention` (filet de sécurité pour les
+  cibles qui ne poussent plus). Fenêtre : `VIGICORTEX_RETENTION_DAYS`
   (défaut 7 j, aligné Loki).
 - **Snapshots CVE `data/<host>/vuls-<ts>.json`** (un fichier par scan,
   **change-only** : écrit uniquement si le résultat a changé) : purgés par le
-  même timer `watchtower-retention` (qui tourne root) **et bornés à N≈5 par
+  même timer `vigicortex-retention` (qui tourne root) **et bornés à N≈5 par
   cible** (`prune_vulns_snapshots`, en plus de la purge par âge) — D25 : plus
   de results bruts Vuls (fin de `-to-localfile`).
 
 **Invariants** : `*.latest.json`, `_last_report.json`, `baseline.json`,
-`watchtower.db` ne sont **jamais** supprimés ; la purge porte sur
+`vigicortex.db` ne sont **jamais** supprimés ; la purge porte sur
 l'horodatage du **nom de fichier** (UTC), pas le mtime. Le job de détection
 n'écrit un `vuls-<ts>.json` qu'**uniquement si le résultat a changé**
 (change-only) ; au-delà de N≈5 par cible, les plus anciens sont purgés.
@@ -375,7 +375,7 @@ n'écrit un `vuls-<ts>.json` qu'**uniquement si le résultat a changé**
 # vérifier ce qui serait purgé (rien n'est supprimé) :
 enrollment/.venv/bin/python enrollment/retention.py --data-dir data --dry-run
 # forcer une purge maintenant :
-systemctl start watchtower-retention
+systemctl start vigicortex-retention
 ```
 
 ## Sécurité (points clés)

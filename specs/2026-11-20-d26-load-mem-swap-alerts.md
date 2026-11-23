@@ -27,9 +27,9 @@ qu'un second notifieur — une seule boucle, un seul email consolidé
 | mémoire  | 90 % utilisée        | 95 % utilisée          |
 | swap     | 50 % utilisée        | 90 % utilisée          |
 
-Env : `WATCHTOWER_LOAD_WARN_FACTOR` (2.0), `WATCHTOWER_LOAD_CRIT_FACTOR`
-(4.0), `WATCHTOWER_MEM_WARN_PCT` (90), `WATCHTOWER_MEM_CRIT_PCT` (95),
-`WATCHTOWER_SWAP_WARN_PCT` (50), `WATCHTOWER_SWAP_CRIT_PCT` (90).
+Env : `VIGICORTEX_LOAD_WARN_FACTOR` (2.0), `VIGICORTEX_LOAD_CRIT_FACTOR`
+(4.0), `VIGICORTEX_MEM_WARN_PCT` (90), `VIGICORTEX_MEM_CRIT_PCT` (95),
+`VIGICORTEX_SWAP_WARN_PCT` (50), `VIGICORTEX_SWAP_CRIT_PCT` (90).
 
 **load15 et non load1** : le lissé 15 min évite le flapping (un apt de 2 min
 fait un pic load1, pas un incident ; load15 ne bouge pas).
@@ -72,7 +72,7 @@ continue d'évaluer mémoire et swap.
 - critical → envoi immédiat, jamais gated, audit `reviewed_by: "direct"`.
 - levées → envoi direct (info), retirées de l'état une fois livrées.
 - Un run mixte (disque warn + charge warn) = **un seul item** portant les
-  deux lignes ; subject : `[watchtower] disque + santé : N alerte(s) /
+  deux lignes ; subject : `[vigicortex] disque + santé : N alerte(s) /
   M levée(s) — hosts`.
 
 ## État (fichier conservé)

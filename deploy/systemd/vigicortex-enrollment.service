@@ -1,0 +1,52 @@
+[Unit]
+Description=VigiCortex hub — enrollment & ingestion (FastAPI, port 8790)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Le hub n'a AUCUN credential vers les cibles : il ne fait que recevoir leurs pushes.
+# L'ingestion est authentifiée par token par cible (délivré à l'approbation).
+User=vigicortex
+Group=vigicortex
+# 027 : les fichiers data/ (inventaires cibles, DB, baseline) restent
+# lisibles/écratables par le groupe — l'acteur Hermes y opère en lecture.
+UMask=027
+WorkingDirectory=/opt/vigicortex/hub/enrollment
+Environment=VIGICORTEX_DB=/opt/vigicortex/hub/data/vigicortex.db
+Environment=VIGICORTEX_DATA_DIR=/opt/vigicortex/hub/data
+# Secret des routes admin d'enrollment (audit CRITIQUE-1) : fichier 600
+# généré par deploy/hub-deploy.sh (openssl rand -hex 32, idempotent).
+# Le tiret « - » : l'unité démarre sans le fichier (routes admin 403,
+# le reste du service tourne) — jamais d'échec de boot pour cause de
+# secret absent.
+EnvironmentFile=-/opt/vigicortex/hub/admin-secret.env
+# Arbre client servi en pull aux cibles approuvées (GET /client/manifest,
+# /client/file) — le client se met à jour tout seul depuis le hub, sans
+# script jetable par cible (le hub reste push-only : aucune connexion
+# entrante sur les cibles).
+Environment=VIGICORTEX_CLIENT_DIR=/opt/vigicortex/client
+# Reconcile gateway (spec 2026-11-23 gateway-log-hardening) : à chaque
+# approve/revoke, l'app écrit ce trigger — le path unit root
+# (vigicortex-gateway-reconcile.path) le regarde et déclenche le oneshot
+# reconcile + reload de la gateway (ré-synchronisation événementielle ; le
+# timer périodique est le filet). L'état last-known-good du reconcile sert
+# de repli à la gate IP des routes à token cible (D-S4).
+Environment=VIGICORTEX_RECONCILE_TRIGGER=/opt/vigicortex/hub/gateway/.reconcile-trigger
+Environment=VIGICORTEX_GATEWAY_STATE=/opt/vigicortex/hub/gateway/.reconcile-state.json
+# Canal enrollment en TLS natif uvicorn (audit HAUT-3) : certificat + CA
+# générés par deploy/hub-deploy.sh sous /opt/vigicortex/hub/tls/ (idempotent,
+# SAN = IP + hostname du hub). Les cibles vérifient contre le CA épinglé
+# (embarqué par le bootstrap) — jamais de -k.
+ExecStart=/opt/vigicortex/hub/enrollment/.venv/bin/uvicorn enroll:app --host 0.0.0.0 --port 8790 --ssl-certfile /opt/vigicortex/hub/tls/vc-hub.crt --ssl-keyfile /opt/vigicortex/hub/tls/vc-hub.key
+Restart=always
+RestartSec=5
+# Isolation
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/vigicortex/hub/data
+
+[Install]
+WantedBy=multi-user.target

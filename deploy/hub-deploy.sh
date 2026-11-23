@@ -1,26 +1,27 @@
 #!/usr/bin/env bash
-# Watchtower — déploiement du HUB sur la VM Hermes (IGBMC, périmètre pro).
+# VigiCortex — déploiement du HUB sur la VM Hermes (périmètre pro).
 # Idempotent : re-lançable sans risque (pull, compose up, enable systemd).
 #
 # Ce que le script fait :
 #   1. prérequis (docker + compose, git, python3, openssl, curl) —
 #      auto-installés via apt si manquants, en mode root sur Debian
-#   2. utilisateur système `watchtower`
-#   3. clone/pull du repo dans /opt/watchtower
+#   2. utilisateur système `vigicortex`
+#   3. clone/pull du repo dans /opt/vigicortex
 #   4. venv enrollment + digest (requirements.txt)
 #   5. credentials gateway (htpasswd aléatoire, HORS git) + secrets pour les cibles
 #   6. capteurs compose : Loki, gateway nginx (D22 : Kuma retiré ; D25 : Vuls retiré)
-#   7. unités systemd : enrollment (8790) + digest horaire
+#   7. unités systemd : enrollment (8790) + digest horaire + reconcile gateway
+#      (allowlist IP + htpasswd par cible — spec 2026-11-23 gateway-log-hardening)
 #   8. smoke tests de bout en bout
 #
 # Le HUB n'a AUCUN credential vers les cibles (modèle push, anti-propagation).
-# Les secrets générés vont dans /root/watchtower-hub-secrets.env (mode 600).
+# Les secrets générés vont dans /root/vigicortex-hub-secrets.env (mode 600).
 set -euo pipefail
 
-WT_HOME="${WATCHTOWER_HOME:-/opt/watchtower}"
-REPO="${WATCHTOWER_REPO:-https://github.com/BENETNATH/watchtower.git}"
-WT_USER="watchtower"
-SECRETS_FILE="${WATCHTOWER_SECRETS:-/root/watchtower-hub-secrets.env}"
+WT_HOME="${VIGICORTEX_HOME:-/opt/vigicortex}"
+REPO="${VIGICORTEX_REPO:-https://github.com/BENETNATH/vigicortex.git}"
+WT_USER="vigicortex"
+SECRETS_FILE="${VIGICORTEX_SECRETS:-/root/vigicortex-hub-secrets.env}"
 
 log() { echo "[deploy] $*"; }
 die() { echo "[deploy] FAIL: $*" >&2; exit 1; }
@@ -44,7 +45,7 @@ IS_ROOT=0
 
 # ---------------------------------------------------------------- 1. prérequis
 # Besoins du hub : docker (+ plugin compose), git, python3 (avec venv),
-# openssl, curl. Sur une VM Debian minimale (IGBMC), python3-venv, pip et
+# openssl, curl. Sur une VM Debian minimale (labo), python3-venv, pip et
 # git peuvent manquer : en mode root, le script installe ce qui manque
 # via apt (liste fixe, aucun dépôt tiers). En mode non-root (tests/CI),
 # tout doit déjà être présent.
@@ -99,6 +100,14 @@ fi
 # nouvelles non installées, alors que le pull était à jour).
 SELF_SHA="$(sha256sum "$0" 2>/dev/null | awk '{print $1}')"
 if [[ -d "$WT_HOME/.git" ]]; then
+  # CA labo câblée dans le tree client (étape 5 : client/vigicortex-ca.crt +
+  # bootstrap régénéré) : ces deux fichiers sont SALES pour git et feraient
+  # échouer un pull --ff-only. On les restaure avant le pull ; l'étape 5
+  # recâble la CA immédiatement après (le CA lui-même vit HORS git, dans
+  # hub/tls/).
+  if [[ -d "$WT_HOME/hub/tls" ]]; then
+    git -C "$WT_HOME" checkout -- client/vigicortex-ca.crt client/vigicortex-bootstrap.sh 2>/dev/null || true
+  fi
   git -C "$WT_HOME" pull --ff-only
 else
   mkdir -p "$(dirname "$WT_HOME")"
@@ -132,39 +141,136 @@ HUB_IP="$(ip -4 -o route get 1 2>/dev/null | awk '{print $7; exit}')"
 [[ -n "$HUB_IP" ]] || HUB_IP="$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -vE '^127\.|^172\.(1[6-9]|2[0-9]|3[0-1])\.' | head -n1)"
 [[ -n "$HUB_IP" ]] || die "IP du hub non détectée (ip route / hostname -I)"
 
-# gateway (route /loki uniquement) : mot de passe aléatoire, conservé aux re-runs
-if [[ -f gateway/htpasswd ]]; then
-  GW_CREATED=0
+# ---- secret admin enrollment (audit CRITIQUE-1) ---------------------------
+# 600, HORS git, idempotent : sans lui les routes admin (/pending,
+# /approve, …) répondent 403 (le service tourne quand même —
+# EnvironmentFile=-). Rotation = régénérer ce fichier + restart.
+ADMIN_ENV="$WT_HOME/hub/admin-secret.env"
+if [[ -f "$ADMIN_ENV" ]]; then
+  log "secret admin enrollment conservé ($ADMIN_ENV)"
 else
-  GW_PASS="$(openssl rand -base64 18)"
-  printf '%s\n' "vuls:$(openssl passwd -apr1 "$GW_PASS")" > gateway/htpasswd
-  chmod 600 gateway/htpasswd
-  GW_CREATED=1
+  printf 'VIGICORTEX_ADMIN_SECRET=%s\n' "$(openssl rand -hex 32)" > "$ADMIN_ENV"
+  log "secret admin enrollment généré ($ADMIN_ENV, mode 600)"
+fi
+chmod 600 "$ADMIN_ENV"
+
+# ---- canal enrollment TLS (audit HAUT-3) ------------------------------------
+# CA labo + certificat serveur, idempotents, HORS git (hub/tls/). SAN = IP
+# réseau + hostname du hub. Idempotent : si les clés sont là, rien n'est
+# régénéré (rotation = supprimer hub/tls/ + re-déploiement + re-bootstrap des
+# cibles — le CA est épinglé côté cible, il ne converge pas par le sync).
+TLS_DIR="$WT_HOME/hub/tls"
+HUB_HOST="$(hostname)"
+if [[ ! -f "$TLS_DIR/vc-ca.key" || ! -f "$TLS_DIR/vc-hub.key" ]]; then
+  mkdir -p "$TLS_DIR"
+  openssl req -x509 -newkey rsa:4096 -nodes -days 3650 \
+    -keyout "$TLS_DIR/vc-ca.key" -out "$TLS_DIR/vc-ca.crt" \
+    -subj "/CN=VigiCortex Lab CA" >/dev/null 2>&1
+  openssl req -newkey rsa:2048 -nodes \
+    -keyout "$TLS_DIR/vc-hub.key" -out "$TLS_DIR/vc-hub.csr" \
+    -subj "/CN=$HUB_HOST" >/dev/null 2>&1
+  openssl x509 -req -in "$TLS_DIR/vc-hub.csr" -CA "$TLS_DIR/vc-ca.crt" \
+    -CAkey "$TLS_DIR/vc-ca.key" -CAcreateserial -out "$TLS_DIR/vc-hub.crt" \
+    -days 825 \
+    -extfile <(printf '[v3]\nsubjectAltName = IP:%s,DNS:%s,DNS:localhost\n' \
+      "$HUB_IP" "$HUB_HOST") >/dev/null 2>&1
+  rm -f "$TLS_DIR/vc-hub.csr" "$TLS_DIR/vc-ca.srl"
+  log "canal TLS généré : CA + certificat hub (hub/tls/, SAN $HUB_IP / $HUB_HOST)"
+fi
+chmod 600 "$TLS_DIR/vc-ca.key" "$TLS_DIR/vc-hub.key"
+chmod 644 "$TLS_DIR/vc-ca.crt" "$TLS_DIR/vc-hub.crt"
+# Le bootstrap embarque le CA (bloc sha256-vérifié) : câbler le CA labo dans
+# le tree client + régénérer le bootstrap si le CA a changé. (Le repo embarque
+# un PLACEHOLDER : tant que cette étape n'a pas tourné, tout TLS échoue
+# proprement côté cible — fail-closed.)
+CA_CHANGED=0
+cmp -s "$TLS_DIR/vc-ca.crt" "$WT_HOME/client/vigicortex-ca.crt" 2>/dev/null || CA_CHANGED=1
+cp "$TLS_DIR/vc-ca.crt" "$WT_HOME/client/vigicortex-ca.crt"
+if [[ "$CA_CHANGED" == "1" ]]; then
+  (cd "$WT_HOME" && python3 client/regen_bootstrap.py)
+  log "CA labo câblée dans le bootstrap (client/vigicortex-ca.crt + vigicortex-bootstrap.sh régénérés)"
 fi
 
+# ---- gateway (spec 2026-11-23 gateway-log-hardening, option A) -------------
+# La protection du /loki est en DEUX COUCHES :
+#   1. allowlist IP des cibles approuvées (résolues par le reconcile gateway,
+#      systemd oneshot root + path trigger + timer 5 min) — deny all sinon ;
+#   2. basic auth par cible : une entrée $6$ sha512_crypt par cible approuvée
+#      (générée à l'approbation, livrée via /poll), htpasswd régénéré par le
+#      reconcile.
+# Le SEED partagé `vuls` (mot de passe du bootstrap) reste le gate du
+# bootstrap one-shot : une cible ne connaît son identité propre qu'APRÈS
+# approbation, or le bootstrap vérifie la gateway AVANT l'enrollment. Les
+# cibles existantes continuent à pousser avec le seed jusqu'à leur
+# re-bootstrap (migration douce, une fois).
+GW_SEED="gateway/htpasswd.bootstrap"
+GW_PASS=""
+if [[ -f "gateway/htpasswd" && ! -f "$GW_SEED" ]]; then
+  # migration (premier run post-spec) : l'ancien htpasswd partagé devient
+  # le seed (ses hash restent valides — nginx les vérifie comme avant).
+  cp "gateway/htpasswd" "$GW_SEED"
+  log "migration gateway : htpasswd partagé → htpasswd.bootstrap (seed)"
+fi
+if [[ ! -f "$GW_SEED" ]]; then
+  GW_PASS="$(openssl rand -base64 18)"
+  SALT="$(openssl rand -base64 24 | tr -dc './0-9A-Za-z' | head -c 16)"
+  # $6$ via le module du hub (pure stdlib, conformité prouvée par les tests)
+  printf 'vuls:%s\n' "$(python3 "$WT_HOME/hub/enrollment/gateway_reconcile.py" \
+    --sha512crypt "$GW_PASS" "$SALT")" > "$GW_SEED"
+fi
+chmod 600 "$GW_SEED"
 GW_PASS_OLD=""
 if [[ -f "$SECRETS_FILE" ]]; then
-  GW_PASS_OLD="$(sed -n 's/^WATCHTOWER_LOKI_PASS=//p' "$SECRETS_FILE" | head -n1)"
+  GW_PASS_OLD="$(sed -n 's/^VIGICORTEX_LOKI_PASS=//p' "$SECRETS_FILE" | head -n1)"
 fi
-# Si la gateway existait déjà, le mot de passe clair est dans l'ancien fichier
-# de secrets (il n'est PAS re-dérivable du hash) : on le conserve.
-if [[ "$GW_CREATED" == "0" && -z "$GW_PASS_OLD" ]]; then
-  die "gateway/htpasswd existe mais $SECRETS_FILE ne contient pas WATCHTOWER_LOKI_PASS — impossible de conserver le mot de passe gateway"
+# Le mot de passe clair du seed n'est PAS re-dérivable du hash : il vit dans
+# le fichier de secrets (conserver le plus récent).
+if [[ -z "$GW_PASS" && -z "$GW_PASS_OLD" ]]; then
+  die "$GW_SEED existe mais $SECRETS_FILE ne contient pas VIGICORTEX_LOKI_PASS — impossible de conserver le mot de passe gateway"
 fi
 GW_PASS_EFFECTIF="${GW_PASS:-$GW_PASS_OLD}"
 
+# Fichiers gateway en état INITIAL (le reconcile les régénère ensuite) :
+# l'entrypoint de la gateway les COPIE au startup et docker compose monte les
+# chemins en bind — ils doivent EXISTER avant `compose up` (un bind mount sur
+# un chemin absent créerait un DOSSIER et ferait échouer l'entrypoint).
+# Le flux HÔTE → port publié passe par le proxy utilisateur de docker : il
+# arrive dans la gateway avec pour source l'IP PASSERELLE du bridge (172.x.x.1),
+# pas 127.0.0.1 — les smokes du hub doivent passer l'allowlist (les passerelles
+# existent seulement après le 1er `compose up` ; sur un re-déploiement elles
+# sont connues ici, sinon le reconcile de l'étape 7 les ajoute).
+BRIDGE_GWS="$(docker network ls --filter driver=bridge --format '{{.Name}}' 2>/dev/null \
+  | while read -r n; do docker network inspect "$n" --format '{{(index .IPAM.Config 0).Gateway}}' 2>/dev/null; done \
+  | sort -u)"
+if [[ ! -f "gateway/allowlist.conf" ]]; then
+  {
+    printf 'allow %s;\n' "$HUB_IP"
+    printf 'allow 127.0.0.1;\n'
+    for gw in $BRIDGE_GWS; do printf 'allow %s;\n' "$gw"; done
+    printf 'deny all;\n'
+  } > "gateway/allowlist.conf"
+fi
+if [[ ! -f "gateway/htpasswd_source" ]]; then
+  cp "$GW_SEED" "gateway/htpasswd_source"
+fi
+if [[ ! -f "gateway/.reconcile-state.json" ]]; then
+  printf '{}\n' > "gateway/.reconcile-state.json"
+fi
+chmod 640 "gateway/htpasswd_source"
+chmod 644 "gateway/allowlist.conf" "gateway/.reconcile-state.json"
+
 # fichier secrets consolidé (jamais dans git)
 {
-  echo "# Watchtower hub — secrets (mode 600, hors git)"
+  echo "# VigiCortex hub — secrets (mode 600, hors git)"
   echo "# Générés par deploy/hub-deploy.sh le $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "# (D22 : plus de secrets Kuma — la santé du hub est portée par l'analyseur)"
   echo "# --- credentials à transmettre aux CIBLES à l'enrollment ---"
   echo "# (la cible ne parle qu'à l'enrollment + à la gateway /loki ;)"
   echo "#  le reste du hub est 127.0.0.1 local, jamais dans ces secrets)"
-  echo "WATCHTOWER_HUB=http://$HUB_IP:8790"
-  echo "WATCHTOWER_LOKI_URL=http://$HUB_IP:8792/loki"
-  echo "WATCHTOWER_LOKI_USER=vuls"
-  echo "WATCHTOWER_LOKI_PASS=$GW_PASS_EFFECTIF"
+  echo "VIGICORTEX_HUB=https://$HUB_IP:8790"
+  echo "VIGICORTEX_LOKI_URL=http://$HUB_IP:8792/loki"
+  echo "VIGICORTEX_LOKI_USER=vuls"
+  echo "VIGICORTEX_LOKI_PASS=$GW_PASS_EFFECTIF"
 } > "$SECRETS_FILE"
 chmod 600 "$SECRETS_FILE"
 log "secrets consolidés dans $SECRETS_FILE (mode 600)"
@@ -172,7 +278,7 @@ log "secrets consolidés dans $SECRETS_FILE (mode 600)"
 # --------------------------------------------------- 6. capteurs (compose)
 # Cutover natif (D25) : le serveur Vuls est retiré — plus de DB CVE à provisionner
 # (le job detect.py, moteur natif, lit le Security Tracker + OVAL, refreshés par
-# watchtower-vulns-data-refresh).
+# vigicortex-vulns-data-refresh).
 docker compose pull
 docker compose up -d
 # La gateway charge son htpasswd (copie) et sa config AU STARTUP : si le
@@ -192,22 +298,22 @@ log "Loki ready"
 # ---------------------------------------------------------------- 7. systemd
 # Synchronise la config des canaux d'alerte de l'.env Hermes vers
 # $WT_HOME/hub/alert.env — le fichier que les unités d'alerte chargent
-# (EnvironmentFile), sous l'utilisateur watchtower qui ne PEUT PAS lire
+# (EnvironmentFile), sous l'utilisateur vigicortex qui ne PEUT PAS lire
 # l'.env Hermes (ProtectHome + droits). L'.env Hermes est la source.
 #   email (primaire) : les MÊMES balises EMAIL_* que l'infra email de
-#     Hermes (pas de duplication SMTP) + WATCHTOWER_*_TO (destinataires).
+#     Hermes (pas de duplication SMTP) + VIGICORTEX_*_TO (destinataires).
 #   Matrix (repli, D21) : MATRIX_URL/USER/PASSWORD/ROOM.
 sync_alert_env() {
-  local src="${WATCHTOWER_HERMES_ENV:-/home/hermes/.hermes/.env}"
+  local src="${VIGICORTEX_HERMES_ENV:-/home/hermes/.hermes/.env}"
   local dst="$WT_HOME/hub/alert.env"
   local k v q sq
   sq="'"
   {
-    echo "# Watchtower hub — alertes : email (EMAIL_*) + repli Matrix (MATRIX_*) — 600 watchtower:watchtower, hors git"
+    echo "# VigiCortex hub — alertes : email (EMAIL_*) + repli Matrix (MATRIX_*) — 600 vigicortex:vigicortex, hors git"
     echo "# Synchronisé par hub-deploy.sh depuis : $src"
     echo "# (mis à jour le $(date -u +%Y-%m-%dT%H:%M:%SZ)) — remplir l'.env Hermes puis re-déployer"
     for k in EMAIL_SMTP_HOST EMAIL_SMTP_PORT EMAIL_ADDRESS EMAIL_PASSWORD \
-             WATCHTOWER_ALERT_TO WATCHTOWER_CRITICAL_TO \
+             VIGICORTEX_ALERT_TO VIGICORTEX_CRITICAL_TO \
              MATRIX_URL MATRIX_USER MATRIX_PASSWORD MATRIX_ROOM \
              NTFY_URL NTFY_TOPIC; do
       # Valeur entre guillemets simples : alert.env est lu par les deux
@@ -230,93 +336,144 @@ sync_alert_env() {
 mkdir -p "$WT_HOME/hub/data"
 if [[ "$IS_ROOT" == "1" ]]; then
   sync_alert_env
-  install -m 644 "$WT_HOME/deploy/systemd/watchtower-enrollment.service" /etc/systemd/system/
-  install -m 644 "$WT_HOME/deploy/systemd/watchtower-digest.service" /etc/systemd/system/
-  install -m 644 "$WT_HOME/deploy/systemd/watchtower-digest.timer" /etc/systemd/system/
-  install -m 644 "$WT_HOME/deploy/systemd/watchtower-vulns-detect.service" /etc/systemd/system/
-  install -m 644 "$WT_HOME/deploy/systemd/watchtower-vulns-detect.timer" /etc/systemd/system/
-  install -m 644 "$WT_HOME/deploy/systemd/watchtower-vulns-data-refresh.service" /etc/systemd/system/
-  install -m 644 "$WT_HOME/deploy/systemd/watchtower-vulns-data-refresh.timer" /etc/systemd/system/
-  install -m 644 "$WT_HOME/deploy/systemd/watchtower-retention.service" /etc/systemd/system/
-  install -m 644 "$WT_HOME/deploy/systemd/watchtower-retention.timer" /etc/systemd/system/
-  install -m 644 "$WT_HOME/deploy/systemd/watchtower-analyze.service" /etc/systemd/system/
-  install -m 644 "$WT_HOME/deploy/systemd/watchtower-analyze.timer" /etc/systemd/system/
-  install -m 644 "$WT_HOME/deploy/systemd/watchtower-alert.service" /etc/systemd/system/
-  install -m 644 "$WT_HOME/deploy/systemd/watchtower-alert.timer" /etc/systemd/system/
-  install -m 644 "$WT_HOME/deploy/systemd/watchtower-disk-alert.service" /etc/systemd/system/
-  install -m 644 "$WT_HOME/deploy/systemd/watchtower-disk-alert.timer" /etc/systemd/system/
-  install -m 644 "$WT_HOME/deploy/systemd/watchtower-report-mail.service" /etc/systemd/system/
-  install -m 644 "$WT_HOME/deploy/systemd/watchtower-report-mail.timer" /etc/systemd/system/
-  chown -R "$WT_USER:$WT_USER" "$WT_HOME/hub/data" "$WT_HOME/hub/enrollment/.venv"
+  install -m 644 "$WT_HOME/deploy/systemd/vigicortex-enrollment.service" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/vigicortex-digest.service" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/vigicortex-digest.timer" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/vigicortex-vulns-detect.service" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/vigicortex-vulns-detect.timer" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/vigicortex-vulns-data-refresh.service" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/vigicortex-vulns-data-refresh.timer" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/vigicortex-retention.service" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/vigicortex-retention.timer" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/vigicortex-analyze.service" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/vigicortex-analyze.timer" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/vigicortex-alert.service" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/vigicortex-alert.timer" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/vigicortex-disk-alert.service" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/vigicortex-disk-alert.timer" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/vigicortex-report-mail.service" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/vigicortex-report-mail.timer" /etc/systemd/system/
+  # reconcile gateway (spec 2026-11-23 gateway-log-hardening, option A) :
+  # oneshot root (CLI stdlib + chown/chmod + recopie dans le conteneur +
+  # nginx -s reload), déclenché par le path unit (trigger écrit par l'app à
+  # l'approve/revoke) et le timer (drift d'IP / DHCP, 5 min).
+  install -m 644 "$WT_HOME/deploy/systemd/vigicortex-gateway-reconcile.service" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/vigicortex-gateway-reconcile.path" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/vigicortex-gateway-reconcile.timer" /etc/systemd/system/
+  chown -R "$WT_USER:$WT_USER" "$WT_HOME/hub/data" "$WT_HOME/hub/enrollment/.venv" "$WT_HOME/hub/tls" "$WT_HOME/hub/admin-secret.env" "$WT_HOME/hub/gateway"
   systemctl daemon-reload
-  systemctl enable --now watchtower-enrollment.service
-  systemctl enable --now watchtower-digest.timer
-  systemctl enable --now watchtower-vulns-detect.timer
-  systemctl enable --now watchtower-vulns-data-refresh.timer
-  systemctl enable --now watchtower-retention.timer
-  systemctl enable --now watchtower-analyze.timer
-  systemctl enable --now watchtower-alert.timer
-  systemctl enable --now watchtower-disk-alert.timer
-  systemctl enable --now watchtower-report-mail.timer
+  systemctl enable --now vigicortex-enrollment.service
+  systemctl enable --now vigicortex-gateway-reconcile.path
+  systemctl enable --now vigicortex-gateway-reconcile.timer
+  systemctl enable --now vigicortex-digest.timer
+  systemctl enable --now vigicortex-vulns-detect.timer
+  systemctl enable --now vigicortex-vulns-data-refresh.timer
+  systemctl enable --now vigicortex-retention.timer
+  systemctl enable --now vigicortex-analyze.timer
+  systemctl enable --now vigicortex-alert.timer
+  systemctl enable --now vigicortex-disk-alert.timer
+  systemctl enable --now vigicortex-report-mail.timer
   # enable --now ne fait RIEN si le service tourne déjà : un deploy qui
   # change le code (hub/) ou une unité doit donc redémarrer les unités, sinon
   # l'ancien code reste en mémoire et le repo diverge du live.
-  systemctl restart watchtower-enrollment.service
-  systemctl restart watchtower-digest.timer watchtower-vulns-detect.timer watchtower-retention.timer watchtower-analyze.timer
-  systemctl restart watchtower-alert.timer watchtower-disk-alert.timer watchtower-report-mail.timer
+  systemctl restart vigicortex-enrollment.service
+  systemctl restart vigicortex-gateway-reconcile.path vigicortex-gateway-reconcile.timer
+  systemctl restart vigicortex-digest.timer vigicortex-vulns-detect.timer vigicortex-retention.timer vigicortex-analyze.timer
+  systemctl restart vigicortex-alert.timer vigicortex-disk-alert.timer vigicortex-report-mail.timer
   sleep 2
+  # Reconcile gateway INITIAL : régénère allowlist.conf + htpasswd_source
+  # depuis la DB (seed + cibles approuvées, IP résolues + passerelles docker)
+  # et recharge la gateway. Ensuite : path unit (approve/revoke) + timer
+  # (drift DHCP, 5 min).
+  systemctl start vigicortex-gateway-reconcile.service
+  log "reconcile gateway initial : allowlist + htpasswd régénérés, gateway rechargée"
 else
-  log "mode non-root : unités systemd non installées (enrollment/digest/vulns-detect/retention/analyze/alert/disk-alert/report-mail)"
+  log "mode non-root : unités systemd non installées (enrollment/gateway-reconcile/digest/vulns-detect/retention/analyze/alert/disk-alert/report-mail)"
 fi
 
 # ---------------------------------------------------------------- 9. smoke
 fail=0
 if [[ "$IS_ROOT" == "1" ]]; then
-  curl -fsS http://127.0.0.1:8790/inventory >/dev/null 2>&1 \
-    && log "smoke: enrollment OK (8790)" || { log "smoke: enrollment KO"; fail=1; }
+  # smoke TLS réel : /health (route ouverte) vérifié CONTRE le CA labo
+  # (jamais de -k) ; /inventory sans header admin DOIT répondre 403
+  # (audit CRITIQUE-1 : routes admin protégées).
+  curl -fsS --cacert "$WT_HOME/hub/tls/vc-ca.crt" https://127.0.0.1:8790/health >/dev/null 2>&1 \
+    && log "smoke: enrollment OK (8790, TLS vérifié contre le CA labo)" || { log "smoke: enrollment KO (TLS)"; fail=1; }
+  code_adm="$(curl -s --cacert "$WT_HOME/hub/tls/vc-ca.crt" -o /dev/null -w '%{http_code}' https://127.0.0.1:8790/inventory)"
+  [[ "$code_adm" == "403" ]] && log "smoke: routes admin protégées (/inventory sans secret = 403)" \
+    || { log "smoke: routes admin non protégées (reçu $code_adm)"; fail=1; }
 else
   log "smoke: enrollment ignoré (mode non-root, service systemd non actif)"
 fi
 code="$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8792/loki/loki/api/v1/push)"
 [[ "$code" == "401" ]] && log "smoke: gateway OK (401 sans creds, /loki)" || { log "smoke: gateway KO (reçu $code)"; fail=1; }
+# Auth RÉELLE avec le seed (mot de passe jamais affiché) : le hash $6$ du
+# seed doit vérifier dans le VRAI nginx — un sha512_crypt non conforme
+# échouerait ici (401), pas seulement dans les tests unitaires. Le flux vient
+# de l'hôte : il arrive dans la gateway avec l'IP passerelle du bridge en
+# source (proxy utilisateur docker) — les passerelles sont dans l'allowlist
+# (seed de l'étape 5 + reconcile de l'étape 7).
+TS_NS="$(($(date +%s) * 1000000000))"
+code_seed="$(curl -s -o /dev/null -w '%{http_code}' -u "vuls:$GW_PASS_EFFECTIF" -X POST \
+  -H 'Content-Type: application/json' \
+  -d "[{\"__name__\":\"vc-gateway-smoke\"},[[$TS_NS,\"gateway-smoke-ok\"]]]" \
+  http://127.0.0.1:8792/loki/loki/api/v1/push)"
+[[ "$code_seed" == "204" ]] && log "smoke: gateway auth OK (seed $6$ accepté, push 204)" \
+  || { log "smoke: gateway auth KO (reçu $code_seed au lieu de 204)"; fail=1; }
 curl -fsS http://127.0.0.1:8794/ready >/dev/null 2>&1 \
   && log "smoke: loki OK (8794 local)" || { log "smoke: loki KO"; fail=1; }
 if [[ "$IS_ROOT" == "1" ]]; then
-  systemctl is-active --quiet watchtower-enrollment && log "smoke: service enrollment actif" || { log "smoke: service enrollment inactif"; fail=1; }
-  systemctl is-active --quiet watchtower-digest.timer && log "smoke: timer digest actif" || { log "smoke: timer digest inactif"; fail=1; }
-  systemctl is-active --quiet watchtower-vulns-detect.timer && log "smoke: timer vulns-detect actif" || { log "smoke: timer vulns-detect inactif"; fail=1; }
-  systemctl is-active --quiet watchtower-retention.timer && log "smoke: timer retention actif" || { log "smoke: timer retention inactif"; fail=1; }
-  systemctl is-active --quiet watchtower-alert.timer && log "smoke: timer alert (CVE email) actif" || { log "smoke: timer alert inactif"; fail=1; }
-  systemctl is-active --quiet watchtower-disk-alert.timer && log "smoke: timer disk-alert actif" || { log "smoke: timer disk-alert inactif"; fail=1; }
-  systemctl is-active --quiet watchtower-report-mail.timer && log "smoke: timer report-mail actif" || { log "smoke: timer report-mail inactif"; fail=1; }
+  systemctl is-active --quiet vigicortex-enrollment && log "smoke: service enrollment actif" || { log "smoke: service enrollment inactif"; fail=1; }
+  systemctl is-active --quiet vigicortex-gateway-reconcile.path && log "smoke: path gateway-reconcile actif (trigger approve/revoke)" \
+    || { log "smoke: path gateway-reconcile inactif"; fail=1; }
+  systemctl is-active --quiet vigicortex-gateway-reconcile.timer && log "smoke: timer gateway-reconcile actif (drift IP, 5 min)" \
+    || { log "smoke: timer gateway-reconcile inactif"; fail=1; }
+  systemctl is-active --quiet vigicortex-digest.timer && log "smoke: timer digest actif" || { log "smoke: timer digest inactif"; fail=1; }
+  systemctl is-active --quiet vigicortex-vulns-detect.timer && log "smoke: timer vulns-detect actif" || { log "smoke: timer vulns-detect inactif"; fail=1; }
+  systemctl is-active --quiet vigicortex-retention.timer && log "smoke: timer retention actif" || { log "smoke: timer retention inactif"; fail=1; }
+  systemctl is-active --quiet vigicortex-alert.timer && log "smoke: timer alert (CVE email) actif" || { log "smoke: timer alert inactif"; fail=1; }
+  systemctl is-active --quiet vigicortex-disk-alert.timer && log "smoke: timer disk-alert actif" || { log "smoke: timer disk-alert inactif"; fail=1; }
+  systemctl is-active --quiet vigicortex-report-mail.timer && log "smoke: timer report-mail actif" || { log "smoke: timer report-mail inactif"; fail=1; }
 fi
 
 [[ "$fail" == "0" ]] || die "smoke tests en échec"
 
 cat <<EOF
 $(printf '━%.0s' $(seq 1 60))
- Watchtower hub déployé sur $HUB_IP
+ VigiCortex hub déployé sur $HUB_IP
 
  Portails (réseau labo) :
-   http://$HUB_IP:8790   enrollment / ingestion (token par cible)
-   http://$HUB_IP:8792   gateway cibles (auth basic) — /loki uniquement
+   https://$HUB_IP:8790  enrollment / ingestion (TLS — CA labo épinglée
+                         côté cible ; routes admin : header
+                         X-VigiCortex-Admin + loopback du hub)
+   http://$HUB_IP:8792   gateway cibles — /loki, deux couches : allowlist IP
+                          (cibles approuvées, résolues par le reconcile gateway)
+                          + basic auth par cible ($6$)
  Local hub :
    127.0.0.1:8794 loki
+ Secrets (600, hors git) :
+   $SECRETS_FILE   credentials cibles (HUB https + gateway)
+   $ADMIN_ENV      VIGICORTEX_ADMIN_SECRET (routes admin enrollment)
+   $TLS_DIR/       CA labo + certificat hub (rotation : supprimer,
+                   re-déployer, re-bootstrap des cibles)
 
  Prochaines étapes :
    1. Récupérer les secrets :  cat $SECRETS_FILE
-   2. Sur chaque cible IGBMC — mode principal, bootstrap one-shot
+   2. Sur chaque cible — mode principal, bootstrap one-shot
       (copier/coller sur la cible, un seul sudo) :
-        bash client/watchtower-bootstrap.sh
+        bash client/vigicortex-bootstrap.sh
       ou variante hub→cible :
-        ssh <user>@<cible> 'bash -s' < client/watchtower-bootstrap.sh
-      → approval côté hub :  curl http://127.0.0.1:8790/pending
-        puis POST /enroll/<id>/approve
+        ssh <user>@<cible> 'bash -s' < client/vigicortex-bootstrap.sh
+      → approval côté hub (sur le hub, avec le secret 600) :
+         export VIGICORTEX_ADMIN_SECRET="$(sed -n 's/^VIGICORTEX_ADMIN_SECRET=//p' $ADMIN_ENV | head -n1)"
+         curl -fsS -H "X-VigiCortex-Admin: $VIGICORTEX_ADMIN_SECRET" \
+              https://127.0.0.1:8790/pending
+         puis POST /enroll/<id>/approve (même header)
    3. L'acteur (Hermes) :
         hub/enrollment/.venv/bin/python hub/report/actor.py report 
           --data-dir hub/data
       (santé du hub : section hub de l'analyse 15 min, analysis/latest.json)
-   4. Rétention : timer watchtower-retention (horaire) + purge à chaque
-      push (WATCHTOWER_RETENTION_DAYS, défaut 7 j, aligné Loki).
+   4. Rétention : timer vigicortex-retention (horaire) + purge à chaque
+      push (VIGICORTEX_RETENTION_DAYS, défaut 7 j, aligné Loki).
 $(printf '━%.0s' $(seq 1 60))
 EOF

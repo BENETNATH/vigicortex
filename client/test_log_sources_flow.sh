@@ -49,9 +49,43 @@ echo "$hcl" | grep -q 'loki.source.docker "containers"' && ok "gen docker" || ba
 # fix 2026-11-18 : les cibles docker viennent d'une discovery.docker
 # (labels __meta_docker_container_*) + un keep sur les noms — une cible par
 # simple { name = "…" } est un no-op silencieux (accident serv-pi-diggy-p-01)
-echo "$hcl" | grep -q 'discovery.docker "watchtower"' && ok "gen docker (service discovery)" || bad "gen docker (service discovery)"
+echo "$hcl" | grep -q 'discovery.docker "vigicortex"' && ok "gen docker (service discovery)" || bad "gen docker (service discovery)"
 echo "$hcl" | grep -q 'loki.write "hub"' && ok "gen loki.write" || bad "gen loki.write"
 echo "$hcl" | grep -q 'host = "testhost"' && ok "gen external host" || bad "gen external host"
+
+# MOYEN-4 (audit 2026-11-23) : injection HCL2. L'app devient IDENTIFIANT HCL2
+# (bloc loki.process référencé loki.process.<app>.receiver) : un tiret, une
+# guillemet ou un espace la rendent non référençable → échec explicite
+# rc=1, jamais de HCL généré (même contrat que l'allowlist docker existante).
+printf 'my-app:/var/log/x.log\n' > "$WORK/conf_hyphen"
+hyphen_err=""
+if "$PY" "$GEN" generate "$WORK/conf_hyphen" --host h --loki-url http://l:3100 \
+    > "$WORK/gen_hyphen.hcl" 2> "$WORK/gen_hyphen.err"; then
+  bad "app avec tiret : generate rc=0 (attendu rc=1)"
+else
+  hyphen_err="$(cat "$WORK/gen_hyphen.err")"
+  if [[ -s "$WORK/gen_hyphen.hcl" ]]; then
+    bad "app avec tiret : HCL généré quand même"
+  elif grep -qi "invalide" <<<"$hyphen_err"; then
+    ok "app avec tiret : rc=1 + message explicite (pas de HCL)"
+  else
+    bad "app avec tiret : rc=1 mais sans message explicite ($hyphen_err)"
+  fi
+fi
+# guillemet dans path → échappé \" dans la chaîne HCL2
+printf 'myapp:/var/log/we"ird.log\n' > "$WORK/conf_quote"
+hclq="$("$PY" "$GEN" generate "$WORK/conf_quote" --host h --loki-url http://l:3100 \
+  || { echo "gen échoué (path avec guillemet)"; false; })"
+echo "$hclq" | grep -qF '__path__ = "/var/log/we\"ird.log"' \
+  && ok "path avec guillemet : échappé \\\" dans le HCL" \
+  || bad "path avec guillemet : non échappé (injection HCL2)"
+# backslash dans host → échappé double \\ dans la chaîne HCL2 (les DEUX
+# usages : labels des sources + external_labels)
+hcls="$("$PY" "$GEN" generate "$WORK/conf" --host 'a\b' --loki-url http://l:3100 \
+  || { echo "gen échoué (host avec backslash)"; false; })"
+[[ "$(grep -cF 'host = "a\\b"' <<<"$hcls")" -ge 2 ]] \
+  && ok "host avec backslash : échappé (labels + external_labels)" \
+  || bad "host avec backslash : non échappé (injection HCL2)"
 
 echo
 echo "RESULT: $PASS passed, $FAIL failed"

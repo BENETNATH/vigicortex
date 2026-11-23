@@ -1,32 +1,36 @@
 #!/usr/bin/env bash
-# Watchtower — ajouter une CIBLE en une commande, depuis le HUB.
+# VigiCortex — ajouter une CIBLE en une commande, depuis le HUB.
 #
 # Usage (en root sur le hub) :
 #   bash deploy/add-cible.sh <ip-cible> [user=root]
 #
-# Envoie le bootstrap auto-portant (client/watchtower-bootstrap.sh) à la
+# Envoie le bootstrap auto-portant (client/vigicortex-bootstrap.sh) à la
 # cible via ssh et l'exécute en root : déploiement du client, enrollment,
 # install Vuls/Alloy, timer du collecteur, premier push. Le mot de passe
-# gateway est lu dans /root/watchtower-hub-secrets.env (WATCHTOWER_LOKI_PASS)
+# gateway est lu dans /root/vigicortex-hub-secrets.env (VIGICORTEX_LOKI_PASS)
 # et n'est jamais affiché.
 #
 # Le script cible bloque sur « waiting for operator approval » : approuver
-# côté hub (curl http://127.0.0.1:8790/pending puis POST /enroll/<id>/approve).
+# côté hub (routes admin : https + header X-VigiCortex-Admin — secret 600
+# dans /opt/vigicortex/hub/admin-secret.env, audit CRITIQUE-1) :
+#   export VIGICORTEX_ADMIN_SECRET="$(sed -n 's/^VIGICORTEX_ADMIN_SECRET=//p' /opt/vigicortex/hub/admin-secret.env | head -n1)"
+#   curl -fsS -H "X-VigiCortex-Admin: $VIGICORTEX_ADMIN_SECRET" https://127.0.0.1:8790/pending
+#   puis POST /enroll/<id>/approve (même header).
 #
-# Options (env) : WATCHTOWER_INSTALL_VULS=0, WATCHTOWER_INSTALL_ALLOY=0,
-# WATCHTOWER_HUB_IP (si le hub n'est pas sur 192.168.122.224).
+# Options (env) : VIGICORTEX_INSTALL_VULS=0, VIGICORTEX_INSTALL_ALLOY=0,
+# VIGICORTEX_HUB_IP (si le hub n'est pas sur 192.168.122.224).
 set -euo pipefail
 
 IP="${1:?usage: add-cible.sh <ip-cible> [user]}"
 SSH_USER="${2:-root}"
-SECRETS="${WATCHTOWER_SECRETS:-/root/watchtower-hub-secrets.env}"
-BOOT="/opt/watchtower/client/watchtower-bootstrap.sh"
+SECRETS="${VIGICORTEX_SECRETS:-/root/vigicortex-hub-secrets.env}"
+BOOT="/opt/vigicortex/client/vigicortex-bootstrap.sh"
 
 [[ -f "$SECRETS" ]] || { echo "[$0] secrets introuvables : $SECRETS" >&2; exit 1; }
-[[ -f "$BOOT" ]] || { echo "[$0] bootstrap introuvable : $BOOT (git -C /opt/watchtower pull)" >&2; exit 1; }
+[[ -f "$BOOT" ]] || { echo "[$0] bootstrap introuvable : $BOOT (git -C /opt/vigicortex pull)" >&2; exit 1; }
 
-GW_PASS="$(sed -n 's/^WATCHTOWER_LOKI_PASS=//p' "$SECRETS")"
-[[ -n "$GW_PASS" ]] || { echo "[$0] WATCHTOWER_LOKI_PASS vide dans $SECRETS" >&2; exit 1; }
+GW_PASS="$(sed -n 's/^VIGICORTEX_LOKI_PASS=//p' "$SECRETS")"
+[[ -n "$GW_PASS" ]] || { echo "[$0] VIGICORTEX_LOKI_PASS vide dans $SECRETS" >&2; exit 1; }
 if [[ "$GW_PASS" == *'"'* || "$GW_PASS" == *'\'* ]]; then
   echo "[$0] mot de passe gateway non compatible avec le passage ssh (guillemets/backslash) — le transmettre manuellement" >&2
   exit 1
@@ -36,7 +40,7 @@ echo "[$0] bootstrap → ${SSH_USER}@${IP} (hub=$(hostname -I | awk '{print $1}'
 # Env prefix côté distant : le mot de passe reste dans le canal ssh chiffré,
 # jamais dans l'historique du hub (non affiché, non logué).
 if ssh -o BatchMode=yes -o ConnectTimeout=10 "${SSH_USER}@${IP}" \
-    "WATCHTOWER_GW_PASS='${GW_PASS}' bash -s"; then
+    "VIGICORTEX_GW_PASS='${GW_PASS}' bash -s"; then
   echo "[$0] OK — ${IP} opérationnelle (collecteur 15 min + premiers reports)"
 else
   rc=$?

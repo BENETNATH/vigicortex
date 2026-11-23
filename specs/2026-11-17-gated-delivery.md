@@ -37,7 +37,7 @@ automatiquement avec la mention « non révisé par l'agent ».
    - `stage(...)`, `list_pending(data_dir)`, `deliver(item, send_fn)` →
      SMTP (mail.py) avec repli Matrix (matrix.py) si down ; `dismiss(item,
      reason)` ; `sla_scan(...)` : items `critical` OU âge > `SLA_S`
-     (défaut `7200`, env `WATCHTOWER_ALERT_SLA_S`) → envoi avec en-tête
+     (défaut `7200`, env `VIGICORTEX_ALERT_SLA_S`) → envoi avec en-tête
      « non révisé par l'agent (SLA) » ; échec canal → item reste pending
      (`attempts` +1, réessayé au run suivant) ; cap 24 h → abandonné + log.
    - **Audit** `<data>/alerts/audit.json` : `delivered: {id: {ts, via,
@@ -68,7 +68,7 @@ automatiquement avec la mention « non révisé par l'agent ».
      notable) ; **stager le brouillon** au lieu d'envoyer (`kind:
      "report"`) ; SLA 2 h (un rapport non révisé part avec la mention —
      comportement de secours, jamais de perte).
-5. `scripts/watchtower-night-watch.sh` (job Hermes, hors repo — corrigé par
+5. `scripts/vigicortex-night-watch.sh` (job Hermes, hors repo — corrigé par
    l'assistant, pas par opencode) :
    - retirer les lignes RC (obsolètes, D23) ; ajouter à l'état : nombre
      d'items pending, âge du plus ancien, kinds — le job gated réveille
@@ -124,7 +124,7 @@ automatiquement avec la mention « non révisé par l'agent ».
 8. **Repli « LLM indispo → mail classique »** : l'agent (job watch) touche
    `alerts/agent_heartbeat` à chaque réveil (sub-command `notify.py
    heartbeat`). Si ce heartbeat est **absent ou plus vieux qu'`AGENT_WINDOW_S`**
-   (défaut 30 min, env `WATCHTOWER_AGENT_WINDOW_S`), le run envoie l'alerte en
+   (défaut 30 min, env `VIGICORTEX_AGENT_WINDOW_S`), le run envoie l'alerte en
    **email direct** (mention « agent indisponible — envoi direct (repli
    LLM) ») au lieu de la stager — l'agent ne viendra pas la juger. Le dedup
    n'est posé QUE si l'envoi réussit : si les canaux sont down, le run suivant
@@ -134,9 +134,9 @@ automatiquement avec la mention « non révisé par l'agent ».
 
 ## Suites (après push)
 
-- Deploy hub (action user) : `cd /opt/watchtower && sudo git pull &&
+- Deploy hub (action user) : `cd /opt/vigicortex && sudo git pull &&
   sudo bash deploy/hub-deploy.sh`.
-- Correction + réactivation du job `watchtower-watch` (cron Hermes, par
+- Correction + réactivation du job `vigicortex-watch` (cron Hermes, par
   l'assistant) : réveille l'agent sur nouvel item pending / changement
   d'état ; livraison email/CLI.
 - Migration : `state.json` existant compatible (section delivered

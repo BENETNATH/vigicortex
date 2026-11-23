@@ -1,0 +1,31 @@
+[Unit]
+Description=VigiCortex hub — CVE detection (package inventories pushed by targets → local Vuls server)
+After=network-online.target vigicortex-enrollment.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=vigicortex
+Group=vigicortex
+UMask=027
+WorkingDirectory=/opt/vigicortex/hub
+Environment=VIGICORTEX_DATA_DIR=/opt/vigicortex/hub/data
+Environment=VIGICORTEX_VULS_URL=http://127.0.0.1:8791
+# Moteur de détection (D25) — cutover natif opéré :
+#   native = natif → vuls.latest.json (source des données focalisées :
+#            Security Tracker + OVAL, refreshées par vigicortex-vulns-data-refresh).
+#   (shadow, historique = Vuls + natif en ombre, pour la validation par diff ;
+#    plus utilisé — le serveur Vuls et sa DB sont retirés au cutover.)
+Environment=VIGICORTEX_CVE_ENGINE=native
+ExecStart=/opt/vigicortex/hub/enrollment/.venv/bin/python vulns/detect.py
+# Un 1er run sur grand inventaire peut prendre plusieurs minutes
+TimeoutStartSec=1800
+# Isolation
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/vigicortex/hub/data
+
+[Install]
+WantedBy=multi-user.target

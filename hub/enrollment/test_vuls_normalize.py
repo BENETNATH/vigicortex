@@ -160,7 +160,7 @@ def test_real_shaped_ubuntu():
     """Fixture miniature calquée sur la vraie réponse ubuntu 24.04 (sources
     ubuntu_api + nvd, fixState deferred sur les kernels)."""
     scan = _scan(
-        server="wt-local",
+        server="vc-local",
         cves={
             "CVE-2026-1111": {
                 "cveContents": {
@@ -178,7 +178,7 @@ def test_real_shaped_ubuntu():
         },
     )
     out = normalize_vuls_scan(scan)
-    assert out["host"] == "wt-local"
+    assert out["host"] == "vc-local"
     v = out["vulns"][0]
     assert v == {
         "id": "CVE-2026-1111",

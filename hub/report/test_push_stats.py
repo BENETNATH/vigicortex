@@ -82,11 +82,11 @@ def test_actor_fr_report_bandwidth_line(tmp_path):
     now = datetime.now(timezone.utc)
     _mk(str(tmp_path), "noisy", "state", (now - timedelta(minutes=2)).strftime("%Y%m%dT%H%M%S"),
         20 * 1024 * 1024)
-    os.environ["WATCHTOWER_PUSH_THRESHOLD_MB"] = "10"
+    os.environ["VIGICORTEX_PUSH_THRESHOLD_MB"] = "10"
     try:
         text = actor.fr_report(str(tmp_path))
     finally:
-        os.environ.pop("WATCHTOWER_PUSH_THRESHOLD_MB")
+        os.environ.pop("VIGICORTEX_PUSH_THRESHOLD_MB")
     assert "bande passante : ⚠ noisy" in text and "20.0 Mo" in text
 
 
@@ -95,9 +95,9 @@ def test_actor_quiet_no_bandwidth_line(tmp_path):
     os.makedirs(d)
     with open(os.path.join(d, "state.latest.json"), "w") as f:
         json.dump({"host": "calm", "services": []}, f)
-    os.environ["WATCHTOWER_PUSH_THRESHOLD_MB"] = "10"
+    os.environ["VIGICORTEX_PUSH_THRESHOLD_MB"] = "10"
     try:
         text = actor.fr_report(str(tmp_path))
     finally:
-        os.environ.pop("WATCHTOWER_PUSH_THRESHOLD_MB")
+        os.environ.pop("VIGICORTEX_PUSH_THRESHOLD_MB")
     assert "bande passante" not in text

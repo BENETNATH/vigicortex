@@ -21,12 +21,12 @@
 # sélectionnés. Les assertions 1–4 ci-dessous sont LA garde sémantique.
 #
 # Pas de root, pas de docker : CI + poste dev. Le binaire alloy (~90 Mo) est
-# mis en cache (~/.hermes/cache/watchtower/alloy, ou WATCHTOWER_ALLOY_BIN).
+# mis en cache (~/.hermes/cache/vigicortex/alloy, ou VIGICORTEX_ALLOY_BIN).
 set -euo pipefail
 
 CLIENT_DIR="$(cd "$(dirname "$0")" && pwd)"
-CACHE_DIR="${WATCHTOWER_ALLOY_CACHE:-$HOME/.hermes/cache/watchtower}"
-ALLOY_BIN="${WATCHTOWER_ALLOY_BIN:-$CACHE_DIR/alloy}"
+CACHE_DIR="${VIGICORTEX_ALLOY_CACHE:-$HOME/.hermes/cache/vigicortex}"
+ALLOY_BIN="${VIGICORTEX_ALLOY_BIN:-$CACHE_DIR/alloy}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -108,13 +108,13 @@ python3 "$CLIENT_DIR/alloy/gen_alloy.py" generate "$conf" \
 gen="$WORK/gen.hcl"
 
 # 1. bloc de service discovery docker
-grep -q 'discovery.docker "watchtower"' "$gen" \
-  || { echo "FAIL: garde 1 — bloc discovery.docker \"watchtower\" absent du HCL généré"; exit 1; }
+grep -q 'discovery.docker "vigicortex"' "$gen" \
+  || { echo "FAIL: garde 1 — bloc discovery.docker \"vigicortex\" absent du HCL généré"; exit 1; }
 
 # 2. le bloc docker puise ses cibles dans la discovery (seules les cibles
 #    de la discovery portent __meta_docker_container_id)
-grep -q 'targets = discovery.docker.watchtower.targets' "$gen" \
-  || { echo "FAIL: garde 2 — loki.source.docker ne tire pas ses targets de discovery.docker.watchtower"; exit 1; }
+grep -q 'targets = discovery.docker.vigicortex.targets' "$gen" \
+  || { echo "FAIL: garde 2 — loki.source.docker ne tire pas ses targets de discovery.docker.vigicortex"; exit 1; }
 
 # 3. la règle unique de keep porte action + regex des deux noms (ordre conf).
 #    - n'échappe pas en regex (pas de caractère spécial RE2) ; . le fait ->
@@ -138,9 +138,9 @@ fi
 #    forme littérale (liste d'objets) passe fmt ET validate mais échoue à la
 #    charge (« should be capsule, got array ») et tue TOUS les flux de la
 #    cible. Garde 6 (load) est la seule à pouvoir le detecter de bout en bout.
-grep -q 'loki.relabel "watchtower"' "$gen" \
-  || { echo "FAIL: garde 5a — composant loki.relabel \"watchtower\" absent (fournisseur du keep)"; exit 1; }
-grep -q 'relabel_rules = loki.relabel.watchtower.rules' "$gen" \
+grep -q 'loki.relabel "vigicortex"' "$gen" \
+  || { echo "FAIL: garde 5a — composant loki.relabel \"vigicortex\" absent (fournisseur du keep)"; exit 1; }
+grep -q 'relabel_rules = loki.relabel.vigicortex.rules' "$gen" \
   || { echo "FAIL: garde 5b — relabel_rules n'est pas une référence capsule (lorsque littérale : no-op de charge, « should be capsule, got array »)"; exit 1; }
 
 # 5c/5d. METALABEL (accident 2026-11-18, 4e forme) : la pipeline v2 de l'Alloy
@@ -175,4 +175,33 @@ if [[ "$run_rc" != "124" ]]; then
   exit 1
 fi
 
-echo "PASS: HCL généré (journal + 2 fichiers + app + 2 docker) parsé, VALIDÉ (schéma) + gardes sémantiques docker (discovery + keep capsule, pas de cibles par nom) + CHARGÉ par le vrai Alloy"
+# MOYEN-4 (audit 2026-11-23) : fixtures hostiles — guillemet + backslash dans
+# path/host/loki-user/loki-pass : le HCL généré doit rester parsable ET
+# validé par le VRAI Alloy (sans échappement, \" ou \x cassent le parse de
+# chaîne HCL2 — injection / config non chargeable).
+conf2="$WORK/sources-hostile.conf"
+{
+  echo 'myapp:/var/log/we"ird\log.log'
+  echo '/plain/with\back.log'
+} > "$conf2"
+
+python3 "$CLIENT_DIR/alloy/gen_alloy.py" generate "$conf2" \
+  --host 'h"os\x' --loki-url "http://127.0.0.1:8792" \
+  --loki-user 'u"s' --loki-pass 'p"ass\x' > "$WORK/hostile.hcl" 2> "$WORK/hostile.err" \
+  || { echo "FAIL: gen_alloy.py generate a échoué sur les fixtures hostiles"; cat "$WORK/hostile.err"; exit 1; }
+
+"$ALLOY_BIN" fmt "$WORK/hostile.hcl" > "$WORK/hostile.fmt" 2> "$WORK/hostile.fmt.err" \
+  || {
+    echo "FAIL: HCL généré (fixtures hostiles guillemet/backslash) non parsable par Alloy"
+    echo "      (échappement chaîne HCL2 manquant : backslash d'abord, puis guillemet)"
+    cat "$WORK/hostile.fmt.err"
+    exit 1
+  }
+"$ALLOY_BIN" validate "$WORK/hostile.hcl" > "$WORK/hostile.val.out" 2> "$WORK/hostile.val.err" \
+  || {
+    echo "FAIL: HCL généré (fixtures hostiles) ne passe pas « alloy validate »"
+    cat "$WORK/hostile.val.out" "$WORK/hostile.val.err"
+    exit 1
+  }
+
+echo "PASS: HCL généré (journal + 2 fichiers + app + 2 docker) parsé, VALIDÉ (schéma) + gardes sémantiques docker (discovery + keep capsule, pas de cibles par nom) + CHARGÉ par le vrai Alloy + fixtures hostiles (guillemet/backslash path/host/loki_*) échappées et validées"

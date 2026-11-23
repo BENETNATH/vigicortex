@@ -1,0 +1,23 @@
+[Unit]
+Description=VigiCortex hub — digest périodique par email (état des lieux)
+After=network-online.target vigicortex-digest.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=vigicortex
+Group=vigicortex
+# 027 : les fichiers data/ restent écrits par le groupe.
+UMask=027
+WorkingDirectory=/opt/vigicortex/hub
+# Secrets email (EMAIL_*) dans alert.env (600 vigicortex:vigicortex, hors
+# git) — synchronisé par hub-deploy.sh depuis l'.env Hermes.
+EnvironmentFile=-/opt/vigicortex/hub/alert.env
+ExecStart=/opt/vigicortex/hub/enrollment/.venv/bin/python /opt/vigicortex/hub/alert/report_mail.py run --data-dir /opt/vigicortex/hub/data
+StandardOutput=journal
+StandardError=journal
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/vigicortex/hub/data

@@ -1,4 +1,4 @@
-"""Watchtower digest engine (aggregation sensor).
+"""VigiCortex digest engine (aggregation sensor).
 
 Reads the per-host digested data (os inventory / vulns / state / disk usage —
 each a `.latest.json` file under <data_dir>/<host>/) and produces:
@@ -18,13 +18,46 @@ import json
 import os
 import re
 import socket
+import stat
 import subprocess
+import sys
 import time
 from datetime import datetime, timezone
 
+# Prédicat partagé des dossiers de cible (audit HAUT-10) — analyze est
+# stdlib-only en top-level (aucun cycle : il n'importe digest que lazy).
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "..", "analysis"))
+from analyze import is_target_dir  # noqa: E402
+
 SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "unknown": 9}
 
-# Seuils d'alerte disque (env WATCHTOWER_DISK_*_PCT côté systemd si besoin).
+# Baselines du data-dir (audit CRITIQUE-8) : deux cadences, deux baselines —
+# le digest horaire et le rapport MAIL quotidien ne doivent PAS partager la
+# leur (sinon le diff du mail s'annule avec le run horaire du digest).
+LAST_REPORT_REL = "_last_report.json"
+MAIL_LAST_REPORT_REL = "_last_mail_report.json"
+
+
+def atomic_write_json(path: str, obj) -> None:
+    """Écriture atomique partagée des JSON du hub (audit MOYEN-12) : temp
+    nommé par pid + os.replace — un lecteur concurrent ne voit jamais un
+    fichier partiel. Si le fichier cible existe, ses permissions sont
+    conservées (pas de ré-initialisation 0o644 par défaut d'open())."""
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w") as f:
+        json.dump(obj, f)
+    if os.path.exists(path):
+        try:
+            os.chmod(tmp, stat.S_IMODE(os.stat(path).st_mode))
+        except OSError:
+            pass
+    os.replace(tmp, path)
+
+# Seuils d'alerte disque (env VIGICORTEX_DISK_*_PCT côté systemd si besoin).
 DISK_WARN_PCT = 85
 DISK_CRIT_PCT = 95
 
@@ -39,7 +72,7 @@ CAP_ETA_WARN_DAYS = 7                 # une prévision compte comme alerte sous 
 _LVL_RANK = {"critical": 0, "warn": 1}
 
 # Pseudo-filesystems exclus de la surveillance — MÊME liste que le filtre
-# awk de client/watchtower-collect.sh (garder les deux en sync) : ils ne
+# awk de client/vigicortex-collect.sh (garder les deux en sync) : ils ne
 # grossissent pas avec le système et ne sont pas actionnables.
 _PSEUDO_FS = re.compile(r"^(tmpfs|devtmpfs|udev|none|shm|overlay)$")
 _LOOP_DEV = re.compile(r"^/dev/loop\d+$")
@@ -145,7 +178,7 @@ def inject_hub(report: dict, warn: int = DISK_WARN_PCT, crit: int = DISK_CRIT_PC
         except OSError:
             reboot = False
         report["hub"] = {
-            "name": os.environ.get("WATCHTOWER_HUB_NAME") or socket.gethostname(),
+            "name": os.environ.get("VIGICORTEX_HUB_NAME") or socket.gethostname(),
             "disks": disks,
             "disk_alerts": disk_alerts(disks, warn, crit),
             "reboot_required": reboot,
@@ -157,7 +190,7 @@ def build_report(data_dir: str) -> dict:
     hosts: dict[str, dict] = {}
     for name in sorted(os.listdir(data_dir)):
         host_dir = os.path.join(data_dir, name)
-        if not os.path.isdir(host_dir) or name.startswith("_"):
+        if not os.path.isdir(host_dir) or not is_target_dir(name):
             continue
         inv = _read_json(os.path.join(host_dir, "os.latest.json"))
         vuls = _read_json(os.path.join(host_dir, "vuls.latest.json"))
@@ -238,6 +271,10 @@ def capacity_etas(samples: dict) -> dict:
     """{"host|mount": [{ts, pct}, ...]} → {"host|mount": {pct, rate,
     warn_days, crit_days}} — uniquement les croissances nettes > bruit
     (D32)."""
+    # Mêmes seuils que disk_level/disk_alerts (env VIGICORTEX_DISK_*_PCT —
+    # jamais deux sources de seuils, audit MOYEN-13a).
+    warn = _env_int("VIGICORTEX_DISK_WARN_PCT", DISK_WARN_PCT)
+    crit = _env_int("VIGICORTEX_DISK_CRIT_PCT", DISK_CRIT_PCT)
     out = {}
     for key, pts in (samples or {}).items():
         slope = _cap_slope_per_day(pts)
@@ -245,8 +282,8 @@ def capacity_etas(samples: dict) -> dict:
             continue
         last = pts[-1].get("pct", 0)
         out[key] = {"pct": last, "rate": round(slope, 2),
-                    "warn_days": max(0.0, (DISK_WARN_PCT - last) / slope),
-                    "crit_days": max(0.0, (DISK_CRIT_PCT - last) / slope)}
+                    "warn_days": max(0.0, (warn - last) / slope),
+                    "crit_days": max(0.0, (crit - last) / slope)}
     return out
 
 
@@ -275,11 +312,16 @@ def capacity_sample(data_dir: str, report: dict, now: float | None = None) -> No
     """Échantillonnage horaire de la charge disque (D32) : append {ts, pct}
     par (host, mount) dans data/_capacity/samples.json (rétention 21 j,
     ~40 Ko max) — le dataset que capacity_etas() consultera au run suivant.
-    Répertoire en 2770 (leçon D27 : UMask 027)."""
+    Répertoire en 2770 (leçon D27 : UMask 027).
+
+    Pas d'écriture si le contenu ne change pas (aucun disque à échantillonner)
+    : pas de churn mtime inutile (audit MOYEN-12 — et l'écriture, quand elle
+    a lieu, passe par atomic_write_json : jamais de fichier partiel)."""
     now = int(now if now is not None else time.time())
     cap_dir = os.path.join(data_dir, CAP_DIR)
     path = os.path.join(cap_dir, CAP_FILE)
     samples = _read_json(path) or {}
+    before = json.dumps(samples, sort_keys=True)
 
     def add(host, disks):
         for d in disks or []:
@@ -297,13 +339,14 @@ def capacity_sample(data_dir: str, report: dict, now: float | None = None) -> No
             add(name, h.get("disks"))
     if isinstance(report.get("hub"), dict):
         add("hub", report["hub"].get("disks"))
+    if json.dumps(samples, sort_keys=True) == before:
+        return
     os.makedirs(cap_dir, mode=0o2770, exist_ok=True)
     try:
         os.chmod(cap_dir, 0o2770)
     except OSError:
         pass
-    with open(path, "w") as f:
-        json.dump(samples, f)
+    atomic_write_json(path, samples)
 
 
 def _risk_key(host: str, v: dict):
@@ -488,19 +531,20 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     if args.cmd == "run":
         dd = args.data_dir
-        warn = _env_int("WATCHTOWER_DISK_WARN_PCT", DISK_WARN_PCT)
-        crit = _env_int("WATCHTOWER_DISK_CRIT_PCT", DISK_CRIT_PCT)
+        warn = _env_int("VIGICORTEX_DISK_WARN_PCT", DISK_WARN_PCT)
+        crit = _env_int("VIGICORTEX_DISK_CRIT_PCT", DISK_CRIT_PCT)
         curr = inject_hub(build_report(dd), warn, crit)
         attach_capacity(curr, dd)    # D32 : prévisions depuis les échantillons
         capacity_sample(dd, curr)    # D32 : point courant (le run suivant verra)
-        last_path = os.path.join(dd, "_last_report.json")
+        last_path = os.path.join(dd, LAST_REPORT_REL)
         prev = _read_json(last_path)
         diff = diff_reports(prev, curr) if prev else None
         out = {"first_run": prev is None, "report": curr, "diff": diff,
                "summary": render_summary(curr, diff)}
         print(json.dumps(out, indent=2))
-        with open(last_path, "w") as f:
-            json.dump(curr, f)
+        # Baseline du digest horaire (pas celle du rapport mail, audit
+        # CRITIQUE-8) — écriture atomique (audit MOYEN-12).
+        atomic_write_json(last_path, curr)
     return 0
 
 

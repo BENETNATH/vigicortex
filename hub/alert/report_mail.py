@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Watchtower — digest périodique (état des lieux, horaire/quotidien) —
+"""VigiCortex — digest périodique (état des lieux, horaire/quotidien) —
 livraison gated.
 
 STAGE le brouillon du rapport croisé FR (digest + santé hub via l'analyse)
@@ -12,7 +12,7 @@ alerte disque, changement d'état, nouveau/disparu host) — pour ne pas
 stager du spam. `--always` force le stage (la fréquence du timer est
 alors l'anti-spam).
 
-Pure stdlib. Variables email : voir mail.py (EMAIL_*, WATCHTOWER_ALERT_TO).
+Pure stdlib. Variables email : voir mail.py (EMAIL_*, VIGICORTEX_ALERT_TO).
 
 Usage :
   report_mail.py run --data-dir <dir> [--always] [--dry-run]
@@ -33,7 +33,10 @@ import actor   # noqa: E402  (hub/report/actor.py)
 
 
 def _read_last(data_dir: str):
-    p = os.path.join(data_dir, "_last_report.json")
+    """La baseline du RAPPORT MAIL (audit CRITIQUE-8) — pas la baseline du
+    digest horaire (_last_report.json) : sinon le run horaire du digest
+    annulerait le diff du rapport quotidien."""
+    p = os.path.join(data_dir, digest.MAIL_LAST_REPORT_REL)
     try:
         with open(p) as f:
             return json.load(f)
@@ -69,16 +72,20 @@ def run(data_dir: str, always: bool = False, dry_run: bool = False,
     STAGER le brouillon en item gate (kind "report") — rien n'est envoyé.
 
     Retourne 0 (y compris « silencieux ») ; 1 si le stage a échoué
-    techniquement."""
+    techniquement.
+
+    La baseline MAIL (`_last_mail_report.json`) est mise à jour UNIQUEMENT au
+    stage réussi (pas en dry-run, pas en échec de stage — le rapport suivant
+    re-décide la notabilité, rien n'est perdu)."""
+    curr = digest.inject_hub(digest.build_report(data_dir))
     if not always:
-        curr = digest.inject_hub(digest.build_report(data_dir))
         diff = digest.diff_reports(_read_last(data_dir), curr)
         if not _notable(diff):
             print("report_mail : rien de notable depuis le dernier rapport — silencieux")
             return 0
 
     text = actor.fr_report(data_dir)
-    subject = "[watchtower] digest — état des lieux"
+    subject = "[vigicortex] digest — état des lieux"
     if dry_run:
         print("[dry-run] brouillon qui serait stagié :")
         print(text)
@@ -89,6 +96,11 @@ def run(data_dir: str, always: bool = False, dry_run: bool = False,
     except OSError as e:
         print(f"[warn] report_mail : stage impossible : {e}", file=sys.stderr)
         return 1
+    # Stage réussi : la baseline mail = le rapport courant (le prochain diff
+    # se fait contre elle) — le MÊME rapport que celui stagié, écrit de façon
+    # atomique (audit MOYEN-12).
+    digest.atomic_write_json(os.path.join(data_dir, digest.MAIL_LAST_REPORT_REL),
+                             curr)
     print(f"report_mail : brouillon stagié (item {item_id}) — en attente de revue agent")
     return 0
 

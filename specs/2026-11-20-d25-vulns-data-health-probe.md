@@ -9,7 +9,7 @@ Le cutover D25 a retiré le serveur Vuls du hub (conteneur + DB −15 Go,
 engine=native). La détection est assurée par `hub/vulns/detect.py` (moteur
 natif) sur données focalisées en cache : `hub/data/_cve/`
 (`st.json` Debian Security Tracker + `oval_<codename>.json` par codename
-Ubuntu), refresh quotidien par `watchtower-vulns-data-refresh.timer`
+Ubuntu), refresh quotidien par `vigicortex-vulns-data-refresh.timer`
 (`detect.py --refresh`, swap atomique → le mtime est le témoin fiable du
 dernier fetch réussi ; un fetch mort garde le cache).
 
@@ -29,7 +29,7 @@ services non ok dans `actor.hub_health_lines`, déjà en place).
 1. `hub/analysis/analyze.py` :
    - Retirer la sonde `("vuls", "/", None)` de `hub_section`, ainsi que
      `DEFAULT_VULS` et l'argument `--vuls-url` (aucun consommateur :
-     `watchtower-analyze.service` ne le passe pas).
+     `vigicortex-analyze.service` ne le passe pas).
    - Nouveau contrôle `vulns_data` DANS `hub_section` (fraîcheur des
      caches, pas de sonde HTTP) :
      - Sources : ST via `cve_data.age_s(data_dir, now)` vs
@@ -73,16 +73,16 @@ services non ok dans `actor.hub_health_lines`, déjà en place).
      loki/vuls/enrollment/gateway » → « sonde
      loki/enrollment/gateway + fraîcheur des caches CVE (ST + OVAL,
      max_age 24 h) ».
-   - `deploy/systemd/watchtower-analyze.service` : commentaire « URLs
+   - `deploy/systemd/vigicortex-analyze.service` : commentaire « URLs
      par défaut (127.0.0.1:8794/8791/8790) » → 8794/8790.
 
 ## Hors périmètre
 
 - `hub/vulns/*` (detect/refresh/stdata/ovaldata) : le comportement de
   fraîcheur est déjà correct (swap atomique, mtime témoin).
-- Script monitor `watchtower-night-watch.sh` (hors repo) : éventuelle
+- Script monitor `vigicortex-night-watch.sh` (hors repo) : éventuelle
   ligne `hub:vulns_data` en follow-up Hermes, pas ici.
-- `WATCHTOWER_VULS_URL` dans `watchtower-vulns-detect.service` :
+- `VIGICORTEX_VULS_URL` dans `vigicortex-vulns-detect.service` :
   toujours consommé par les moteurs vuls/shadow (rollback D25).
 - Le job watch (en pause), client/ (aucun changement → pas de
   régénération bootstrap).

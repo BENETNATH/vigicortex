@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""gen_alloy.py — génère la config Grafana Alloy (HCL) pour Watchtower.
+"""gen_alloy.py — génère la config Grafana Alloy (HCL) pour VigiCortex.
 
 Usage:
   gen_alloy.py parse <conf>          -> JSON des sources de logs
@@ -35,6 +35,26 @@ def _hcl_regex_escape(name):
     return _RE2_SPECIAL.sub(lambda m: '\\\\' + m.group(1), name)
 
 
+def _hcl_str(value):
+    """Échappe une valeur pour une chaîne littérale HCL2.
+
+    MOYEN-4 (audit 2026-11-23) : backslash D'ABORD (\\ -> \\\\), puis
+    guillemet (\" -> \\\") — dans une chaîne HCL2 le backslash est le
+    caractère d'échappement : un guillemet ou un backslash non échappés
+    cassent le parse (au pire injection d'attributs dans la config).
+    """
+    return value.replace('\\', '\\\\').replace('"', '\\"')
+
+
+# MOYEN-4 (audit 2026-11-23) : l'app devient IDENTIFIANT HCL2 — le bloc
+# loki.process « <app> » est référencé `loki.process.<app>.receiver` : un
+# tiret, une guillemet, un espace ou un caractère accentué rendent la
+# référence illégale et le HCL non loadable. Échec explicite ici (même
+# contrat que l'allowlist docker ci-dessous) : jamais de HCL non
+# loadable généré.
+_APP_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*\Z')
+
+
 def parse_log_sources(text):
     """Parse le contenu d'un fichier de conf et retourne la liste des sources."""
     sources = []
@@ -58,7 +78,12 @@ def parse_log_sources(text):
             sources.append({'kind': 'docker', 'name': name})
         elif ':' in line:
             app, path = line.split(':', 1)
-            sources.append({'kind': 'file', 'path': path.strip(), 'app': app.strip()})
+            app = app.strip()
+            if not _APP_RE.fullmatch(app):
+                raise ValueError(
+                    'app de source de log invalide : %r '
+                    '(attendu identifiant HCL2 [A-Za-z_][A-Za-z0-9_]*)' % app)
+            sources.append({'kind': 'file', 'path': path.strip(), 'app': app})
         else:
             sources.append({'kind': 'file', 'path': line, 'app': ''})
     return sources
@@ -79,7 +104,8 @@ def _file_block(name, paths, app):
     ne vérifie que la SYNTAXE ; c'est « alloy validate » (ou la charge)
     qui rejette les attributs/blocs inconnus.
     """
-    targets = '\n'.join('    {__path__ = "%s"},' % p for p in paths)
+    targets = '\n'.join(
+        '    {__path__ = "%s"},' % _hcl_str(p) for p in paths)
     if not app:
         return (
             'loki.source.file "%s" {\n'
@@ -104,7 +130,7 @@ def _file_block(name, paths, app):
         '      app = "%s",\n'
         '    }\n'
         '  }\n'
-        '}\n' % (name, targets, name, name, app)
+        '}\n' % (name, targets, name, name, _hcl_str(app))
     )
 
 
@@ -118,7 +144,7 @@ def generate_alloy(sources, host, loki_url, loki_user, loki_pass):
             'loki.source.journal "journal" {\n'
             '  labels = { host = "%s" }\n'
             '  forward_to = [loki.write.hub.receiver]\n'
-            '}\n' % host
+            '}\n' % _hcl_str(host)
         )
 
     files = [s for s in sources if s['kind'] == 'file']
@@ -170,10 +196,10 @@ def generate_alloy(sources, host, loki_url, loki_user, loki_pass):
         # survivent, __meta_* non).
         names = '|'.join(_hcl_regex_escape(s['name']) for s in docker)
         blocks.append(
-            'discovery.docker "watchtower" {\n'
+            'discovery.docker "vigicortex" {\n'
             '  host = "unix:///var/run/docker.sock"\n'
             '}\n'
-            'loki.relabel "watchtower" {\n'
+            'loki.relabel "vigicortex" {\n'
             '  forward_to = []\n'
             '  rule {\n'
             '    source_labels = ["__meta_docker_container_name"]\n'
@@ -191,10 +217,10 @@ def generate_alloy(sources, host, loki_url, loki_user, loki_pass):
             'loki.source.docker "containers" {\n'
             '  host = "unix:///var/run/docker.sock"\n'
             '  labels = { host = "%s" }\n'
-            '  targets = discovery.docker.watchtower.targets\n'
-            '  relabel_rules = loki.relabel.watchtower.rules\n'
+            '  targets = discovery.docker.vigicortex.targets\n'
+            '  relabel_rules = loki.relabel.vigicortex.rules\n'
             '  forward_to = [loki.write.hub.receiver]\n'
-            '}\n' % (names, host)
+            '}\n' % (names, _hcl_str(host))
         )
 
     blocks.append(
@@ -207,7 +233,8 @@ def generate_alloy(sources, host, loki_url, loki_user, loki_pass):
         '    }\n'
         '  }\n'
         '  external_labels = { host = "%s" }\n'
-        '}\n' % (loki_url, loki_user, loki_pass, host)
+        '}\n' % (_hcl_str(loki_url), _hcl_str(loki_user),
+                _hcl_str(loki_pass), _hcl_str(host))
     )
 
     return '\n'.join(blocks)
@@ -215,7 +242,7 @@ def generate_alloy(sources, host, loki_url, loki_user, loki_pass):
 
 def main():
     parser = argparse.ArgumentParser(
-        description='Génère la config Grafana Alloy pour Watchtower.'
+        description='Génère la config Grafana Alloy pour VigiCortex.'
     )
     sub = parser.add_subparsers(dest='cmd', required=True)
 

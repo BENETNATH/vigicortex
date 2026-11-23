@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Watchtower — surveillance de la bande passante push (anti-saturation).
+"""VigiCortex — surveillance de la bande passante push (anti-saturation).
 
 Chaque push de cible écrit un fichier horodaté ``<type>-<ts>.json`` dans
 ``data/<host>/`` ; la taille de ces fichiers EST le volume réellement
@@ -86,8 +86,8 @@ def saturation_lines(stats: dict, threshold_mb: float) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Watchtower — volume push récent par cible (anti-saturation)")
-    ap.add_argument("--data-dir", default=os.environ.get("WATCHTOWER_DATA_DIR", "/opt/watchtower/hub/data"))
+    ap = argparse.ArgumentParser(description="VigiCortex — volume push récent par cible (anti-saturation)")
+    ap.add_argument("--data-dir", default=os.environ.get("VIGICORTEX_DATA_DIR", "/opt/vigicortex/hub/data"))
     ap.add_argument("--window", type=int, default=DEFAULT_WINDOW_S, help="fenêtre glissante en secondes (défaut 3600)")
     ap.add_argument("--threshold-mb", type=float, default=DEFAULT_THRESHOLD_MB,
                     help="seuil d'alerte par host sur la fenêtre (défaut 10 Mo)")

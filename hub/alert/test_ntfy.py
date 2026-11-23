@@ -22,7 +22,7 @@ import channels   # noqa: E402
 import matrix     # noqa: E402
 import ntfy       # noqa: E402
 
-TOPIC = "watchtower-test-topic-24chars-abcd"
+TOPIC = "vigicortex-test-topic-24chars-abcd"
 
 
 def _resp(status=200):
@@ -49,11 +49,11 @@ def test_ntfy_post_url_body_and_headers(tmp_path, monkeypatch):
         return _resp(200)
 
     monkeypatch.setattr(ntfy.urllib.request, "urlopen", fake_urlopen)
-    ntfy.post("hello alerte", subject="Watchtower — santé")
+    ntfy.post("hello alerte", subject="VigiCortex — santé")
     assert captured["url"] == f"{ntfy.DEFAULT_URL}/{TOPIC}"
     assert captured["body"] == "hello alerte"
     assert captured["method"] == "POST"
-    assert captured["title"] == "Watchtower sante"  # titre ASCII-securise
+    assert captured["title"] == "VigiCortex sante"  # titre ASCII-securise
     assert captured["title"].encode("ascii")  # header latin-1 encodable
     assert captured["priority"] == "3"
 
@@ -66,12 +66,12 @@ def test_ntfy_post_subject_with_emdash_ascii_header(tmp_path, monkeypatch):
     captured = {}
     monkeypatch.setattr(ntfy.urllib.request, "urlopen",
                         lambda req, timeout=None: (captured.update(title=req.get_header("Title"), body=req.data) or _resp(200)))
-    subject = "[watchtower] 245 CVE actionnable — serv-ics-tools-p-01"
+    subject = "[vigicortex] 245 CVE actionnable — serv-ics-tools-p-01"
     ntfy.post("corps avec accents é à ç", subject=subject)
     title = captured["title"]
     title.encode("ascii")  # encodable latin-1
     assert "—" not in title
-    assert title == "[watchtower] 245 CVE actionnable serv-ics-tools-p-01"
+    assert title == "[vigicortex] 245 CVE actionnable serv-ics-tools-p-01"
     assert captured["body"].decode("utf-8") == "corps avec accents é à ç"
 
 
@@ -121,7 +121,7 @@ def test_ntfy_configured():
 # ---------------------------------------- livraison parallèle (D33) ----
 def _spy_matrix(monkeypatch):
     calls = []
-    monkeypatch.setattr(matrix, "post", lambda text, subject="watchtower": calls.append(text))
+    monkeypatch.setattr(matrix, "post", lambda text, subject="vigicortex": calls.append(text))
     return calls
 
 
@@ -130,8 +130,8 @@ def test_parallel_both_sent_when_both_ok(tmp_path, monkeypatch):
     monkeypatch.setenv("NTFY_TOPIC", TOPIC)
     mx = _spy_matrix(monkeypatch)
     sent = []
-    monkeypatch.setattr(ntfy, "post", lambda text, subject="Watchtower": sent.append(text))
-    via = channels.deliver_parallel(lambda t, s: None, "alerte", "Watchtower")
+    monkeypatch.setattr(ntfy, "post", lambda text, subject="VigiCortex": sent.append(text))
+    via = channels.deliver_parallel(lambda t, s: None, "alerte", "VigiCortex")
     assert via == ["smtp", "ntfy"]
     assert sent == ["alerte"] and mx == []  # Matrix jamais tenté
 
@@ -141,7 +141,7 @@ def test_parallel_email_down_ntfy_still_sends(tmp_path, monkeypatch):
     monkeypatch.setenv("NTFY_TOPIC", TOPIC)
     mx = _spy_matrix(monkeypatch)
     sent = []
-    monkeypatch.setattr(ntfy, "post", lambda text, subject="Watchtower": sent.append(text))
+    monkeypatch.setattr(ntfy, "post", lambda text, subject="VigiCortex": sent.append(text))
     def down(t, s):
         raise OSError("SMTP a accepté mais perdra sans bounce")
     via = channels.deliver_parallel(down, "alerte")
@@ -184,3 +184,26 @@ def test_parallel_ntfy_unconfigured_skipped(tmp_path, monkeypatch):
     mx = _spy_matrix(monkeypatch)
     via = channels.deliver_parallel(lambda t, s: None, "alerte")
     assert via == ["smtp"] and mx == []
+
+
+def test_parallel_truly_concurrent(tmp_path, monkeypatch):
+    """MOYEN-13c : « parallèle » au sens fort — les deux canaux S'EXÉCUTENT
+    SIMULTANÉMENT (ThreadPoolExecutor), pas en succession déguisée : le
+    temps total est le max des deux, pas leur somme."""
+    import time
+    monkeypatch.setenv("NTFY_TOPIC", TOPIC)
+    _spy_matrix(monkeypatch)
+    sent = []
+    def slow_ntfy(text, subject="VigiCortex"):
+        time.sleep(0.15)
+        sent.append(text)
+    monkeypatch.setattr(ntfy, "post", slow_ntfy)
+    def slow_email(t, s):
+        time.sleep(0.15)
+    # séquentiel : ≥ 0,30 s ; parallèle : ~0,15 s
+    t0 = time.monotonic()
+    via = channels.deliver_parallel(slow_email, "alerte")
+    dt = time.monotonic() - t0
+    assert via == ["smtp", "ntfy"]          # ordre d'insertion conservé
+    assert sent == ["alerte"]
+    assert dt < 0.3, f"exécution séquentielle détectée ({dt:.2f} s ≥ 0,30 s)"

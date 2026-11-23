@@ -6,20 +6,20 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 HUBDIR="$REPO/hub/enrollment"
 DIG="$REPO/hub/digest/digest.py"
-# venv : WATCHTOWER_VENV, repo, ou hub de prod (/opt/watchtower)
-VENV="${WATCHTOWER_VENV:-}"
+# venv : VIGICORTEX_VENV, repo, ou hub de prod (/opt/vigicortex)
+VENV="${VIGICORTEX_VENV:-}"
 if [[ -z "$VENV" ]]; then
-  for c in "$HUBDIR/.venv" /opt/watchtower/hub/enrollment/.venv "$HOME/igbmc-vm/hub/enrollment/.venv"; do
+  for c in "$HUBDIR/.venv" /opt/vigicortex/hub/enrollment/.venv "$HOME/igbmc-vm/hub/enrollment/.venv"; do
     [[ -x "$c/bin/uvicorn" ]] && { VENV="$c"; break; }
   done
 fi
-[[ -n "$VENV" ]] || { echo "venv hub introuvable — WATCHTOWER_VENV=<chemin>" >&2; exit 1; }
+[[ -n "$VENV" ]] || { echo "venv hub introuvable — VIGICORTEX_VENV=<chemin>" >&2; exit 1; }
 HUBPY="$VENV/bin/python"
-WORK="$(mktemp -d "${TMPDIR:-/tmp}"/wt-digest.XXXX)"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}"/vc-digest.XXXX)"
 DB="$WORK/db.sqlite"; DATA="$WORK/data"; mkdir -p "$DATA"
 PORT=8795; HUB="http://127.0.0.1:$PORT"   # port dédié : pas sur 8791 (Vuls prod)
 cd "$HUBDIR"
-WATCHTOWER_DB="$DB" WATCHTOWER_DATA_DIR="$DATA" PYTHONPATH="$HUBDIR" \
+VIGICORTEX_DB="$DB" VIGICORTEX_DATA_DIR="$DATA" PYTHONPATH="$HUBDIR" \
   "$VENV/bin/uvicorn" enroll:app --host 127.0.0.1 --port "$PORT" >/dev/null 2>&1 &
 HUB_PID=$!
 cleanup(){ kill "$HUB_PID" 2>/dev/null || true; rm -rf "$WORK"; }

@@ -1,0 +1,14 @@
+[Unit]
+Description=VigiCortex hub — CVE detection (15 min, aligné sur le push cible)
+# Chaque run : pour chaque cible avec inventaire poussé, le ScanResult est
+# construit puis passé au serveur Vuls local (DB CVE). Si la DB est en cours
+# de téléchargement (1er run), le run échoue proprement et sera relancé au
+# tour suivant.
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

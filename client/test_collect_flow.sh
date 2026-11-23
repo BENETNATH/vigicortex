@@ -5,42 +5,63 @@
 #   et alerte au franchissement du seuil (pas de rebrame tant que stable).
 #
 # Autocontenu : chemins relatifs au repo, hub de test sur un port dédié
-# (8796 — pas de contention avec la prod), venv détecté (WATCHTOWER_VENV,
-# ou repo, ou /opt/watchtower).
+# (8796 — pas de contention avec la prod), venv détecté (VIGICORTEX_VENV,
+# ou repo, ou /opt/vigicortex).
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/.." && pwd)"
 HUBDIR="$REPO/hub/enrollment"
 DIG="$REPO/hub/digest/digest.py"
-COLL="$HERE/watchtower-collect.sh"
+COLL="$HERE/vigicortex-collect.sh"
 PY=python3
 
-VENV="${WATCHTOWER_VENV:-}"
+VENV="${VIGICORTEX_VENV:-}"
 if [[ -z "$VENV" ]]; then
-  for c in "$HUBDIR/.venv" /opt/watchtower/hub/enrollment/.venv "$HOME/igbmc-vm/hub/enrollment/.venv"; do
+  for c in "$HUBDIR/.venv" /opt/vigicortex/hub/enrollment/.venv "$HOME/igbmc-vm/hub/enrollment/.venv"; do
     [[ -x "$c/bin/uvicorn" ]] && { VENV="$c"; break; }
   done
 fi
-[[ -n "$VENV" ]] || { echo "venv hub introuvable — WATCHTOWER_VENV=<chemin> (python3 -m venv .venv && .venv/bin/pip install -r hub/enrollment/requirements.txt)" >&2; exit 1; }
+[[ -n "$VENV" ]] || { echo "venv hub introuvable — VIGICORTEX_VENV=<chemin> (python3 -m venv .venv && .venv/bin/pip install -r hub/enrollment/requirements.txt)" >&2; exit 1; }
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}"/wt-collect.XXXX)"
-DB="$WORK/db.sqlite"; DATA="$WORK/data"; CONF="$WORK/watchtower"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}"/vc-collect.XXXX)"
+DB="$WORK/db.sqlite"; DATA="$WORK/data"; CONF="$WORK/vigicortex"
+CA="$WORK/vc-ca.crt"
 mkdir -p "$DATA" "$CONF"
-PORT=8796; HUB="http://127.0.0.1:$PORT"
+PORT=8796; HUB="https://127.0.0.1:$PORT"   # canal TLS réel (audit HAUT-3, V5)
 fail() { echo "FAIL: $1"; kill "$(cat "$WORK/hubpid")" 2>/dev/null; rm -rf "$WORK"; exit 1; }
 
+# --- canal TLS RÉEL : CA labo + certificat leaf SAN IP:127.0.0.1 ---
+openssl req -x509 -newkey rsa:2048 -nodes -days 3 \
+  -keyout "$WORK/vc-ca.key" -out "$CA" \
+  -subj '/CN=VigiCortex Test CA' >/dev/null 2>&1 || fail "openssl indisponible"
+openssl req -newkey rsa:2048 -nodes -keyout "$WORK/vc-hub.key" \
+  -out "$WORK/vc-hub.csr" -subj '/CN=127.0.0.1' >/dev/null 2>&1
+openssl x509 -req -in "$WORK/vc-hub.csr" -CA "$CA" -CAkey "$WORK/vc-ca.key" \
+  -CAcreateserial -out "$WORK/vc-hub.crt" -days 3 \
+  -extfile <(printf '[v3]\nsubjectAltName = IP:127.0.0.1\n') >/dev/null 2>&1
+# La cible a le CA posé par le bootstrap ($CONF_DIR/ca.crt).
+cp "$CA" "$CONF/ca.crt"
+
 cd "$HUBDIR"
-WATCHTOWER_DB="$DB" WATCHTOWER_DATA_DIR="$DATA" PYTHONPATH="$HUBDIR" \
-  "$VENV/bin/uvicorn" enroll:app --host 127.0.0.1 --port "$PORT" >/dev/null 2>&1 &
+# VIGICORTEX_TARGET_IP_GATING=0 : le gate IP (V3, spec 2026-11-23) résout le
+# hostname via le DNS labo — le hostname factice du test ne résout pas
+# (fail-closed 403). Le gate est couvert par la suite unitaire ; ici c'est
+# le flux collect → digest qui est testé.
+VIGICORTEX_DB="$DB" VIGICORTEX_DATA_DIR="$DATA" \
+  VIGICORTEX_ADMIN_SECRET="test-admin-secret" PYTHONPATH="$HUBDIR" \
+  VIGICORTEX_TARGET_IP_GATING=0 \
+  "$VENV/bin/uvicorn" enroll:app --host 127.0.0.1 --port "$PORT" \
+  --ssl-certfile "$WORK/vc-hub.crt" --ssl-keyfile "$WORK/vc-hub.key" >/dev/null 2>&1 &
 echo $! > "$WORK/hubpid"
 trap 'kill "$(cat "$WORK/hubpid")" 2>/dev/null; rm -rf "$WORK"' EXIT
-for _ in $(seq 1 40); do curl -fsS "$HUB/inventory" >/dev/null 2>&1 && break; sleep 0.25; done
-curl -fsS "$HUB/inventory" >/dev/null 2>&1 || fail "hub pas prêt"
+for _ in $(seq 1 40); do curl -fsS --cacert "$CA" "$HUB/health" >/dev/null 2>&1 && break; sleep 0.25; done
+curl -fsS --cacert "$CA" "$HUB/health" >/dev/null 2>&1 || fail "hub pas prêt"
 
-EID=$(curl -fsS -X POST "$HUB/enroll" -H 'Content-Type: application/json' \
+EID=$(curl -fsS --cacert "$CA" -X POST "$HUB/enroll" -H 'Content-Type: application/json' \
   -d '{"hostname":"collect-e2e","ip":"10.0.0.9","os_info":{"name":"Debian 12"},"services":["ssh"],"containers":[],"logs":[],"propose":{"services":["ssh"]}}' \
   | "$PY" -c 'import sys,json;print(json.load(sys.stdin)["id"])') || fail "enroll"
-TOK=$(curl -fsS -X POST "$HUB/enroll/$EID/approve" | "$PY" -c 'import sys,json;print(json.load(sys.stdin)["token"])') || fail "approve"
+TOK=$(curl -fsS --cacert "$CA" -H "X-VigiCortex-Admin: test-admin-secret" \
+  -X POST "$HUB/enroll/$EID/approve" | "$PY" -c 'import sys,json;print(json.load(sys.stdin)["token"])') || fail "approve"
 
 cat > "$CONF/agent.conf" <<EOF
 HUB="$HUB"
@@ -50,12 +71,22 @@ SERVICES_JSON='["ssh"]'
 EOF
 chmod 600 "$CONF/agent.conf"
 
-WATCHTOWER_CONF_DIR="$CONF" bash "$COLL" || fail "collect"
+# fail-closed HAUT-3 : collecteur https SANS CA = échec explicite
+rm -f "$CONF/ca.crt"
+cf_out="$(VIGICORTEX_CONF_DIR="$CONF" bash "$COLL" 2>&1 || true)"
+if grep -q "canal https sans CA épinglée" <<<"$cf_out"; then
+  echo "PASS: fail-closed — collect https sans CA = échec explicite"
+else
+  fail "fail-closed : collect sans CA n'a pas échoué explicitement ($(tail -2 <<<"$cf_out" | tr '\n' ' '))"
+fi
+cp "$CA" "$CONF/ca.crt"
+
+VIGICORTEX_CONF_DIR="$CONF" bash "$COLL" || fail "collect"
 
 # --- bande passante : 2e run → CHANGE-ONLY généralisé (D24) --------------------
 # Rien ne doit bouger entre deux runs (state/disk/ports/containers inchangés)
 # SAUF metrics (poussé à chaque run : la charge est volatile).
-out2="$(WATCHTOWER_CONF_DIR="$CONF" bash "$COLL")"
+out2="$(VIGICORTEX_CONF_DIR="$CONF" bash "$COLL")"
 grep -q "inventaire inchangé — pas de push" <<<"$out2" || fail "change-only : le 2e run a re-poussé l'inventaire"
 grep -q "state: inchangé" <<<"$out2" || fail "change-only : le 2e run a re-poussé state"
 grep -q "disk: inchangé" <<<"$out2" || fail "change-only : le 2e run a re-poussé disk"
