@@ -87,6 +87,31 @@ hcls="$("$PY" "$GEN" generate "$WORK/conf" --host 'a\b' --loki-url http://l:3100
   && ok "host avec backslash : échappé (labels + external_labels)" \
   || bad "host avec backslash : non échappé (injection HCL2)"
 
+# finding #1 : le génlogs EMBARQUÉ (vc-genlogs) régénère alloy.hcl en mode 600
+# — le basic_auth Loki y embarque le pass, donc jamais world-readable (idem
+# install_alloy d'enroll.sh). Harnais autocontenu : conf + agent factices,
+# aucun réseau.
+GC="$HERE/vc-genlogs"
+[[ -f "$GC" ]] || { bad "finding#1 : vc-genlogs absent"; }
+VC="$WORK/vcconf"; mkdir -p "$VC"
+printf 'journal\n' > "$VC/log-sources.conf"
+cat > "$VC/agent.conf" <<'EOF'
+HUB="http://hub:8790"
+LOKI_URL="http://hub:8792/loki"
+LOKI_USER="loki-user"
+LOKI_PASS="loki-secret-CHANGE"
+EOF
+if VIGICORTEX_CONF_DIR="$VC" bash "$GC" >/dev/null 2>&1; then
+  ok "finding#1 : vc-genlogs s'exécute (régénération alloy.hcl)"
+else
+  bad "finding#1 : vc-genlogs a échoué"
+fi
+[[ -f "$VC/alloy.hcl" ]] && ok "finding#1 : alloy.hcl généré" || bad "finding#1 : alloy.hcl absent"
+VCMODE="$(stat -c '%a' "$VC/alloy.hcl" 2>/dev/null || echo 000)"
+[[ "$VCMODE" == "600" ]] \
+  && ok "finding#1 : alloy.hcl en mode 600 (pass Loki non world-readable)" \
+  || bad "finding#1 : alloy.hcl en mode $VCMODE (attendu 600)"
+
 echo
 echo "RESULT: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]] || exit 1

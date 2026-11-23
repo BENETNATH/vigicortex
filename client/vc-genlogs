@@ -32,7 +32,10 @@ python3 "$GEN" generate "$CONF" \
   --host "$HOSTNAME" --loki-url "$LOKI_URL" \
   ${LOKI_USER:+--loki-user "$LOKI_USER"} ${LOKI_PASS:+--loki-pass "$LOKI_PASS"} \
   > "$ALLOY_HCL"
-echo "alloy.hcl régénéré depuis $CONF -> $ALLOY_HCL"
+# Le pass Loki (basic_auth) est embarqué dans le HCL : jamais world-readable
+# (finding 1 — même contrat que install_alloy d'enroll.sh : alloy.hcl 600).
+chmod 600 "$ALLOY_HCL"
+echo "alloy.hcl régénéré depuis $CONF -> $ALLOY_HCL (mode 600)"
 
 # recharge l'Alloy (root requis)
 if command -v systemctl >/dev/null 2>&1; then

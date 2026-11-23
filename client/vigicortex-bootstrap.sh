@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # VigiCortex — bootstrap one-shot d'une CIBLE (modèle push, sans scanner).
-# Revision client embarquée : 22c5415 (repo BENETNATH/vigicortex)
+# Revision client embarquée : 8d11b48 (repo BENETNATH/vigicortex)
 #
 # AUCUN GitHub / AUCUN OAuth sur la cible : le script embarque les fichiers
 # client (enroll, collect, alloy) et ne télécharge que le binaire PUBLIC
@@ -132,6 +132,10 @@ if [[ -e "$CONF" ]]; then
       exec 3>&-
       [[ "${ans:-}" =~ ^[oO] ]] || die "annulé par l'utilisateur"
       log "continuation confirmée — l'installation va écraser $CONF"
+      # finding 8 : l'opérateur vient de confirmer LE re-run — on le marque
+      # VIGICORTEX_FORCE=1 (exporté) pour que le re-exec sudo ci-dessous n'en
+      # demande PAS une 2e fois (le prompt [o/N] n'apparaît qu'une seule fois).
+      export VIGICORTEX_FORCE=1
     else
       die "déjà enregistrée mais pas de terminal pour confirmer — supprimer $CONF manuellement si vous voulez réinitialiser"
     fi
@@ -219,6 +223,7 @@ if [[ "${EUID}" -ne 0 ]]; then
     VIGICORTEX_INSTALL_ALLOY="${INSTALL_ALLOY}" \
     VIGICORTEX_CLIENT_DIR="${CLIENT_DIR}" \
     VIGICORTEX_NONINTERACTIVE="${VIGICORTEX_NONINTERACTIVE:-}" \
+    VIGICORTEX_FORCE="${VIGICORTEX_FORCE:-0}" \
     bash "${SRC}" "$@"
 fi
 
@@ -886,6 +891,10 @@ cat > "${CLIENT_DIR}/vigicortex-collect.sh" <<'WTBOOT_COLLECT_EOF'
 #
 # Push model: this host authenticates with its bearer token and POSTs; the hub
 # never reaches in. Without a valid token the hub rejects the push (401).
+# CHAQUE flux part en UN POST /report (corps JSON {"type": <type>, "data": …})
+# : state, packages, disk, metrics, ports, containers. Côté hub, l'ingestion
+# (hub/enrollment/enroll.py, route /report) stocke chaque type dans
+# data/<host>/<type>.latest.json (+ snapshot horodaté).
 set -euo pipefail
 
 CONF_DIR="${VIGICORTEX_CONF_DIR:-/etc/vigicortex}"
@@ -893,7 +902,13 @@ CONF="$CONF_DIR/agent.conf"
 [ -r "$CONF" ] || { echo "no agent config at $CONF (run vigicortex-enroll.sh first)" >&2; exit 1; }
 # shellcheck disable=SC1090
 source "$CONF"
-: "${HUB:?HUB not set}" "${TOKEN:?TOKEN not set}" "${HOSTNAME:-$(hostname 2>/dev/null || uname -n)}"
+# HUB/TOKEN sont requis (échec explicite si absents). HOSTNAME est une vraie
+# ASSIGNATION avec repli : la ligne « : … "${HOSTNAME:-…}" » n'assignait PAS
+# (le builtin « : » n'affecte rien) — quand agent.conf n'a pas de HOSTNAME,
+# la variable restait sans liaison et « set -u » crashait à la première
+# utilisation (finding 3).
+: "${HUB:?HUB not set}" "${TOKEN:?TOKEN not set}"
+HOSTNAME="${HOSTNAME:-$(hostname 2>/dev/null || uname -n)}"
 PY="${VIGICORTEX_PY:-python3}"
 
 # Canal chiffré (audit HAUT-3) : un hub https exige la CA épinglée
@@ -910,7 +925,11 @@ if [[ "$HUB" == https://* ]]; then
   fi
 fi
 
-json_escape() { local s=${1-}; s=${s//\\/\\\\}; s=${s//\"/\\\"}; printf '%s' "$s"; }
+# Échappement JSON complet (cohérent avec json_escape d'enroll.sh — finding 4) :
+# backslash D'ABORD (sinon les séquences qu'on ajoute seraient re-échappées),
+# puis guillemet, puis les caractères de contrôle \n/\r/\t (un saut de ligne
+# littéral dans une chaîne JSON est INVALIDE pour json.loads côté hub).
+json_escape() { local s=${1-}; s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}; s=${s//$'\r'/\\r}; s=${s//$'\t'/\\t}; printf '%s' "$s"; }
 
 push() { # push <type> <data-json>  (payloads petits)
   local type="$1" data="$2"
@@ -920,15 +939,14 @@ push() { # push <type> <data-json>  (payloads petits)
 }
 
 push_file() { # push_file <type> <fichier-json>  (payloads volumineux : le corps
-  # passe par un fichier, jamais en argument shell — ARG_MAX)
-  local type="$1" file="$2" tmp rc=0
-  tmp="$(mktemp)"
-  printf '{"type":"%s","data":' "$(json_escape "$type")" >"$tmp"
-  cat "$file" >>"$tmp"
-  printf '}' >>"$tmp"
-  curl -fsS "${CA_ARGS[@]}" -X POST "$HUB/report" -H "Authorization: Bearer $TOKEN" \
-    -H 'Content-Type: application/json' --data-binary @"$tmp" >/dev/null || rc=$?
-  rm -f "$tmp"
+  # passe par un fichier, jamais en argument shell — ARG_MAX ; le body est
+  # composé sur le vol et envoyé via STDIN (--data-binary @-) — plus de
+  # fichier temporaire dans /tmp, qui est parfois restreint/quota sur la
+  # cible (finding 5))
+  local type="$1" file="$2" rc=0
+  { printf '{"type":"%s","data":' "$(json_escape "$type")"; cat "$file"; printf '}'; } \
+    | curl -fsS "${CA_ARGS[@]}" -X POST "$HUB/report" -H "Authorization: Bearer $TOKEN" \
+      -H 'Content-Type: application/json' --data-binary @- >/dev/null || rc=$?
   return $rc
 }
 
@@ -1259,6 +1277,39 @@ set -uo pipefail
 log()  { printf '[vc-sync] %s\n' "$*"; }
 warn() { printf '[vc-sync:warn] %s\n' "$*" >&2; }
 
+# --- validation du manifeste (audit SÉCURITÉ — finding 7) ----------------------
+# Le manifeste est PUSHÉ par le hub mais le client écrit en ROOT : on ne s'en
+# remet PAS à sa bienveillance. Deux règles, appliquées AVANT tout écriture :
+#   - rel : chemin relatif strict, pas de « .. », pas de composant « . »/« .. »,
+#     pas absolu ; et le realpath final DOIT rester sous $CLIENT_DIR ;
+#   - mode : valeur octale 3-4 chiffres UNIQUEMENT (jamais de lettres
+#     suid/sgid/sticky).
+# Un manifeste non conforme ANNULE le run (exit non nul, rien n'est écrit en
+# dehors de $CLIENT_DIR) — c'est un événement de sécurité, pas une panne
+# transitoire (contraste volontaire avec la tolérance « non fatal » du reste).
+valid_rel() {  # valid_rel <rel> -> 0 si acceptable, 1 sinon
+  local rel="$1"
+  [[ "$rel" =~ ^[A-Za-z0-9._/-]+$ ]] || return 1   # charset strict
+  [[ "$rel" == "." || "$rel" == ".." ]] && return 1
+  [[ "$rel" == /* ]] && return 1                   # pas absolu
+  local comp
+  local IFS='/'
+  for comp in $rel; do                             # refus de tout « . »/« .. »
+    [[ "$comp" == "." || "$comp" == ".." ]] && return 1
+  done
+  # filet anti-symlink/traversal : le realpath final reste sous $CLIENT_DIR
+  local dest="$CLIENT_DIR/$rel"
+  local rp base
+  rp="$(realpath -m -- "$dest" 2>/dev/null)" || return 1
+  base="$(realpath -m -- "$CLIENT_DIR" 2>/dev/null)" || return 1
+  [[ "$rp" == "$base" || "$rp" == "$base/"* ]] || return 1
+  return 0
+}
+valid_mode() {  # valid_mode <mode> -> 0 si valeur octale 3-4 chiffres, 1 sinon
+  local mode="$1"
+  [[ "$mode" =~ ^[0-7]{3,4}$ ]]
+}
+
 CONF_DIR="${VIGICORTEX_CONF_DIR:-/etc/vigicortex}"
 CLIENT_DIR="${VIGICORTEX_CLIENT_DIR:-/opt/vigicortex/client}"
 AGENT_CONF="$CONF_DIR/agent.conf"
@@ -1335,6 +1386,24 @@ for rel, meta in sorted(d["files"].items()):
 PY
 )" || { warn "parsing du manifeste impossible"; exit 0; }
 [[ -n "$manifest_tsv" ]] || { warn "manifeste vide du hub — rien à synchroniser"; exit 0; }
+
+# --- 2b. validation du manifeste AVANT tout téléchargement/écriture (finding 7) ---
+# Une seule entrée non conforme (rel malveillant ou mode invalide) annule le
+# run ENTIER : rien n'est écrit en dehors de $CLIENT_DIR, jamais de mode
+# suid/sgid/sticky, jamais de traversée de chemin.
+while IFS=$'\t' read -r vrel vsha vsize vmode; do
+  [[ -z "$vrel" ]] && continue
+  if ! valid_rel "$vrel"; then
+    warn "manifeste du hub non conforme — rel rejeté : « $vrel »"
+    warn "synchronisation annulée (rien n'est écrit en dehors de $CLIENT_DIR)"
+    exit 1
+  fi
+  if ! valid_mode "$vmode"; then
+    warn "manifeste du hub non conforme — mode rejeté : « $vmode » ($vrel)"
+    warn "synchronisation annulée (rien n'est écrit en dehors de $CLIENT_DIR)"
+    exit 1
+  fi
+done <<< "$manifest_tsv"
 
 # --- 3. staging des fichiers nouveaux/modifiés (change-only) ---------------------
 declare -A new_hash=()
@@ -1823,10 +1892,10 @@ log "CA épinglée : ${CA_CONF_DIR}/ca.crt (600) — canal enrollment TLS vérif
 log "vérification d'intégrité des fichiers embarqués..."
 ( cd "${CLIENT_DIR}" && sha256sum --check --quiet - <<WTBOOT_CHECKSUMS
 d015f61bab16e3b061afa2ede99507f14d5ad67d64e2a5e76d58ff3fba3e7855  vigicortex-enroll.sh
-79c4818dda5cb6deb8a49297304055f61fa4aa34d5c6bc7de93ae8dd560c9057  vigicortex-collect.sh
+1ece8da1acb9caa30b6d50ab5192fe1ff4d71f255296efab7e0f67b2bd66ad32  vigicortex-collect.sh
 72e15091f0851c7052242129b4dd0039473f2524d9fb0c372a47de67fa1d0367  vigicortex-collect.service
 b7352c2ea84e828d57700e06738f7ced6a4950a5aefd63eb510dbec1ecf90c08  vigicortex-collect.timer
-8b82097477afc197e83c1cdf50d3eeaae84e37b5c84aac92bb9b142797453335  vigicortex-sync.sh
+f87b38c8324c4ddf596201f66bb3276b79416f46e967feb82261bfe36d90eb1e  vigicortex-sync.sh
 f0e36450ba469241490b264b5d0a32d0d2ef545e497342d01314c37718aa9931  vigicortex-sync.service
 40b23951c3111f4ce4cddb8d7ef356f94add14b68b3e279d4fbf3fe2bb98a8e2  vigicortex-sync.timer
 3477afa33aa6c8c6dc4188b07da6799ca8517953a253f150721ae17f172035ae  alloy/vigicortex-alloy.hcl
@@ -1835,7 +1904,7 @@ c20e67f9da1deffbe6c7d075411df18dbf81fda4039591fed09f9483b554a1cb  alloy/vigicort
 3054e6319df40c75ac10162bfe17789d5e17be6b96be2f58ea1e2e619ce518e6  vigicortex-ca.crt
 WTBOOT_CHECKSUMS
 ) || die "fichier(s) embarqué(s) altéré(s) — le script a mal été copié/collé : recopier tout le contenu (bash -n ne suffit pas à le détecter)"
-log "client déployé dans ${CLIENT_DIR} (rev 22c5415, intégrité OK)"
+log "client déployé dans ${CLIENT_DIR} (rev 8d11b48, intégrité OK)"
 
 # ------------------ 2. enrollment -------------------------------------------
 if [[ "${INSTALL_ALLOY}" == "1" ]] && ! command -v python3 >/dev/null 2>&1; then

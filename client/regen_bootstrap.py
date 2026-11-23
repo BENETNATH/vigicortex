@@ -144,6 +144,10 @@ if [[ -e "$CONF" ]]; then
       exec 3>&-
       [[ "${ans:-}" =~ ^[oO] ]] || die "annulé par l'utilisateur"
       log "continuation confirmée — l'installation va écraser $CONF"
+      # finding 8 : l'opérateur vient de confirmer LE re-run — on le marque
+      # VIGICORTEX_FORCE=1 (exporté) pour que le re-exec sudo ci-dessous n'en
+      # demande PAS une 2e fois (le prompt [o/N] n'apparaît qu'une seule fois).
+      export VIGICORTEX_FORCE=1
     else
       die "déjà enregistrée mais pas de terminal pour confirmer — supprimer $CONF manuellement si vous voulez réinitialiser"
     fi
@@ -231,6 +235,7 @@ if [[ "${EUID}" -ne 0 ]]; then
     VIGICORTEX_INSTALL_ALLOY="${INSTALL_ALLOY}" \
     VIGICORTEX_CLIENT_DIR="${CLIENT_DIR}" \
     VIGICORTEX_NONINTERACTIVE="${VIGICORTEX_NONINTERACTIVE:-}" \
+    VIGICORTEX_FORCE="${VIGICORTEX_FORCE:-0}" \
     bash "${SRC}" "$@"
 fi
 

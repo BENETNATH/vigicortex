@@ -92,6 +92,27 @@ else
   log "mode non-root : création de l'utilisateur système ignorée"
 fi
 
+# Le git doit S'EXÉCUTER COMME L'OWNER du repo : le pull/checkout réécrit
+# l'arbre de travail. Exécuté comme root, l'arbre devient root-owned et les
+# services systemd (User=vigicortex) ne peuvent plus y écrire (data/, .git) —
+# le dépôt s'encrasse de fichiers root à chaque déploiement, les services
+# cassent. Fallback : owner non commutable (pas de runuser/sudo) -> git en
+# user courant.
+GIT_OWNER="$(stat -c %U "$WT_HOME" 2>/dev/null || id -un)"
+gitrun() {
+  if [[ "$GIT_OWNER" != "$(id -un)" ]]; then
+    if [[ "$(id -u)" -eq 0 ]] && command -v runuser >/dev/null 2>&1; then
+      runuser -u "$GIT_OWNER" -- git "$@"
+    elif command -v sudo >/dev/null 2>&1; then
+      sudo -n -u "$GIT_OWNER" git "$@" || git "$@"
+    else
+      git "$@"
+    fi
+  else
+    git "$@"
+  fi
+}
+
 # ------------------------------------------------------- 3. sources du repo
 # Garde anti-auto-update : le pull peut réécrire CE script (bash lit le
 # fichier au fil de l'exécution). Si le contenu change, on re-execute la
@@ -106,9 +127,9 @@ if [[ -d "$WT_HOME/.git" ]]; then
   # recâble la CA immédiatement après (le CA lui-même vit HORS git, dans
   # hub/tls/).
   if [[ -d "$WT_HOME/hub/tls" ]]; then
-    git -C "$WT_HOME" checkout -- client/vigicortex-ca.crt client/vigicortex-bootstrap.sh 2>/dev/null || true
+    gitrun -C "$WT_HOME" checkout -- client/vigicortex-ca.crt client/vigicortex-bootstrap.sh 2>/dev/null || true
   fi
-  git -C "$WT_HOME" pull --ff-only
+  gitrun -C "$WT_HOME" pull --ff-only
 else
   mkdir -p "$(dirname "$WT_HOME")"
   git clone "$REPO" "$WT_HOME"
@@ -430,7 +451,9 @@ if [[ "$IS_ROOT" == "1" ]]; then
     || { log "smoke: timer gateway-reconcile inactif"; fail=1; }
   systemctl is-active --quiet vigicortex-digest.timer && log "smoke: timer digest actif" || { log "smoke: timer digest inactif"; fail=1; }
   systemctl is-active --quiet vigicortex-vulns-detect.timer && log "smoke: timer vulns-detect actif" || { log "smoke: timer vulns-detect inactif"; fail=1; }
+  systemctl is-active --quiet vigicortex-vulns-data-refresh.timer && log "smoke: timer vulns-data-refresh actif (caches CVE, 24 h)" || { log "smoke: timer vulns-data-refresh inactif"; fail=1; }
   systemctl is-active --quiet vigicortex-retention.timer && log "smoke: timer retention actif" || { log "smoke: timer retention inactif"; fail=1; }
+  systemctl is-active --quiet vigicortex-analyze.timer && log "smoke: timer analyse actif (15 min, alignée CVE)" || { log "smoke: timer analyse inactif"; fail=1; }
   systemctl is-active --quiet vigicortex-alert.timer && log "smoke: timer alert (CVE email) actif" || { log "smoke: timer alert inactif"; fail=1; }
   systemctl is-active --quiet vigicortex-disk-alert.timer && log "smoke: timer disk-alert actif" || { log "smoke: timer disk-alert inactif"; fail=1; }
   systemctl is-active --quiet vigicortex-report-mail.timer && log "smoke: timer report-mail actif" || { log "smoke: timer report-mail inactif"; fail=1; }

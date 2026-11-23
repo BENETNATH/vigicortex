@@ -146,6 +146,90 @@ cp "$CA" "$CONF/ca.crt"
 run_sync
 grep -q "client à jour" "$WORK/sync.out" && ok "CA reposée : « client à jour »" || bad "CA reposée : pas de « client à jour »"
 
+# --- finding #7 : validation du manifeste (rel + mode) côté client ------------
+# Le manifeste est PUSHÉ par le hub mais le client écrit en ROOT : un manifeste
+# MALVEILLANT (rel traversant / mode suid) doit être REJETÉ (exit non nul,
+# rien écrit en dehors de CLIENT_DIR). Testé SANS hub, via un mock curl qui
+# sert le manifeste factice — c'est la validation CÔTIÉ CLIENT qu'on couvre.
+F7BIN="$WORK/f7/bin"; F7SERVED="$WORK/f7/served"; mkdir -p "$F7BIN" "$F7SERVED"
+cat > "$F7BIN/curl" <<'MOCK'
+#!/usr/bin/env bash
+out=""; url=""; prev=""
+for a in "$@"; do
+  [[ "$prev" == "-o" ]] && out="$a"
+  case "$a" in http*|https*) url="$a";; esac
+  prev="$a"
+done
+case "$url" in
+  *"/client/manifest") cp "$MANI" "$out" ;;
+  *"/client/file")
+    rel=""; prev=""
+    for a in "$@"; do [[ "$prev" == "--data-urlencode" ]] && rel="${a#path=}"; prev="$a"; done
+    if [[ -f "$SERVED/$rel" ]]; then cp "$SERVED/$rel" "$out"; else : > "$out"; fi
+    ;;
+esac
+exit 0
+MOCK
+chmod +x "$F7BIN/curl"
+OLDPATH="$PATH"; export PATH="$F7BIN:$OLDPATH"
+
+# 7a. manifeste malveillant : rel="../../evil" + mode="4755" -> rejeté
+sb="$WORK/f7a"; rm -rf "$sb"; mkdir -p "$sb/conf" "$sb/client"
+printf 'HUB=http://127.0.0.1:1\nTOKEN=fake\n' > "$sb/conf/agent.conf"
+printf '{"rev":"evil1","files":{"../../evil":{"sha256":"aaa","size":3,"mode":"4755"}}}' > "$sb/manifest.json"
+set +e
+MANI="$sb/manifest.json" SERVED="$F7SERVED" VIGICORTEX_CONF_DIR="$sb/conf" VIGICORTEX_CLIENT_DIR="$sb/client" \
+  bash "$HERE/vigicortex-sync.sh" > "$sb/sync.out" 2>&1
+rc7a=$?
+set -e
+[[ "$rc7a" -ne 0 ]] && ok "finding#7 : manifeste malveillant (rel ../../evil) REJETÉ (exit $rc7a)" \
+  || bad "finding#7 : manifeste malveillant PAS rejeté (rc=0)"
+grep -q "rel rejeté" "$sb/sync.out" && ok "finding#7 : avertissement « rel rejeté » lisible" \
+  || bad "finding#7 : pas d'avertissement rel rejeté"
+[[ -e "$WORK/evil" ]] && bad "finding#7 : fichier écrit HORS de CLIENT_DIR ($WORK/evil)" \
+  || ok "finding#7 : rien écrit en dehors de CLIENT_DIR"
+[[ -z "$(ls -A "$sb/client" 2>/dev/null)" ]] && ok "finding#7 : CLIENT_DIR vide (rien appliqué)" \
+  || bad "finding#7 : CLIENT_DIR non vide malgré le rejet"
+
+# 7b. manifeste malveillant : mode avec lettres (suid) -> rejeté
+sb="$WORK/f7b"; rm -rf "$sb"; mkdir -p "$sb/conf" "$sb/client"
+printf 'HUB=http://127.0.0.1:1\nTOKEN=fake\n' > "$sb/conf/agent.conf"
+printf '{"rev":"evil2","files":{"ok.sh":{"sha256":"bbb","size":3,"mode":"suid"}}}' > "$sb/manifest.json"
+set +e
+MANI="$sb/manifest.json" SERVED="$F7SERVED" VIGICORTEX_CONF_DIR="$sb/conf" VIGICORTEX_CLIENT_DIR="$sb/client" \
+  bash "$HERE/vigicortex-sync.sh" > "$sb/sync.out" 2>&1
+rc7b=$?
+set -e
+[[ "$rc7b" -ne 0 ]] && ok "finding#7 : mode avec lettres (« suid ») REJETÉ (exit $rc7b)" \
+  || bad "finding#7 : mode « suid » PAS rejeté (rc=0)"
+grep -q "mode rejeté" "$sb/sync.out" && ok "finding#7 : avertissement « mode rejeté » lisible" \
+  || bad "finding#7 : pas d'avertissement mode rejeté"
+
+# 7c. manifeste VALIDE : écrit (regression — la validation ne casse pas le flux)
+sb="$WORK/f7c"; rm -rf "$sb"; mkdir -p "$sb/conf" "$sb/client" "$sb/served/lib"
+printf 'HUB=http://127.0.0.1:1\nTOKEN=fake\n' > "$sb/conf/agent.conf"
+printf '#!/bin/sh\necho ok7\n' > "$sb/served/ok.sh"; chmod 755 "$sb/served/ok.sh"
+printf 'b\n' > "$sb/served/lib/b.txt"; chmod 644 "$sb/served/lib/b.txt"
+sha_ok="$(sha256sum "$sb/served/ok.sh" | awk '{print $1}')"
+sha_b="$(sha256sum "$sb/served/lib/b.txt" | awk '{print $1}')"
+printf '{"rev":"good","files":{"ok.sh":{"sha256":"%s","size":16,"mode":"755"},"lib/b.txt":{"sha256":"%s","size":2,"mode":"644"}}}' \
+  "$sha_ok" "$sha_b" > "$sb/manifest.json"
+set +e
+MANI="$sb/manifest.json" SERVED="$sb/served" VIGICORTEX_CONF_DIR="$sb/conf" VIGICORTEX_CLIENT_DIR="$sb/client" \
+  bash "$HERE/vigicortex-sync.sh" > "$sb/sync.out" 2>&1
+rc7c=$?
+set -e
+[[ "$rc7c" -eq 0 ]] && ok "finding#7 : manifeste valide accepté (exit 0)" \
+  || bad "finding#7 : manifeste valide PAS accepté (rc=$rc7c: $(tail -1 "$sb/sync.out"))"
+[[ -f "$sb/client/ok.sh" && -f "$sb/client/lib/b.txt" ]] \
+  && ok "finding#7 : manifeste valide écrit (ok.sh, lib/b.txt)" \
+  || bad "finding#7 : manifeste valide non écrit"
+[[ "$(stat -c '%a' "$sb/client/ok.sh" 2>/dev/null)" == "755" && "$(stat -c '%a' "$sb/client/lib/b.txt" 2>/dev/null)" == "644" ]] \
+  && ok "finding#7 : modes valides respectés (755/644)" \
+  || bad "finding#7 : modes erronés"
+
+unset PATH; export PATH="$OLDPATH"
+
 echo
 echo "RESULT: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]] || exit 1

@@ -33,6 +33,12 @@
 #   P5b idem, réponse Entrée -> dégradation après prompt (C3)
 #   P6  absent + TTY non lisible + aucun candidat -> dégradé chiffré,
 #       AUCUN prompt (C2/C4, régression automatisation)
+#   P7a finding 8 : le re-exec sudo (reprise racine) propage VIGICORTEX_FORCE
+#       dans son env — sinon le prompt « déjà enregistrée » [o/N]
+#       réapparaît une 2e fois, après le sudo (statique sur le bootstrap généré)
+#   P7b finding 8 : bloc « déjà enregistrée » du bootstrap, CONF présent +
+#       TTY factice répondant « o » -> VIGICORTEX_FORCE=1 exporté
+#       (comportement, le re-exec ne redemandera donc pas)
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -281,11 +287,50 @@ has "$OUT" "Entrée pour désactiver" && bad "prompt affiché sans TTY (C2 viol�
   || ok "aucun prompt sans TTY"
 [[ ! -e "$DEST/alloy" ]] && ok "aucun binaire installé" || bad "binaire présent malgré le dégradé"
 
+# ============================ P7a : re-exec sudo propage FORCE ===============
+# finding 8 : le prompt « déjà enregistrée » [o/N] doit n'apparaître qu'une
+# SEULE fois — le re-exec sudo (reprise racine) doit donc transmettre
+# VIGICORTEX_FORCE dans son env (exporté à la confirmation ci-dessus).
+echo "P7a : le re-exec sudo transmet VIGICORTEX_FORCE (finding 8, statique)"
+REEXEC="$(awk '/^  exec sudo \\/{f=1} f{print} f && /"\$@"$/{exit}' "$BOOT")"
+if [[ -z "$REEXEC" ]]; then
+  bad "bloc re-exec sudo non localisé dans le bootstrap généré"
+elif grep -q 'VIGICORTEX_FORCE=' <<<"$REEXEC"; then
+  ok "VIGICORTEX_FORCE présent dans l'env du re-exec sudo"
+else
+  bad "VIGICORTEX_FORCE absent de l'env du re-exec sudo (le prompt [o/N] réapparaît après le sudo)"
+fi
+
+# ============================ P7b : confirmation -> FORCE=1 ==================
+# finding 8, comportement : le bloc « déjà enregistrée » est extrait du
+# bootstrap GÉNÉRÉ (artefact) et exécuté en bac à sable : CONF présent, TTY
+# factice répondant « o », warn/log/die stubés. Attendu : VIGICORTEX_FORCE=1
+# est EXPORTÉ (le re-exec sudo n'en demandera pas une 2e fois).
+echo "P7b : confirmation [o] du re-run -> VIGICORTEX_FORCE=1 exporté (finding 8)"
+CONF7="$TMP/agent.conf"; : > "$CONF7"
+T7="$TMP/ttyP7"; printf 'o\n' > "$T7"
+BLOCK="$(sed -n '/^if \[\[ -e "\$CONF" \]\]; then$/,/^fi$/p' "$BOOT")"
+if [[ -z "$BLOCK" ]]; then
+  bad "bloc « déjà enregistrée » non localisé dans le bootstrap généré"
+else
+  OUT7="$(bash -c '
+    set -uo pipefail
+    warn() { :; }; log() { :; }; die() { echo "DIE: $*"; exit 42; }
+    CONF="$1" TTY="$2"
+    source "$3"
+    printenv VIGICORTEX_FORCE
+  ' _ "$CONF7" "$T7" <(printf '%s\n' "$BLOCK") 2>/dev/null)"
+  RC7=$?
+  [[ "$RC7" == "0" && "$OUT7" == "1" ]] \
+    && ok "VIGICORTEX_FORCE=1 exporté après confirmation [o]" \
+    || bad "VIGICORTEX_FORCE non exporté (rc=$RC7, out: $(printf '%s' "$OUT7" | tr '\n' ' '))"
+fi
+
 # ============================ rapport ========================================
 echo "==============================="
 echo "test_bootstrap_interactive_propagation: $PASS passed, $FAIL failed"
 if [[ "$FAIL" == "0" ]]; then
-  echo "test_bootstrap_interactive_propagation: TOUS PASSÉS (P1-P6)"
+  echo "test_bootstrap_interactive_propagation: TOUS PASSÉS (P1-P7b)"
 else
   echo "test_bootstrap_interactive_propagation: ÉCHEC(s)"
 fi

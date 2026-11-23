@@ -28,6 +28,39 @@ set -uo pipefail
 log()  { printf '[vc-sync] %s\n' "$*"; }
 warn() { printf '[vc-sync:warn] %s\n' "$*" >&2; }
 
+# --- validation du manifeste (audit SÉCURITÉ — finding 7) ----------------------
+# Le manifeste est PUSHÉ par le hub mais le client écrit en ROOT : on ne s'en
+# remet PAS à sa bienveillance. Deux règles, appliquées AVANT tout écriture :
+#   - rel : chemin relatif strict, pas de « .. », pas de composant « . »/« .. »,
+#     pas absolu ; et le realpath final DOIT rester sous $CLIENT_DIR ;
+#   - mode : valeur octale 3-4 chiffres UNIQUEMENT (jamais de lettres
+#     suid/sgid/sticky).
+# Un manifeste non conforme ANNULE le run (exit non nul, rien n'est écrit en
+# dehors de $CLIENT_DIR) — c'est un événement de sécurité, pas une panne
+# transitoire (contraste volontaire avec la tolérance « non fatal » du reste).
+valid_rel() {  # valid_rel <rel> -> 0 si acceptable, 1 sinon
+  local rel="$1"
+  [[ "$rel" =~ ^[A-Za-z0-9._/-]+$ ]] || return 1   # charset strict
+  [[ "$rel" == "." || "$rel" == ".." ]] && return 1
+  [[ "$rel" == /* ]] && return 1                   # pas absolu
+  local comp
+  local IFS='/'
+  for comp in $rel; do                             # refus de tout « . »/« .. »
+    [[ "$comp" == "." || "$comp" == ".." ]] && return 1
+  done
+  # filet anti-symlink/traversal : le realpath final reste sous $CLIENT_DIR
+  local dest="$CLIENT_DIR/$rel"
+  local rp base
+  rp="$(realpath -m -- "$dest" 2>/dev/null)" || return 1
+  base="$(realpath -m -- "$CLIENT_DIR" 2>/dev/null)" || return 1
+  [[ "$rp" == "$base" || "$rp" == "$base/"* ]] || return 1
+  return 0
+}
+valid_mode() {  # valid_mode <mode> -> 0 si valeur octale 3-4 chiffres, 1 sinon
+  local mode="$1"
+  [[ "$mode" =~ ^[0-7]{3,4}$ ]]
+}
+
 CONF_DIR="${VIGICORTEX_CONF_DIR:-/etc/vigicortex}"
 CLIENT_DIR="${VIGICORTEX_CLIENT_DIR:-/opt/vigicortex/client}"
 AGENT_CONF="$CONF_DIR/agent.conf"
@@ -104,6 +137,24 @@ for rel, meta in sorted(d["files"].items()):
 PY
 )" || { warn "parsing du manifeste impossible"; exit 0; }
 [[ -n "$manifest_tsv" ]] || { warn "manifeste vide du hub — rien à synchroniser"; exit 0; }
+
+# --- 2b. validation du manifeste AVANT tout téléchargement/écriture (finding 7) ---
+# Une seule entrée non conforme (rel malveillant ou mode invalide) annule le
+# run ENTIER : rien n'est écrit en dehors de $CLIENT_DIR, jamais de mode
+# suid/sgid/sticky, jamais de traversée de chemin.
+while IFS=$'\t' read -r vrel vsha vsize vmode; do
+  [[ -z "$vrel" ]] && continue
+  if ! valid_rel "$vrel"; then
+    warn "manifeste du hub non conforme — rel rejeté : « $vrel »"
+    warn "synchronisation annulée (rien n'est écrit en dehors de $CLIENT_DIR)"
+    exit 1
+  fi
+  if ! valid_mode "$vmode"; then
+    warn "manifeste du hub non conforme — mode rejeté : « $vmode » ($vrel)"
+    warn "synchronisation annulée (rien n'est écrit en dehors de $CLIENT_DIR)"
+    exit 1
+  fi
+done <<< "$manifest_tsv"
 
 # --- 3. staging des fichiers nouveaux/modifiés (change-only) ---------------------
 declare -A new_hash=()

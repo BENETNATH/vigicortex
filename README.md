@@ -114,7 +114,7 @@ passante labo ~à 0) :
 
 | Côté | Composant | Rôle |
 |---|---|---|
-| Cible | `vigicortex-collect.sh` (timer 15 min) | Pousse état des services sélectionnés, inventaire de paquets (`dpkg -l`, lecture seule, sans root) et occupation des partitions (`df -P`) |
+| Cible | `vigicortex-collect.sh` (timer 15 min) | Pousse état des services sélectionnés, inventaire de paquets (`dpkg -l`, lecture seule, sans root), occupation des partitions (`df -P`), métriques (load / mémoire / swap) et dérive (ports écoutants, containers docker) — tout arrive en un seul POST `/report` par flux |
 | Cible | Grafana Alloy (service systemd) | Pousse les logs (journal, fichiers, containers docker) vers le Loki du hub |
 | Hub | `enrollment` (FastAPI, 8790) | Enregistrement des cibles, approbation opérateur, tokens, ingestion `/report` |
 | Hub | gateway nginx (8792) | Seule route réseau : `/loki` → Loki local, auth basic |
@@ -138,10 +138,19 @@ passante labo ~à 0) :
 | `state` | collecteur cible | 15 min | `state.latest.json` | digest |
 | `packages` | collecteur cible (dpkg-query) | 15 min (**push seulement si l'inventaire a changé**) | `packages.latest.json` | detect.py → match natif |
 | `disk` | collecteur cible (df) | 15 min | `disk.latest.json` | digest (seuils) |
+| `metrics` | collecteur cible (load / mémoire / swap / reboot-requis) | 15 min (**poussé à chaque run** — la charge est volatile, un change-only masquerait les pics) | `metrics.latest.json` | digest (charge / mémoire / swap, D26) + disk-alert (fraîcheur : cible muète > 1 h ni alertée ni levée) |
+| `ports` | collecteur cible (ss, ports écoutants) | 15 min (**push seulement si le contenu a changé**) | `ports.latest.json` | — (stocké, non consommé : analyse/alerte = back-log explicite) |
+| `containers` | collecteur cible (docker ps, ce qui tourne) | 15 min (**push seulement si le contenu a changé**) | `containers.latest.json` | — (stocké, non consommé : entrée du futur palier Trivy D15 ; analyse/alerte = back-log) |
 | `cve` | detect.py (**match natif** ST + OVAL, vercmp par suite) | 15 min | `vuls.latest.json` (+ snapshot change-only, N≈5) | digest, analyseur |
 | `cve-data` | Security Tracker Debian + OVAL Ubuntu (refresh par source) | 24 h | `vulns/data/` (caches compacts, ~16 Mo + ~2 Mo/release) | detect.py |
 | `analysis` | analyseur (hub) | 15 min | `data/analysis/latest.json` (+ `previous.json`) | veille / acteur (lecture directe) |
 | logs | Alloy | continu | Loki (rétention 7 j) | analyseur (signaux sécurité) / requêtes manuelles |
+
+Tous les flux du collecteur (state, packages, disk, metrics, ports,
+containers) arrivent au hub en **POST `/report`** (bearer token de la cible
+approuvée, TLS vérifié contre la CA labo), stockés dans
+`data/<host>/<type>.latest.json` — le hub n'initie jamais de connexion vers
+la cible (push uniquement).
 
 ---
 

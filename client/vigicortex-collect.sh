@@ -17,6 +17,10 @@
 #
 # Push model: this host authenticates with its bearer token and POSTs; the hub
 # never reaches in. Without a valid token the hub rejects the push (401).
+# CHAQUE flux part en UN POST /report (corps JSON {"type": <type>, "data": …})
+# : state, packages, disk, metrics, ports, containers. Côté hub, l'ingestion
+# (hub/enrollment/enroll.py, route /report) stocke chaque type dans
+# data/<host>/<type>.latest.json (+ snapshot horodaté).
 set -euo pipefail
 
 CONF_DIR="${VIGICORTEX_CONF_DIR:-/etc/vigicortex}"
@@ -24,7 +28,13 @@ CONF="$CONF_DIR/agent.conf"
 [ -r "$CONF" ] || { echo "no agent config at $CONF (run vigicortex-enroll.sh first)" >&2; exit 1; }
 # shellcheck disable=SC1090
 source "$CONF"
-: "${HUB:?HUB not set}" "${TOKEN:?TOKEN not set}" "${HOSTNAME:-$(hostname 2>/dev/null || uname -n)}"
+# HUB/TOKEN sont requis (échec explicite si absents). HOSTNAME est une vraie
+# ASSIGNATION avec repli : la ligne « : … "${HOSTNAME:-…}" » n'assignait PAS
+# (le builtin « : » n'affecte rien) — quand agent.conf n'a pas de HOSTNAME,
+# la variable restait sans liaison et « set -u » crashait à la première
+# utilisation (finding 3).
+: "${HUB:?HUB not set}" "${TOKEN:?TOKEN not set}"
+HOSTNAME="${HOSTNAME:-$(hostname 2>/dev/null || uname -n)}"
 PY="${VIGICORTEX_PY:-python3}"
 
 # Canal chiffré (audit HAUT-3) : un hub https exige la CA épinglée
@@ -41,7 +51,11 @@ if [[ "$HUB" == https://* ]]; then
   fi
 fi
 
-json_escape() { local s=${1-}; s=${s//\\/\\\\}; s=${s//\"/\\\"}; printf '%s' "$s"; }
+# Échappement JSON complet (cohérent avec json_escape d'enroll.sh — finding 4) :
+# backslash D'ABORD (sinon les séquences qu'on ajoute seraient re-échappées),
+# puis guillemet, puis les caractères de contrôle \n/\r/\t (un saut de ligne
+# littéral dans une chaîne JSON est INVALIDE pour json.loads côté hub).
+json_escape() { local s=${1-}; s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}; s=${s//$'\r'/\\r}; s=${s//$'\t'/\\t}; printf '%s' "$s"; }
 
 push() { # push <type> <data-json>  (payloads petits)
   local type="$1" data="$2"
@@ -51,15 +65,14 @@ push() { # push <type> <data-json>  (payloads petits)
 }
 
 push_file() { # push_file <type> <fichier-json>  (payloads volumineux : le corps
-  # passe par un fichier, jamais en argument shell — ARG_MAX)
-  local type="$1" file="$2" tmp rc=0
-  tmp="$(mktemp)"
-  printf '{"type":"%s","data":' "$(json_escape "$type")" >"$tmp"
-  cat "$file" >>"$tmp"
-  printf '}' >>"$tmp"
-  curl -fsS "${CA_ARGS[@]}" -X POST "$HUB/report" -H "Authorization: Bearer $TOKEN" \
-    -H 'Content-Type: application/json' --data-binary @"$tmp" >/dev/null || rc=$?
-  rm -f "$tmp"
+  # passe par un fichier, jamais en argument shell — ARG_MAX ; le body est
+  # composé sur le vol et envoyé via STDIN (--data-binary @-) — plus de
+  # fichier temporaire dans /tmp, qui est parfois restreint/quota sur la
+  # cible (finding 5))
+  local type="$1" file="$2" rc=0
+  { printf '{"type":"%s","data":' "$(json_escape "$type")"; cat "$file"; printf '}'; } \
+    | curl -fsS "${CA_ARGS[@]}" -X POST "$HUB/report" -H "Authorization: Bearer $TOKEN" \
+      -H 'Content-Type: application/json' --data-binary @- >/dev/null || rc=$?
   return $rc
 }
 
