@@ -535,7 +535,7 @@ code_seed="$(curl -s -o /dev/null -w '%{http_code}' -u "vuls:$GW_PASS_EFFECTIF" 
   -H 'Content-Type: application/json' \
   -d "{\"streams\":[{\"stream\":{\"job\":\"vc-gateway-smoke\"},\"values\":[[\"$TS_NS\",\"gateway-smoke-ok\"]]}]}" \
   http://127.0.0.1:8792/loki/loki/api/v1/push)"
-[[ "$code_seed" == "204" ]] && log "smoke: gateway auth OK (seed $6$ accepté, push 204)" \
+[[ "$code_seed" == "204" ]] && log "smoke: gateway auth OK (seed \$6\$ accepté, push 204)" \
   || { log "smoke: gateway auth KO (reçu $code_seed au lieu de 204)"; fail=1; }
 curl -fsS http://127.0.0.1:8794/ready >/dev/null 2>&1 \
   && log "smoke: loki OK (8794 local)" || { log "smoke: loki KO"; fail=1; }
@@ -567,7 +567,7 @@ $(printf '━%.0s' $(seq 1 60))
                          X-VigiCortex-Admin + loopback du hub)
    http://$HUB_IP:8792   gateway cibles — /loki, deux couches : allowlist IP
                           (cibles approuvées, résolues par le reconcile gateway)
-                          + basic auth par cible ($6$)
+                          + basic auth par cible (\$6\$)
  Local hub :
    127.0.0.1:8794 loki
  Secrets (600, hors git) :
