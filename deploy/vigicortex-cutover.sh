@@ -133,6 +133,7 @@ if [[ -z "$SEED" && -r /root/watchtower-hub-secrets.env ]]; then
   SEED="$(conf_val /root/watchtower-hub-secrets.env "WATCHTOWER_LOKI_PASS")"
 fi
 SEED_OK=0
+SEED_SRC=""
 if [[ -n "$SEED" && ${#SEED} -ge 12 ]]; then
   # Vérification contre l'ancienne gateway (GET /labels, aucune écriture).
   # Le seed ne passe JAMAIS en argv (visible dans /proc) : curl -K depuis
@@ -140,16 +141,25 @@ if [[ -n "$SEED" && ${#SEED} -ge 12 ]]; then
   CK="$(mktemp)"; chmod 600 "$CK"
   printf 'user = "vuls:%s"\n' "$SEED" > "$CK"
   code="$(curl -s -o /dev/null -w '%{http_code}' -K "$CK" \
-    "http://127.0.0.1:8792/loki/loki/api/v1/labels" 2>/dev/null || echo 000)"
+    "http://127.0.0.1:8792/loki/loki/api/v1/labels" 2>/dev/null)"
+  code="${code:-000}"
   rm -f "$CK"
   if [[ "$code" == "200" ]]; then
     SEED_OK=1
-    log "seed gateway récupéré (agent.conf) et vérifié contre l'ancienne gateway (HTTP 200) — conservé"
-  else
-    log "WARN: seed non validé par l'ancienne gateway (HTTP $code) — un seed NOUVEAU sera généré (flux logs des cibles coupé jusqu'au re-bootstrap)"
+    SEED_SRC="agent.conf, vérifié contre l'ancienne gateway (HTTP 200)"
+  elif [[ "$code" == "000" && -f "$OLD_HOME/hub/gateway/htpasswd" ]]; then
+    # Ancienne stack déjà gelée (re-lance après un gel partiel) : la
+    # vérification live est impossible, mais le seed provient de
+    # l'agent.conf même qui a servi au bootstrap ancien, et le htpasswd
+    # d'origine est toujours sur disque — on le considère fiable.
+    SEED_OK=1
+    SEED_SRC="agent.conf, ancienne gateway déjà arrêtée (seed d'origine trusté)"
   fi
+fi
+if [[ "$SEED_OK" == "1" ]]; then
+  log "seed gateway récupéré ($SEED_SRC) — conservé"
 else
-  log "WARN: seed gateway introuvable (agent.conf/secrets) — un seed NOUVEAU sera généré (flux logs des cibles coupé jusqu'au re-bootstrap)"
+  log "WARN: seed gateway non fiable — un seed NOUVEAU sera généré (flux logs des cibles coupé jusqu'au re-bootstrap)"
 fi
 # Le clair du seed est écrit dans le fichier secrets (jamais affiché) pour
 # hub-deploy.sh, qui le consolide. S'il n'est pas récupéré, hub-deploy en
@@ -266,8 +276,12 @@ id -u vigicortex >/dev/null 2>&1 \
   || mutate "utilisateur système vigicortex" -- \
        useradd --system --home "$NEW_HOME" --shell /usr/sbin/nologin vigicortex
 if [[ -d "$NEW_HOME/.git" ]]; then
-  mutate "mise à jour du clone existant" -- git -C "$NEW_HOME" fetch --depth 1 origin main
-  mutate "reset sur origin/main" -- git -C "$NEW_HOME" reset --hard origin/main
+  # Le clone est owned par l'utilisateur vigicortex ; git refuse un fetch
+  # root sur un dépôt foreign (safe.directory).
+  mutate "mise à jour du clone existant" -- \
+    git -c safe.directory="$NEW_HOME" -C "$NEW_HOME" fetch --depth 1 origin main
+  mutate "reset sur origin/main" -- \
+    git -c safe.directory="$NEW_HOME" -C "$NEW_HOME" reset --hard origin/main
 else
   mutate "clone propre → $NEW_HOME (branch main, depth 1)" -- \
     git clone --depth 1 -b main "$REPO" "$NEW_HOME"
@@ -286,6 +300,9 @@ elif [[ -e "$NEW_HOME/hub/data" ]]; then
   die "$NEW_HOME/hub/data existe en répertoire réel — état partiel inattendu, intervenir manuellement"
 else
   if [[ ! -d "$DATA_STORE" ]] || [[ -z "$(ls -A "$DATA_STORE" 2>/dev/null)" ]]; then
+    command -v rsync >/dev/null 2>&1 \
+      || mutate "installation de rsync (absent sur la VM)" -- \
+           bash -c 'apt-get install -y rsync || (apt-get update -qq && apt-get install -y rsync)' _
     mutate "copie de l'état ($OLD_HOME/hub/data → $DATA_STORE, ~$(( old_data_bytes / 1048576 )) Mo)" -- \
       bash -c 'rsync -a "$1/" "$2/"' _ "$OLD_HOME/hub/data" "$DATA_STORE"
   else
