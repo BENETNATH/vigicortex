@@ -101,6 +101,7 @@ command -v curl >/dev/null || die "curl manquant"
 [[ -d "$OLD_HOME/.git" ]] || die "ancienne stack introuvable : $OLD_HOME/.git"
 git ls-remote --heads "$REPO" main >/dev/null 2>&1 \
   || die "repo inaccessible : $REPO"
+REPO_HEAD="$(git ls-remote --heads "$REPO" main | awk '{print $1}')"
 # Disque : le clone + venv (~150 Mo) vont sur / ; l'état va sur /data.
 free_root=$(df -B1 --output=avail / | tail -1)
 free_data=$(df -B1 --output=avail /data | tail -1)
@@ -109,10 +110,14 @@ log "disque : / libre $(( free_root / 1048576 )) Mo (clone ~150 Mo requis), /dat
 (( free_root > 400 * 1024 * 1024 )) || die "pas assez de place sur / ($(( free_root / 1048576 )) Mo libres)"
 (( free_data > old_data_bytes + 1024 ** 3 )) || die "pas assez de place sur /data pour l'état ($(( free_data / 1048576 )) Mo libres, ~$(( old_data_bytes / 1048576 )) Mo requis)"
 
-# Détecter un cutover déjà complet (re-lance) : stack ancienne gelée +
-# nouvelle active → convergence, rien à faire.
-if systemctl is-active --quiet vigicortex-enrollment.service 2>/dev/null; then
-  log "stack vigicortex déjà active — rien à faire (re-lance idempotente)"
+# Détecter un cutover déjà complet (re-lance) : stack nouvelle active ET
+# clone à jour (HEAD == main du repo) → convergence, rien à faire. « Active »
+# seul ne suffit PAS (ex. 24/11 : stack up avec un clone périmé + cert
+# sans SAN — il fallait continuer le deploy pour converger).
+CLONE_HEAD="$(git -c safe.directory="$NEW_HOME" -C "$NEW_HOME" rev-parse HEAD 2>/dev/null || true)"
+if systemctl is-active --quiet vigicortex-enrollment.service 2>/dev/null \
+   && [[ "$CLONE_HEAD" == "$REPO_HEAD" ]]; then
+  log "stack vigicortex active et clone à jour (${REPO_HEAD:0:7}) — rien à faire (re-lance idempotente)"
   exit 0
 fi
 
