@@ -241,10 +241,12 @@ fi
 # L'historique Loki (~168 h de rétention) vit dans un named volume. L'ancien
 # conteneur est STOPPÉ proprement (compose stop) : la copie est sûre.
 # Garde : volume absent ou > 3 Go → abandonné (warn, pas bloquant).
+# (busybox du sur alpine : pas de -B1 — on mesure en Ko puis on convertit.)
 if docker volume inspect "$LOKI_VOL_OLD" >/dev/null 2>&1; then
-  vol_bytes="$(docker run --rm --entrypoint sh \
-    -v "$LOKI_VOL_OLD:/src:ro" nginx:alpine -c 'du -sB1 /src 2>/dev/null | cut -f1' || echo 0)"
-  [[ "$vol_bytes" =~ ^[0-9]+$ ]] || vol_bytes=0
+  vol_kb="$(docker run --rm --entrypoint sh \
+    -v "$LOKI_VOL_OLD:/src:ro" nginx:alpine -c 'du -sk /src 2>/dev/null | cut -f1' || echo 0)"
+  [[ "$vol_kb" =~ ^[0-9]+$ ]] || vol_kb=0
+  vol_bytes=$(( vol_kb * 1024 ))
   if [[ "${vol_bytes:-0}" -gt "$LOKI_VOL_MAX_BYTES" ]]; then
     log "WARN: volume Loki ancien de $(( vol_bytes / 1048576 )) Mo (>3 Go) — migration abandonnée (Loki repart à zéro)"
   else
