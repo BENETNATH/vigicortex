@@ -181,7 +181,23 @@ if [[ "$SEED_OK" == "1" ]]; then
       log "seed → $SECRETS_FILE (600)"
     fi
   else
-    log "secrets existants conservés ($SECRETS_FILE)"
+    if [[ "$DRY_RUN" == "1" ]]; then
+      echo "[dry-run] seed dans secrets existants → valeur trustée (masquée)"
+    else
+      # Le fichier peut exister avec un seed GÉNÉRÉ lors d'une exécution
+      # antérieure (ancienne gateway déjà gelée, validation live impossible)
+      # — alors que l'htpasswd migré porte le seed d'ORIGINE : la gateway
+      # (hash $6$ ancien) et le smoke (-u vuls:$SECRETS_FILE) divergeraient →
+      # 401. Réécrire la valeur pour les garder cohérents (les autres lignes
+      # sont conservées ; le clair reste dans le shell, jamais en argv).
+      tmp="$(mktemp)"; chmod 600 "$tmp"
+      grep -v '^VIGICORTEX_LOKI_PASS=' "$SECRETS_FILE" > "$tmp" || true
+      printf 'VIGICORTEX_LOKI_PASS=%s\n' "$SEED" >> "$tmp"
+      cat "$tmp" > "$SECRETS_FILE"
+      rm -f "$tmp"
+      chmod 600 "$SECRETS_FILE"
+      log "seed dans secrets existants mis à jour (cohérent avec l'htpasswd ancien migré)"
+    fi
   fi
 fi
 
