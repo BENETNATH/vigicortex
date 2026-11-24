@@ -443,17 +443,28 @@ $SEP
 EOF
 cat <<'EOF'
 
- EN ATTENTE DE L'OPÉRATEUR (une fois, par cible) :
+ EN ATTENTE DE L'OPÉRATEUR :
+   0. Sur le hub — RÉVOQUER D'ABORD les cibles approuvées (sinon le
+      re-bootstrap d'un hostname déjà 'approved' est refusé en 409 : un
+      hostname approuvé ne peut pas se ré-enregistrer, token unique —
+      bug 14/11) :
+        A="$(grep -h -o '=.*' /opt/vigicortex/hub/admin-secret.env | cut -d= -f2-)"
+        export VIGICORTEX_ADMIN_SECRET=$A
+        curl -fsS -H "X-VigiCortex-Admin: $VIGICORTEX_ADMIN_SECRET" \
+             https://127.0.0.1:8790/inventory        # id + hostname des rows approved
+        curl -fsS -X POST -H "X-VigiCortex-Admin: $VIGICORTEX_ADMIN_SECRET" \
+             https://127.0.0.1:8790/enroll/<id>/revoke   # pour chaque row
+        (révoquer TOUTES = flux logs des identités par cible coupé jusqu'à
+         re-approbation — le seed continue de passer)
    1. Re-bootstrap — copier /opt/vigicortex/client/vigicortex-bootstrap.sh sur
       chaque cible (y compris le hub lui-même, serv-pi-bot-i-01) et :
         sudo bash vigicortex-bootstrap.sh
       (le seed est dans /root/vigicortex-hub-secrets.env : VIGICORTEX_LOKI_PASS)
-   2. Sur le hub — approbations des demandes re-émises :
-        A="$(grep -h -o '=.*' /opt/vigicortex/hub/admin-secret.env | cut -d= -f2-)"
-        export VIGICORTEX_ADMIN_SECRET=$A
-        curl -fsS -H "X-VigiCortex-Admin: $VIGICORTEX_ADMIN_SECRET" https://127.0.0.1:8790/pending
-        puis POST /enroll/<id>/approve (même header) ; révoquer ensuite les
-        lignes 'approved' anciennes des mêmes hostname.
+   2. Sur le hub — approbation des demandes re-émises :
+        curl -fsS -H "X-VigiCortex-Admin: $VIGICORTEX_ADMIN_SECRET" \
+             https://127.0.0.1:8790/pending          # id des nouvelles demandes
+        curl -fsS -X POST -H "X-VigiCortex-Admin: $VIGICORTEX_ADMIN_SECRET" \
+             https://127.0.0.1:8790/enroll/<id>/approve   # pour chaque demande
    Pendant le délai : logs OK (seed), pushes 8790 en pause → alertes santé
    « cible non poussée » attendues, non incriminantes.
 
