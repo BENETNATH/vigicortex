@@ -419,14 +419,14 @@ def main(argv: list[str] | None = None) -> int:
         description="Watchtower — détection CVE côté hub "
                     "(inventaire poussé → moteur CVE : Vuls ou matcheur natif ST)")
     ap.add_argument("--data-dir",
-                    default=os.environ.get("WATCHTOWER_DATA_DIR", "/opt/watchtower/hub/data"))
+                    default=os.environ.get("VIGICORTEX_DATA_DIR", "/opt/vigicortex/hub/data"))
     ap.add_argument("--vuls-url",
-                    default=os.environ.get("WATCHTOWER_VULS_URL", DEFAULT_VULS_URL),
+                    default=os.environ.get("VIGICORTEX_VULS_URL", DEFAULT_VULS_URL),
                     help="serveur Vuls local (défaut 127.0.0.1, jamais le réseau)")
     ap.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_S,
                     help="timeout par cible en secondes (défaut 900)")
     ap.add_argument("--engine", choices=["vuls", "shadow", "native"],
-                    default=os.environ.get("WATCHTOWER_CVE_ENGINE", "vuls"),
+                    default=os.environ.get("VIGICORTEX_CVE_ENGINE", "vuls"),
                     help="vuls (défaut) | shadow (Vuls + natif en ombre) | "
                          "native (cutover : natif → vuls.latest.json)")
     ap.add_argument("--refresh", action="store_true",

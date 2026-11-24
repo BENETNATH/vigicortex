@@ -460,5 +460,51 @@ def test_refresh_all_fresh_no_network(tmp_path):
         assert res[f"ubuntu-{cn}"]["status"] == "fresh"
 
 
+def test_main_env_vigicortex_names(monkeypatch, tmp_path):
+    """Cutover vigicortex : main lit les env VIGICORTEX_* fournies par les
+    unites, PAS les anciens WATCHTOWER_* — 24/11 le service prod tournait
+    sur lancien data-dir mort avec le mauvais moteur (echec permanent)."""
+    calls = {}
+
+    def fake_run(data_dir, vuls_url, timeout_s, engine='vuls'):
+        calls['data_dir'] = data_dir
+        calls['vuls_url'] = vuls_url
+        calls['engine'] = engine
+        return []
+
+    monkeypatch.setattr(detect, 'run', fake_run)
+    data = tmp_path / 'data'
+    data.mkdir()
+    monkeypatch.setenv('VIGICORTEX_DATA_DIR', str(data))
+    monkeypatch.setenv('VIGICORTEX_VULS_URL', 'http://127.0.0.1:9')
+    monkeypatch.setenv('VIGICORTEX_CVE_ENGINE', 'native')
+    for old in ('WATCHTOWER_DATA_DIR', 'WATCHTOWER_VULS_URL',
+                'WATCHTOWER_CVE_ENGINE'):
+        monkeypatch.delenv(old, raising=False)
+    rc = detect.main([])
+    assert rc == 0
+    assert calls['data_dir'] == str(data)
+    assert calls['vuls_url'] == 'http://127.0.0.1:9'
+    assert calls['engine'] == 'native'
+
+
+def test_main_defaults_vigicortex_tree(monkeypatch):
+    """Sans env, le data-dir par defaut est larbre vigicortex, pas
+    lancien chemin /opt/watchtower."""
+    calls = {}
+
+    def fake_run(data_dir, vuls_url, timeout_s, engine='vuls'):
+        calls['data_dir'] = data_dir
+        return []
+
+    monkeypatch.setattr(detect, 'run', fake_run)
+    for v in ('VIGICORTEX_DATA_DIR', 'VIGICORTEX_VULS_URL',
+              'VIGICORTEX_CVE_ENGINE', 'WATCHTOWER_DATA_DIR',
+              'WATCHTOWER_VULS_URL', 'WATCHTOWER_CVE_ENGINE'):
+        monkeypatch.delenv(v, raising=False)
+    detect.main([])
+    assert calls['data_dir'] == '/opt/vigicortex/hub/data'
+
+
 if __name__ == "__main__":
     sys.exit(os.system(f"{sys.executable} -m pytest {os.path.abspath(__file__)} -v"))
