@@ -469,7 +469,7 @@ cat <<'EOF'
  À plus long terme : reboot kernel (6.12.118 installé) ; après rodage,
    vider /opt/watchtower/hub/data (libère ~2,4 Go sur /) puis supprimer /opt/watchtower
    et les unités watchtower-* résiduelles.
-$SEP
 EOF
+echo "$SEP"
 [[ "$fail" == "0" ]] || die "vérifications post-cutover en échec — voir les lignes KO ci-dessus (rollback disponible)"
 log "cutover terminé avec succès"
