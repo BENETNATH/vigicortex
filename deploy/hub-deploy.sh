@@ -523,10 +523,17 @@ code="$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8792/lok
 # de l'hôte : il arrive dans la gateway avec l'IP passerelle du bridge en
 # source (proxy utilisateur docker) — les passerelles sont dans l'allowlist
 # (seed de l'étape 5 + reconcile de l'étape 7).
-TS_NS="$(($(date +%s) * 1000000000))"
+# Le seed $6$ vérifie dans le VRAI nginx → le push arrive au VRAI Loki.
+# Format du corps (Loki 3.x, point d'entrée /loki/api/v1/push) : un OBJET
+# {"streams":[{"stream":{labels},"values":[["<ts_ns>","ligne"]]}]} — le
+# tableau de batches historique [ {stream,values}, ... ] est refusé en 3.x
+# (400 « readObjectStart: expect { or n »). Vérifié empiriquement sur le
+# binaire loki 3.4.0 (push 204 + line interrogeable via query_range) ;
+# c'est aussi le format envoyé par les cibles (Alloy loki.write HTTP).
+TS_NS="$(date +%s)000000000"
 code_seed="$(curl -s -o /dev/null -w '%{http_code}' -u "vuls:$GW_PASS_EFFECTIF" -X POST \
   -H 'Content-Type: application/json' \
-  -d "[{\"stream\":{\"__name__\":\"vc-gateway-smoke\"},\"values\":[[$TS_NS,\"gateway-smoke-ok\"]]}]" \
+  -d "{\"streams\":[{\"stream\":{\"job\":\"vc-gateway-smoke\"},\"values\":[[\"$TS_NS\",\"gateway-smoke-ok\"]]}]}" \
   http://127.0.0.1:8792/loki/loki/api/v1/push)"
 [[ "$code_seed" == "204" ]] && log "smoke: gateway auth OK (seed $6$ accepté, push 204)" \
   || { log "smoke: gateway auth KO (reçu $code_seed au lieu de 204)"; fail=1; }
