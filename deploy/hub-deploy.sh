@@ -158,7 +158,7 @@ if [[ -n "$SELF_SHA" && "$SELF_SHA" != "$NEW_SHA" ]]; then
   exec "$0" "$@"
 fi
 cd "$WT_HOME/hub"
-log "sources à jour : $(git -C "$WT_HOME" log --oneline -1)"
+log "sources à jour : $(git -c safe.directory="$WT_HOME" -C "$WT_HOME" log --oneline -1 2>/dev/null)"
 
 # ---------------------------------------------------------- 4. venv python
 # Garde sur bin/pip (pas bin/python) : un venv créé sans pip (ensurepip en
@@ -200,7 +200,17 @@ chmod 600 "$ADMIN_ENV"
 # cibles — le CA est épinglé côté cible, il ne converge pas par le sync).
 TLS_DIR="$WT_HOME/hub/tls"
 HUB_HOST="$(hostname)"
-if [[ ! -f "$TLS_DIR/vc-ca.key" || ! -f "$TLS_DIR/vc-hub.key" ]]; then
+# SANs requis : IP réseau + hostname du hub + LOOPBACK — les smokes et les
+# outils locaux du hub connectent 127.0.0.1 (DNS:localhost ne sert à rien
+# pour une adresse IP). Certificat incomplet → régénération (le CA change →
+# le bootstrap est recâblé plus bas ; à faire AVANT le bootstrap des cibles).
+cert_sans_ok() { # un SAN par ligne dans le -text : on ancre en fin de ligne
+  openssl x509 -in "$TLS_DIR/vc-hub.crt" -noout -text 2>/dev/null | grep -q "$1[[:space:]]*$"
+}
+if [[ ! -f "$TLS_DIR/vc-ca.key" || ! -f "$TLS_DIR/vc-hub.key" ]] \
+   || ! cert_sans_ok "IP Address:$HUB_IP" \
+   || ! cert_sans_ok "DNS:$HUB_HOST" \
+   || ! cert_sans_ok "IP Address:127.0.0.1"; then
   mkdir -p "$TLS_DIR"
   openssl req -x509 -newkey rsa:4096 -nodes -days 3650 \
     -keyout "$TLS_DIR/vc-ca.key" -out "$TLS_DIR/vc-ca.crt" \
@@ -211,13 +221,16 @@ if [[ ! -f "$TLS_DIR/vc-ca.key" || ! -f "$TLS_DIR/vc-hub.key" ]]; then
   openssl x509 -req -in "$TLS_DIR/vc-hub.csr" -CA "$TLS_DIR/vc-ca.crt" \
     -CAkey "$TLS_DIR/vc-ca.key" -CAcreateserial -out "$TLS_DIR/vc-hub.crt" \
     -days 825 \
-    -extfile <(printf '[v3]\nsubjectAltName = IP:%s,DNS:%s,DNS:localhost\n' \
+    -extfile <(printf '[v3]\nsubjectAltName = IP:%s,DNS:%s,DNS:localhost,IP:127.0.0.1\n' \
       "$HUB_IP" "$HUB_HOST") >/dev/null 2>&1
   rm -f "$TLS_DIR/vc-hub.csr" "$TLS_DIR/vc-ca.srl"
-  log "canal TLS généré : CA + certificat hub (hub/tls/, SAN $HUB_IP / $HUB_HOST)"
+  log "canal TLS généré : CA + certificat hub (hub/tls/, SAN $HUB_IP / $HUB_HOST / 127.0.0.1)"
 fi
 chmod 600 "$TLS_DIR/vc-ca.key" "$TLS_DIR/vc-hub.key"
 chmod 644 "$TLS_DIR/vc-ca.crt" "$TLS_DIR/vc-hub.crt"
+# L'enrollment (User=vigicortex) lit clé + cert + clé de manifeste : un
+# hub/tls root:root 700 le fait crash-loop (uvicorn ne peut pas lire la clé).
+chown -R "$WT_USER:$WT_USER" "$TLS_DIR" 2>/dev/null || true
 # Le bootstrap embarque le CA (bloc sha256-vérifié) : câbler le CA labo dans
 # le tree client + régénérer le bootstrap si le CA a changé. (Le repo embarque
 # un PLACEHOLDER : tant que cette étape n'a pas tourné, tout TLS échoue
@@ -249,6 +262,7 @@ if [[ ! -f "$MANIFEST_KEY" ]]; then
   fi
 fi
 [[ -f "$MANIFEST_KEY" ]] && chmod 600 "$MANIFEST_KEY"
+chown "$WT_USER:$WT_USER" "$MANIFEST_KEY" 2>/dev/null || true
 if [[ ! -f "$MANIFEST_KEY" ]]; then
   log "WARN: clé de signature du manifeste absente ($MANIFEST_KEY) — /client/manifest servi SANS signature (les cibles récentes refuseront le sync — fail-closed)"
 fi
