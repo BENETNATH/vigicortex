@@ -141,7 +141,7 @@ if [[ -n "$SEED" && ${#SEED} -ge 12 ]]; then
   CK="$(mktemp)"; chmod 600 "$CK"
   printf 'user = "vuls:%s"\n' "$SEED" > "$CK"
   code="$(curl -s -o /dev/null -w '%{http_code}' -K "$CK" \
-    "http://127.0.0.1:8792/loki/loki/api/v1/labels" 2>/dev/null)"
+    "http://127.0.0.1:8792/loki/loki/api/v1/labels" 2>/dev/null || true)"
   code="${code:-000}"
   rm -f "$CK"
   if [[ "$code" == "200" ]]; then
@@ -394,23 +394,29 @@ if id hermes >/dev/null 2>&1; then
 fi
 
 # ---------------------------------------------------------------- rapport
+# Deux blocs : le premier (non quoté) porte les valeurs dynamiques ; le
+# second (quoté) est du texte d'instructions LITTÉRAL — aucune expansion,
+# donc aucune valeur de secret ne peut filtrer dans la sortie.
 if [[ "$fail" == "0" ]]; then RSTAT="TERMINÉ ✓"; else RSTAT="AVEC ÉCHEC(S) ✗"; fi
+SEP="$(printf '━%.0s' $(seq 1 64))"
 cat <<EOF
-$(printf '━%.0s' $(seq 1 64))
+$SEP
  CUTOVER watchtower → vigicortex — $RSTAT
-$(printf '━%.0s' $(seq 1 64))
+$SEP
  Stack neuve : $NEW_HOME (repo $REPO, branch main)
    état : $DATA_STORE (symlink hub/data) — $approved cibles approuvées
-   seed gateway : $([[ $SEED_OK == 1 ]] && echo conservé (flux logs non coupé) || echo NOUVEAU (flux logs coupé jusqu'au re-bootstrap))
+   seed gateway : $([[ $SEED_OK == 1 ]] && echo "conservé (flux logs non coupé)" || echo "NOUVEAU (flux logs coupé jusqu'au re-bootstrap)")
    secrets : $SECRETS_FILE, $NEW_HOME/hub/admin-secret.env, $NEW_HOME/hub/tls/
    backup : $BK
  Stack ancienne : GELÉE, intacte ($OLD_HOME + unités watchtower-* désactivées)
+EOF
+cat <<'EOF'
 
  EN ATTENTE DE L'OPÉRATEUR (une fois, par cible) :
-   1. Re-bootstrap — copier $NEW_HOME/client/vigicortex-bootstrap.sh sur
+   1. Re-bootstrap — copier /opt/vigicortex/client/vigicortex-bootstrap.sh sur
       chaque cible (y compris le hub lui-même, serv-pi-bot-i-01) et :
         sudo bash vigicortex-bootstrap.sh
-      (le seed est dans $SECRETS_FILE : VIGICORTEX_LOKI_PASS)
+      (le seed est dans /root/vigicortex-hub-secrets.env : VIGICORTEX_LOKI_PASS)
    2. Sur le hub — approbations des demandes re-émises :
         A="$(grep -h -o '=.*' /opt/vigicortex/hub/admin-secret.env | cut -d= -f2-)"
         export VIGICORTEX_ADMIN_SECRET=$A
@@ -423,17 +429,16 @@ $(printf '━%.0s' $(seq 1 64))
  ROLLBACK (si incident) :
    systemctl disable --now vigicortex-enrollment.service vigicortex-gateway-reconcile.path \
      vigicortex-gateway-reconcile.timer vigicortex-{digest,vulns-detect,vulns-data-refresh,retention,analyze,alert,disk-alert,report-mail}.timer
-   docker compose -f $NEW_HOME/hub/docker-compose.yml stop
-   docker compose -f $OLD_HOME/hub/docker-compose.yml up -d
+   docker compose -f /opt/vigicortex/hub/docker-compose.yml stop
+   docker compose -f /opt/watchtower/hub/docker-compose.yml up -d
    systemctl enable --now watchtower-enrollment.service watchtower-alloy.service \
      watchtower-collect.timer watchtower-sync.timer \
      watchtower-{alert,analyze,digest,disk-alert,report-mail,retention,vulns-detect,vulns-data-refresh}.timer
 
  À plus long terme : reboot kernel (6.12.118 installé) ; après rodage,
-   vider $OLD_HOME/hub/data (libère ~2,4 Go sur /) puis supprimer /opt/watchtower
+   vider /opt/watchtower/hub/data (libère ~2,4 Go sur /) puis supprimer /opt/watchtower
    et les unités watchtower-* résiduelles.
-$(printf '━%.0s' $(seq 1 64))
+$SEP
 EOF
-
 [[ "$fail" == "0" ]] || die "vérifications post-cutover en échec — voir les lignes KO ci-dessus (rollback disponible)"
 log "cutover terminé avec succès"
