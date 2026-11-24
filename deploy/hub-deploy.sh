@@ -526,7 +526,7 @@ code="$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8792/lok
 TS_NS="$(($(date +%s) * 1000000000))"
 code_seed="$(curl -s -o /dev/null -w '%{http_code}' -u "vuls:$GW_PASS_EFFECTIF" -X POST \
   -H 'Content-Type: application/json' \
-  -d "[{\"__name__\":\"vc-gateway-smoke\"},[[$TS_NS,\"gateway-smoke-ok\"]]]" \
+  -d "[{\"stream\":{\"__name__\":\"vc-gateway-smoke\"},\"values\":[[$TS_NS,\"gateway-smoke-ok\"]]}]" \
   http://127.0.0.1:8792/loki/loki/api/v1/push)"
 [[ "$code_seed" == "204" ]] && log "smoke: gateway auth OK (seed $6$ accepté, push 204)" \
   || { log "smoke: gateway auth KO (reçu $code_seed au lieu de 204)"; fail=1; }
