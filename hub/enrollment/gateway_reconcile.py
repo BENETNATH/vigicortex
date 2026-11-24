@@ -236,12 +236,26 @@ def _atomic_write(path: str, text: str) -> None:
     os.replace(tmp, path)
 
 
+def _write_inplace(path: str, text: str) -> None:
+    """Écrit EN PLACE (même inode) : réservé aux fichiers BIND-MOUNTÉS dans
+    le conteneur gateway (allowlist.conf, htpasswd_source). os.replace()
+    créerait un NOUVEAU inode et le bind mount continuerait à servir le
+    fichier du startup du conteneur, quoi qu'on écrive — drift silencieux
+    (vu le 24/11 : allowlist périmée servie malgré N reconciles OK)."""
+    d = os.path.dirname(os.path.abspath(path))
+    os.makedirs(d, exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+
+
 def write_outputs(out_dir: str, allowlist_text: str, htpasswd_text: str,
                   state: dict) -> None:
-    """Écrit atomiquement allowlist.conf + htpasswd_source + l'état (JSON
-    trié : re-run = zéro diff, V4)."""
-    _atomic_write(os.path.join(out_dir, ALLOWLIST_FILE), allowlist_text)
-    _atomic_write(os.path.join(out_dir, HTPASSWD_FILE), htpasswd_text)
+    """Écrit allowlist.conf + htpasswd_source (EN PLACE — bind mount, voir
+    _write_inplace) + l'état (JSON trié, atomique : re-run = zéro diff, V4)."""
+    _write_inplace(os.path.join(out_dir, ALLOWLIST_FILE), allowlist_text)
+    _write_inplace(os.path.join(out_dir, HTPASSWD_FILE), htpasswd_text)
     _atomic_write(os.path.join(out_dir, STATE_FILE),
                   json.dumps(state, indent=2, sort_keys=True) + "\n")
 

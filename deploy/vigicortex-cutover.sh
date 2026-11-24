@@ -232,8 +232,12 @@ else
   done
 fi
 # Libération des ports avant le déploiement (inutile en dry-run : rien n'est
-# réellement arrêté).
-if [[ "$DRY_RUN" == "0" ]]; then
+# réellement arrêté). Re-lance : si la stack vigicortex est déjà up, les
+# ports sont occupés PAR ELLE — attendu (le gel visait la stack ancienne).
+if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx 'vc-gateway' \
+   || systemctl is-active --quiet vigicortex-enrollment.service; then
+  log "re-lance : ports occupés par la stack vigicortex déjà up — OK (le gel visait l'ancienne)"
+elif [[ "$DRY_RUN" == "0" ]]; then
   for i in $(seq 1 30); do
     if ! ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE ':(8790|8792|8794)$'; then
       break
@@ -310,6 +314,12 @@ else
   fi
   mutate "symlink $NEW_HOME/hub/data → $DATA_STORE" -- ln -sfn "$DATA_STORE" "$NEW_HOME/hub/data"
 fi
+# L'état migré appartient à l'ancienne stack (watchtower:watchtower, modes
+# 2770/640) : le service nouveau (User=vigicortex) n'y a AUCUN accès — DB
+# illisible, dossiers cibles inaccessibles. Ownership de l'ensemble ;
+# l'acteur (hermes, groupe vigicortex) garde la lecture par le groupe.
+mutate "ownership de l'état migré → vigicortex (DB + dossiers cibles)" -- \
+  bash -c 'chown -R "$1:vigicortex" "$2"' _ "vigicortex" "$DATA_STORE"
 # DB enrollment : le schéma de base est identique (22c5415 → e684d47) ; les
 # colonnes V2 (identité gateway par cible) sont ajoutées par le code au boot
 # (ALTER TABLE idempotent). Copie simple, noms d'index inchangés.
