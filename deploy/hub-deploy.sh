@@ -587,8 +587,8 @@ $(printf '━%.0s' $(seq 1 60))
       ou variante hub→cible :
         ssh <user>@<cible> 'bash -s' < client/vigicortex-bootstrap.sh
       → approval côté hub (sur le hub, avec le secret 600) :
-         export VIGICORTEX_ADMIN_SECRET="$(sed -n 's/^VIGICORTEX_ADMIN_SECRET=//p' $ADMIN_ENV | head -n1)"
-         curl -fsS -H "X-VigiCortex-Admin: $VIGICORTEX_ADMIN_SECRET" \
+         export VIGICORTEX_ADMIN_SECRET="\$(sed -n 's/^VIGICORTEX_ADMIN_SECRET=//p' $ADMIN_ENV | head -n1)"
+         curl -fsS -H "X-VigiCortex-Admin: \$VIGICORTEX_ADMIN_SECRET" \
               https://127.0.0.1:8790/pending
          puis POST /enroll/<id>/approve (même header)
    3. L'acteur (Hermes) :
