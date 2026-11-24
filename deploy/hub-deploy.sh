@@ -102,7 +102,17 @@ GIT_OWNER="$(stat -c %U "$WT_HOME" 2>/dev/null || id -un)"
 gitrun() {
   if [[ "$GIT_OWNER" != "$(id -un)" ]]; then
     if [[ "$(id -u)" -eq 0 ]] && command -v runuser >/dev/null 2>&1; then
-      runuser -u "$GIT_OWNER" -- git "$@"
+      # Non-interactif : l'utilisateur système n'a pas de credentials GitHub
+      # (ils sont côté opérateur/root). Un prompt bloquerait le déploiement.
+      if runuser -u "$GIT_OWNER" -- env GIT_TERMINAL_PROMPT=0 git "$@"; then
+        return 0
+      fi
+      log "WARN: git en $GIT_OWNER sans credentials — repli root + chown de l'arbre"
+      git config --global --get-all safe.directory 2>/dev/null | grep -qx "$WT_HOME" \
+        || git config --global --add safe.directory "$WT_HOME"
+      env GIT_TERMINAL_PROMPT=0 git "$@" || return 1
+      chown -R "$GIT_OWNER:$GIT_OWNER" "$WT_HOME" 2>/dev/null || true
+      return 0
     elif command -v sudo >/dev/null 2>&1; then
       sudo -n -u "$GIT_OWNER" git "$@" || git "$@"
     else
@@ -130,7 +140,14 @@ if [[ -d "$WT_HOME/.git" ]]; then
   if [[ -d "$WT_HOME/hub/tls" ]]; then
     gitrun -C "$WT_HOME" checkout -- client/vigicortex-ca.crt client/client-manifest.pub client/vigicortex-bootstrap.sh 2>/dev/null || true
   fi
-  gitrun -C "$WT_HOME" pull --ff-only
+  # Hors réseau si déjà synchronisé (le cutover fetch+reset avant hub-deploy
+  # ; un pull inutile réclamerait des credentials à l'user système).
+  if git -c safe.directory="$WT_HOME" -C "$WT_HOME" rev-parse --verify -q refs/remotes/origin/main >/dev/null 2>&1 \
+     && [[ "$(git -c safe.directory="$WT_HOME" -C "$WT_HOME" rev-parse HEAD)" == "$(git -c safe.directory="$WT_HOME" -C "$WT_HOME" rev-parse refs/remotes/origin/main)" ]]; then
+    log "sources déjà à jour (HEAD == origin/main, hors réseau)"
+  else
+    gitrun -C "$WT_HOME" pull --ff-only
+  fi
 else
   mkdir -p "$(dirname "$WT_HOME")"
   git clone "$REPO" "$WT_HOME"
