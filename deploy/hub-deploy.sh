@@ -222,12 +222,15 @@ if [[ ! -f "$TLS_DIR/vc-ca.key" || ! -f "$TLS_DIR/vc-hub.key" ]] \
     -CAkey "$TLS_DIR/vc-ca.key" -CAcreateserial -out "$TLS_DIR/vc-hub.crt" \
     -days 825 \
     -extfile <(printf '[v3]\nsubjectAltName = IP:%s,DNS:%s,DNS:localhost,IP:127.0.0.1\n' \
-      "$HUB_IP" "$HUB_HOST") >/dev/null 2>&1
+      "$HUB_IP" "$HUB_HOST") \
+    -extensions v3 >/dev/null 2>&1
   rm -f "$TLS_DIR/vc-hub.csr" "$TLS_DIR/vc-ca.srl"
   log "canal TLS généré : CA + certificat hub (hub/tls/, SAN $HUB_IP / $HUB_HOST / 127.0.0.1)"
 fi
 chmod 600 "$TLS_DIR/vc-ca.key" "$TLS_DIR/vc-hub.key"
 chmod 644 "$TLS_DIR/vc-ca.crt" "$TLS_DIR/vc-hub.crt"
+# Dossier lisible par le groupe (l'acteur vérifie le CA sans voir les clés 600).
+chmod 750 "$TLS_DIR"
 # L'enrollment (User=vigicortex) lit clé + cert + clé de manifeste : un
 # hub/tls root:root 700 le fait crash-loop (uvicorn ne peut pas lire la clé).
 chown -R "$WT_USER:$WT_USER" "$TLS_DIR" 2>/dev/null || true
