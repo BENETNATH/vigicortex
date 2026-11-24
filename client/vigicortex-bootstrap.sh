@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # VigiCortex — bootstrap one-shot d'une CIBLE (modèle push, sans scanner).
-# Revision client embarquée : cde0f50 (repo BENETNATH/vigicortex)
+# Revision client embarquée : e47fffb (repo BENETNATH/vigicortex)
 #
 # AUCUN GitHub / AUCUN OAuth sur la cible : le script embarque les fichiers
 # client (enroll, collect, alloy) et ne télécharge que le binaire PUBLIC
@@ -188,29 +188,47 @@ ask_gw_pass() {
   printf '\n' >&2
 }
 
-gw_status() { # → ok | 401 | unreachable
+gw_status() { # → ok | allowlist | 401 | unreachable | error:<code>
+  # D24 (audit) : la gateway est en TLS — https + CA épinglée (CA_TMP,
+  # vérifiée sha256 plus haut). Du HTTP clair sur un port ssl donne un 400
+  # AVANT l'auth : sans cette bascule, la pré-vérification mentait.
   local code
   code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
+    --cacert "${CA_TMP}" \
     -u "${GW_USER}:${GW_PASS}" -X POST -H 'Content-Type: application/json' \
-    -d '{}' "http://${HUB_IP}:${GW_PORT}/loki/loki/api/v1/push" 2>/dev/null)" || code="000"
+    -d '{}' "https://${HUB_IP}:${GW_PORT}/loki/loki/api/v1/push" 2>/dev/null)" || code="000"
   case "${code}" in
     401) echo "401" ;;
     000) echo "unreachable" ;;
-    *) echo "ok" ;;
+    200|204) echo "ok" ;;
+    403) echo "allowlist" ;;
+    *) echo "error:${code}" ;;
   esac
 }
 
 verify_gw_pass() {
   local status
   status="$(gw_status)"
-  if [[ "${status}" == "ok" ]]; then
-    log "mot de passe Loki accepté par la gateway (${HUB_IP}:${GW_PORT})"
-    return 0
-  fi
-  if [[ "${status}" == "unreachable" ]]; then
-    die "gateway Loki injoignable sur ${HUB_IP}:${GW_PORT} — vérifier le réseau labo (port 8792)"
-  fi
-  return 1  # 401
+  case "${status}" in
+    ok)
+      log "mot de passe Loki accepté par la gateway (${HUB_IP}:${GW_PORT})"
+      return 0 ;;
+    allowlist)
+      # D-S1 : l'allowlist IP passe AVANT l'auth — une cible non approuvée
+      # reçoit un 403, le mot de passe n'est pas encore testable. C'est le
+      # chemin NORMAL du bootstrap d'une nouvelle cible : la gateway est
+      # joignable (TLS OK), la validation du mot de passe aura lieu à
+      # l'approbation (htpasswd régénéré, premier push).
+      log "gateway joignable en TLS (${HUB_IP}:${GW_PORT}) — IP non encore approuvée (allowlist D-S1) : le mot de passe sera vérifié au premier push"
+      return 0 ;;
+    401)
+      return 1 ;;
+    unreachable)
+      die "gateway Loki injoignable en TLS sur ${HUB_IP}:${GW_PORT} — vérifier le réseau labo (port 8792) et le certificat (CA épinglée)" ;;
+    *)
+      warn "réponse inattendue « ${status} » à la pré-vérification gateway (${HUB_IP}:${GW_PORT})"
+      return 1 ;;
+  esac
 }
 
 attempt=1
@@ -285,11 +303,21 @@ HUB="${VIGICORTEX_HUB:?set VIGICORTEX_HUB to the hub base URL (e.g. https://hub:
 LOKI_URL="${VIGICORTEX_LOKI_URL:-}"
 LOKI_USER="${VIGICORTEX_LOKI_USER:-}"
 LOKI_PASS="${VIGICORTEX_LOKI_PASS:-}"
+LOKI_CA="${VIGICORTEX_LOKI_CA:-}"
 NONINTERACTIVE="${VIGICORTEX_NONINTERACTIVE:-0}"
 POLL_INTERVAL="${VIGICORTEX_POLL_INTERVAL:-5}"
 POLL_TIMEOUT="${VIGICORTEX_POLL_TIMEOUT:-3600}"
 CONF_DIR="${VIGICORTEX_CONF_DIR:-/etc/vigicortex}"
 HOSTNAME_VAL="${VIGICORTEX_HOSTNAME:-$(hostname 2>/dev/null || uname -n)}"
+
+# D24 (audit) : canal loki en https — la CA épinglée (posée par le bootstrap
+# à $CONF_DIR/ca.crt, 600) vérifie le certificat de la gateway, signé par le
+# CA labo. Canal https sans CA = jamais de -k : le champ reste vide et la
+# génération Alloy ne porte pas de tls (le push échouera franchement côté
+# shipper, pas un TLS non vérifié).
+if [[ -z "$LOKI_CA" && "$LOKI_URL" == https://* && -f "$CONF_DIR/ca.crt" ]]; then
+  LOKI_CA="$CONF_DIR/ca.crt"
+fi
 
 log()  { printf '\033[1;34m[vigicortex]\033[0m %s\n' "$*" >&2; }
 warn() { printf '\033[1;33m[vigicortex:warn]\033[0m %s\n' "$*" >&2; }
@@ -681,6 +709,7 @@ install_alloy() {
   # Génère alloy.hcl depuis l'instruction (module gen_alloy.py)
   if ! python3 "$src_dir/alloy/gen_alloy.py" generate "$CONF_DIR/log-sources.conf" \
     --host "$HOSTNAME_VAL" --loki-url "$LOKI_URL" --loki-user "$LOKI_USER" --loki-pass "$LOKI_PASS" \
+    ${LOKI_CA:+--loki-ca "$LOKI_CA"} \
     > "$CONF_DIR/alloy.hcl"; then
     rm -f "$CONF_DIR/alloy.hcl"
     warn "génération de alloy.hcl échouée — logs désactivés"
@@ -730,6 +759,7 @@ install_alloy_identity() {
   fi
   if ! python3 "$src_dir/alloy/gen_alloy.py" generate "$CONF_DIR/log-sources.conf" \
     --host "$HOSTNAME_VAL" --loki-url "$LOKI_URL" --loki-user "$LOKI_USER" --loki-pass "$LOKI_PASS" \
+    ${LOKI_CA:+--loki-ca "$LOKI_CA"} \
     > "$CONF_DIR/alloy.hcl.new"; then
     rm -f "$CONF_DIR/alloy.hcl.new"
     warn "régénération de alloy.hcl échouée (identité log non appliquée)"
@@ -874,6 +904,7 @@ TOKEN="$token"
 LOKI_URL="$LOKI_URL"
 LOKI_USER="$LOKI_USER"
 LOKI_PASS="$LOKI_PASS"
+LOKI_CA="$LOKI_CA"
 SERVICES_JSON='$arr_services'
 CONTAINERS_JSON='$arr_containers'
 LOGS_JSON='$arr_logs'
@@ -1266,13 +1297,13 @@ cat > "${CLIENT_DIR}/vigicortex-collect.timer" <<'WTBOOT_COLLECT_TIMER_EOF'
 Description=VigiCortex cible — collecteur périodique (toutes les 15 minutes)
 
 [Timer]
-# Premier run 2 min après le boot, puis toutes les 15 min.
-# Persistent=true : si la VM était éteinte au moment d'un run, un rattrapage
-# a lieu au démarrage (pas de lacune de supervision silencieuse).
+# Premier run 2 min après le boot (OnBootSec — le rattrapage au démarrage,
+# c'est lui : il part à CHAQUE boot, éteinte ou non), puis toutes les 15 min.
+# Audit (24/11) : plus de Persistent=true — sans effet sur les timers
+# monotones (OnBootSec/OnUnitActiveSec), il ne rattrape que les OnCalendar.
 OnBootSec=2min
 OnUnitActiveSec=15min
 AccuracySec=1min
-Persistent=true
 
 [Install]
 WantedBy=timers.target
@@ -1572,6 +1603,8 @@ cp -a "$CLIENT_DIR/." "$LASTGOOD" 2>/dev/null || warn "snapshot lastgood impossi
 n_applied=0
 collect_changed=0
 sync_self_changed=0
+UNIT_NAMES=()     # unités changées dans le manifeste (audit : convergence systemd)
+ALLOY_REGEN=0     # générateur/shipper alloy changé -> alloy.hcl à régénérer
 while IFS=$'\t' read -r rel sha size mode; do
   [[ -z "$rel" ]] && continue
   [[ -f "$STAGE/$rel" ]] || continue
@@ -1583,13 +1616,32 @@ while IFS=$'\t' read -r rel sha size mode; do
   n_applied=$((n_applied + 1))
   [[ "$rel" == "vigicortex-collect.sh" ]] && collect_changed=1
   [[ "$rel" == "vigicortex-sync.sh" ]] && sync_self_changed=1
+  # audit : les .service/.timer changés convergent aussi dans
+  # /etc/systemd/system (avant : scripts seuls, unités restées en version
+  # précédente) ; le générateur alloy changé oblige la régénération du
+  # alloy.hcl (la cible ne le fait pas d'elle-même).
+  case "$rel" in
+    vigicortex-*.service|vigicortex-*.timer|alloy/vigicortex-alloy.service)
+      UNIT_NAMES+=("$rel") ;;
+  esac
+  case "$rel" in
+    alloy/gen_alloy.py|alloy/vigicortex-alloy.hcl|vc-genlogs) ALLOY_REGEN=1 ;;
+  esac
 done <<< "$manifest_tsv"
 
-# Fichiers sortis de l'arbre (présents dans l'ancien état, plus dans le manifeste)
+# Fichiers sortis de l'arbre (présents dans l'ancien état, plus dans le
+# manifeste). EXCEPTION : les fichiers bootstrap-only qu'enroll._client_tree
+# exclut DÉLIBÉRÉMENT du manifeste — sur le hub-as-client, $CLIENT_DIR EST
+# l'arbre source prod : le pruner effacerait de prod les fichiers requis
+# pour un re-bootstrap / une re-génération (vu le 24/11 : le sync du hub a
+# supprimé vigicortex-bootstrap.sh + regen_bootstrap.py de /opt/vigicortex).
 if [[ ${#old_hash[@]} -gt 0 ]]; then
   while IFS= read -r rel; do
     [[ -z "$rel" ]] && continue
     [[ -n "${new_hash[$rel]:-}" ]] && continue
+    case "$rel" in
+      vigicortex-bootstrap.sh|regen_bootstrap.py) continue ;;
+    esac
     if rm -f "$CLIENT_DIR/$rel"; then
       log "supprimé $rel (sorti de l'arbre client)"
     fi
@@ -1614,6 +1666,74 @@ if [[ "$collect_changed" == "1" ]] && command -v systemctl >/dev/null 2>&1; then
     systemctl restart vigicortex-collect 2>/dev/null \
       && log "collecteur redémarré (script mis à jour)" \
       || warn "impossible de redémarrer vigicortex-collect (nouvelle version au prochain run)"
+  fi
+fi
+
+# --- 7b. convergence unités systemd + shipper alloy (audit) -----------------------
+# Le manifeste est l'autorité de l'arbre : les .service/.timer changés
+# convergent dans /etc/systemd/system (le bootstrap les installe une fois ;
+# avant ce correctif, une évolution d'unité côté hub ne partait JAMAIS vers
+# les cibles) et un générateur alloy modifié régénère alloy.hcl + redémarre
+# le shipper. Non-root ou sans systemctl : avertissement (le timer ne casse
+# pas — même contrat de non-fatalité que le reste du script).
+if [[ "${#UNIT_NAMES[@]}" -gt 0 ]]; then
+  if command -v systemctl >/dev/null 2>&1 && [[ "$EUID" == "0" ]]; then
+    for unit in "${UNIT_NAMES[@]}"; do
+      local_unit="$(basename "$unit")"
+      if ! install -m 644 "$CLIENT_DIR/$unit" "/etc/systemd/system/$local_unit" 2>/dev/null; then
+        warn "unité $local_unit non installée (chemin source manquant ?)"
+        continue
+      fi
+      log "unité convergée : /etc/systemd/system/$local_unit"
+      systemctl daemon-reload >/dev/null 2>&1
+      # Audit (24/11) : JAMAIS de restart de vigicortex-sync.service ici —
+      # ce script EXÉCUTE À L'INTÉRIEUR de vigicortex-sync.service (oneshot
+      # lancé par le timer) : un restart s'envoierait SIGTERM à lui-même
+      # (ou bloquerait jusqu'au timeout) avant la fin du script (régénération
+      # alloy, ménage de la staging, autres unités). Le fichier d'unité
+      # est convergé (installé + daemon-reload) : la nouvelle définition
+      # s'applique au run suivant du timer — même contrat que vigicortex-sync.sh
+      # lui-même (sync_self_changed, ligne de log en fin de script).
+      if [[ "$local_unit" == "vigicortex-sync.service" ]]; then
+        log "vigicortex-sync.service mise à jour — redémarrée au run suivant (pas de SIGTERM à soi-même)"
+        continue
+      fi
+      systemctl restart "$local_unit" >/dev/null 2>&1 \
+        && log "$local_unit redémarré" \
+        || warn "redémarrage de $local_unit impossible (état actuel conservé)"
+    done
+  else
+    warn "fichiers d'unité changés mais non installés (root + systemctl requis) : ${UNIT_NAMES[*]}"
+  fi
+fi
+if [[ "$ALLOY_REGEN" == "1" ]]; then
+  if command -v systemctl >/dev/null 2>&1 && [[ "$EUID" == "0" ]] \
+     && [[ -n "${LOKI_URL:-}" && -f "$CONF_DIR/log-sources.conf" && -f "$CLIENT_DIR/alloy/gen_alloy.py" ]]; then
+    # params loki depuis agent.conf (source plus haut) — canal https : la CA
+    # épinglée (D24) est portée par LOKI_CA ou au CA du bootstrap.
+    if [[ -z "${LOKI_CA:-}" && "${LOKI_URL:-}" == https://* && -f "$CONF_DIR/ca.crt" ]]; then
+      LOKI_CA="$CONF_DIR/ca.crt"
+    fi
+    if python3 "$CLIENT_DIR/alloy/gen_alloy.py" generate "$CONF_DIR/log-sources.conf" \
+      --host "${HOSTNAME:-$(hostname)}" --loki-url "${LOKI_URL:-}" \
+      ${LOKI_USER:+--loki-user "$LOKI_USER"} ${LOKI_PASS:+--loki-pass "$LOKI_PASS"} \
+      ${LOKI_CA:+--loki-ca "$LOKI_CA"} \
+      > "$CONF_DIR/alloy.hcl.new" 2>/dev/null; then
+      chmod 600 "$CONF_DIR/alloy.hcl.new"
+      mv -f "$CONF_DIR/alloy.hcl.new" "$CONF_DIR/alloy.hcl"
+      if systemctl is-enabled --quiet vigicortex-alloy 2>/dev/null; then
+        systemctl restart vigicortex-alloy >/dev/null 2>&1 \
+          && log "alloy.hcl régénéré (générateur mis à jour) + shipper redémarré" \
+          || warn "alloy.hcl régénéré mais redémarrage du shipper impossible"
+      else
+        log "alloy.hcl régénéré (générateur mis à jour) — shipper non activé, pas de redémarrage"
+      fi
+    else
+      rm -f "$CONF_DIR/alloy.hcl.new"
+      warn "régénération d'alloy.hcl impossible (générateur mis à jour) — config actuelle conservée"
+    fi
+  elif [[ "$EUID" != "0" ]]; then
+    warn "générateur alloy changé mais régénération impossible (root requis)"
   fi
 fi
 
@@ -1659,11 +1779,11 @@ Description=VigiCortex cible — timer de sync client (toutes les 15 minutes)
 # Premier run 5 min après le boot (après le premier push du collecteur),
 # puis toutes les 15 min. Un run est quasi gratuit : si l'empreinte (rev) de
 # l'arbre client n'a pas changé, aucun fichier n'est téléchargé.
-# Persistent=true : si la VM était éteinte, un rattrapage a lieu au démarrage.
+# (Le run au boot vient d'OnBootSec — Persistent=true n'a d'effet que sur
+# les timers OnCalendar ; retiré, audit 24/11.)
 OnBootSec=5min
 OnUnitActiveSec=15min
 AccuracySec=1min
-Persistent=true
 
 [Install]
 WantedBy=timers.target
@@ -1672,7 +1792,9 @@ WTBOOT_SYNC_TIMER_EOF
 cat > "${CLIENT_DIR}/alloy/vigicortex-alloy.hcl" <<'WTBOOT_ALLOY_HCL_EOF'
 // VigiCortex log shipper — Généré par vigicortex-enroll.sh (ne pas éditer à la main).
 // Sources : systemd journal + fichiers sélectionnés + containers docker.
-// Destination : gateway du hub (HTTP basic auth) → Loki. Le hub n'a AUCUN accès vers cette machine.
+// Destination : gateway du hub (TLS D24, certificat vérifié contre la CA
+// épinglée /etc/vigicortex/ca.crt — bloc tls_config ci-dessous ; basic auth par cible)
+// → Loki. Le hub n'a AUCUN accès vers cette machine.
 // Schéma : Grafana Alloy v1.21 (labels sur les sources, external_labels sur l'écriture).
 
 loki.source.journal "journal" {
@@ -1686,6 +1808,12 @@ loki.write "hub" {
     basic_auth {
       username = "{{LOKI_USER}}"
       password = "{{LOKI_PASS}}"
+    }
+    // D24 (audit) : gateway en TLS — CA épinglée du labo (posée par le
+    // bootstrap). Générée par gen_alloy.py (--loki-ca) quand le canal est
+    // https (schéma loki.write Alloy v1.22 : tls_config / ca_file).
+    tls_config {
+      ca_file = "/etc/vigicortex/ca.crt"
     }
   }
   external_labels = { host = "{{HOST}}" }
@@ -1829,9 +1957,15 @@ def _file_block(name, paths, app):
     )
 
 
-def generate_alloy(sources, host, loki_url, loki_user, loki_pass):
+def generate_alloy(sources, host, loki_url, loki_user, loki_pass,
+                   loki_ca=None):
     """Génère la config Alloy HCL : journal + fichiers (par app) + docker
-    (discovery + keep) + write."""
+    (discovery + keep) + write.
+
+    D24 (audit) : `loki_ca` — chemin du certificat racine du hub ; fourni,
+    le bloc endpoint du write porte un `tls_config { ca_file = … }` (la gateway est
+    en https : les credentials basic auth ne transitent plus en clair).
+    """
     blocks = []
 
     if any(s['kind'] == 'journal' for s in sources):
@@ -1918,6 +2052,15 @@ def generate_alloy(sources, host, loki_url, loki_user, loki_pass):
             '}\n' % (names, _hcl_str(host))
         )
 
+    tls_block = ''
+    if loki_ca:
+        # schéma officiel loki.write (Alloy v1.22) : bloc `tls_config`,
+        # attribut `ca_file` (pas `tls { ca_crt }` — rejeté à la charge).
+        tls_block = (
+            '    tls_config {\n'
+            '      ca_file = "%s"\n'
+            '    }\n' % _hcl_str(loki_ca)
+        )
     blocks.append(
         'loki.write "hub" {\n'
         '  endpoint {\n'
@@ -1925,11 +2068,12 @@ def generate_alloy(sources, host, loki_url, loki_user, loki_pass):
         '    basic_auth {\n'
         '      username = "%s"\n'
         '      password = "%s"\n'
-        '    }\n'
-        '  }\n'
+        '    }\n' % (_hcl_str(loki_url), _hcl_str(loki_user),
+                     _hcl_str(loki_pass))
+        + tls_block
+        + '  }\n'
         '  external_labels = { host = "%s" }\n'
-        '}\n' % (_hcl_str(loki_url), _hcl_str(loki_user),
-                _hcl_str(loki_pass), _hcl_str(host))
+        '}\n' % _hcl_str(host)
     )
 
     return '\n'.join(blocks)
@@ -1950,6 +2094,9 @@ def main():
     p_gen.add_argument('--loki-url', required=True)
     p_gen.add_argument('--loki-user', default='')
     p_gen.add_argument('--loki-pass', default='')
+    p_gen.add_argument('--loki-ca', default=None,
+                       help='chemin du certificat racine du hub '
+                            '(gateway https — D24)')
 
     args = parser.parse_args()
     with open(args.conf, encoding='utf-8') as f:
@@ -1963,7 +2110,8 @@ def main():
         print(json.dumps(sources, separators=(',', ':')))
     else:
         print(generate_alloy(sources, args.host, args.loki_url,
-                             args.loki_user, args.loki_pass))
+                             args.loki_user, args.loki_pass,
+                             loki_ca=args.loki_ca))
 
 
 if __name__ == '__main__':
@@ -1994,7 +2142,89 @@ ReadWritePaths=/var/log /var/lib/docker
 WantedBy=multi-user.target
 WTBOOT_ALLOY_SVC_EOF
 
-chmod +x "${CLIENT_DIR}/vigicortex-enroll.sh" "${CLIENT_DIR}/vigicortex-collect.sh" "${CLIENT_DIR}/vigicortex-sync.sh"
+cat > "${CLIENT_DIR}/vc-genlogs" <<'WTBOOT_GENLOGS_EOF'
+#!/usr/bin/env bash
+# vc-genlogs — régénère alloy.hcl depuis log-sources.conf + recharge l'Alloy.
+#
+# Pour surveiller un répertoire de logs de plus, édite $CONF_DIR/log-sources.conf
+# (une source par ligne) puis relance ce script :
+#   sudo vc-genlogs
+#
+# Formats acceptés (une par ligne, '#' = commentaire) :
+#   journal            -> journal systemd
+#   /var/log/app/*.log -> fichier(s), GLOB ok
+#   myapp:/var/log/app/*.log  -> idem + label Loki app="myapp"
+#   docker:<conteneur> -> logs d'un conteneur docker
+set -euo pipefail
+
+CONF_DIR="${VIGICORTEX_CONF_DIR:-/etc/vigicortex}"
+CONF="$CONF_DIR/log-sources.conf"
+AGENT_CONF="$CONF_DIR/agent.conf"
+ALLOY_HCL="$CONF_DIR/alloy.hcl"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+GEN="$HERE/alloy/gen_alloy.py"
+
+[[ -f "$CONF" ]] || { echo "ERREUR : instruction absente : $CONF" >&2; exit 1; }
+[[ -f "$GEN"  ]] || { echo "ERREUR : module gen_alloy.py absent : $GEN" >&2; exit 1; }
+
+# host + params Loki depuis agent.conf (écrit à l'enrôlement)
+[[ -f "$AGENT_CONF" ]] && . "$AGENT_CONF"
+: "${LOKI_URL:?LOKI_URL manquant — agent.conf absent ou incomplet ($AGENT_CONF)}"
+HOSTNAME="${HOSTNAME:-$(hostname)}"
+
+# D24 (audit) : canal loki https — CA épinglée portée par agent.conf
+# (LOKI_CA), sinon défaut au CA du bootstrap ($CONF_DIR/ca.crt). Canal
+# https sans CA = jamais de -k : pas de tls dans le HCL, push en échec
+# franc côté shipper.
+if [[ -z "${LOKI_CA:-}" && "$LOKI_URL" == https://* && -f "$CONF_DIR/ca.crt" ]]; then
+  LOKI_CA="$CONF_DIR/ca.crt"
+fi
+
+# régénère alloy.hcl — audit (24/11) : écriture en .new + mv APRES succès.
+# L'ancienne version redirigeait directement dans $ALLOY_HCL : une syntaxe
+# invalide dans log-sources.conf (ex. « my-app: » mal formé, « docker: »
+# interdit) cassait gen_alloy.py APRÈS avoir tronqué l'ancienne config
+# fonctionnelle — perte silencieuse de la shipper (contrat documenté dans
+# specs/2026-11-18-alloy-docker-sd.md : la config existante doit survivre
+# à une régénération en échec).
+TMP_HCL="${ALLOY_HCL}.new.$$"
+trap 'rm -f "$TMP_HCL"' EXIT
+if python3 "$GEN" generate "$CONF" \
+  --host "$HOSTNAME" --loki-url "$LOKI_URL" \
+  ${LOKI_USER:+--loki-user "$LOKI_USER"} ${LOKI_PASS:+--loki-pass "$LOKI_PASS"} \
+  ${LOKI_CA:+--loki-ca "$LOKI_CA"} \
+  > "$TMP_HCL"; then
+  # Le pass Loki (basic_auth) est embarqué dans le HCL : jamais world-readable
+  # (finding 1 — même contrat que install_alloy d'enroll.sh : alloy.hcl 600).
+  chmod 600 "$TMP_HCL"
+  mv -f "$TMP_HCL" "$ALLOY_HCL"
+  echo "alloy.hcl régénéré depuis $CONF -> $ALLOY_HCL (mode 600)"
+else
+  echo "ERREUR : régénération impossible (config actuelle conservée) : $ALLOY_HCL inchangé" >&2
+  echo "       vérifie la syntaxe de $CONF puis relance." >&2
+  exit 1
+fi
+
+# recharge l'Alloy (root requis)
+if command -v systemctl >/dev/null 2>&1; then
+  if [[ "${EUID}" -ne 0 ]]; then
+    echo "NOTE : rechargement de l'Alloy requis (sudo vc-genlogs) — alloy.hcl est prêt." >&2
+  else
+    systemctl restart vigicortex-alloy
+    echo "Alloy rechargé."
+  fi
+fi
+WTBOOT_GENLOGS_EOF
+
+chmod +x "${CLIENT_DIR}/vigicortex-enroll.sh" "${CLIENT_DIR}/vigicortex-collect.sh" "${CLIENT_DIR}/vigicortex-sync.sh" "${CLIENT_DIR}/vc-genlogs"
+
+# audit : vc-genlogs en PATH (son en-tête documente `sudo vc-genlogs`) —
+# wrapper vers l'arbre client (le sync met à jour l'arbre, pas ce wrapper).
+cat > "${CLIENT_DIR}/.vc-genlogs-wrapper" <<'WTBOOT_GENLOGS_WRAP_EOF'
+#!/bin/sh
+exec "${VIGICORTEX_CLIENT_DIR:-/opt/vigicortex/client}/vc-genlogs" "$@"
+WTBOOT_GENLOGS_WRAP_EOF
+install -m 755 "${CLIENT_DIR}/.vc-genlogs-wrapper" /usr/local/bin/vc-genlogs
 
 # CA épinglée (audit HAUT-3) : posée AVANT l'enrollment — enroll/collect/sync
 # piquent $CONF_DIR/ca.crt (600) et échouent explicitement si elle manque
@@ -2017,21 +2247,22 @@ log "publique du manifeste épinglée : ${CA_CONF_DIR}/client-manifest.pub (600)
 # inutilisables — vérifier les empreintes AVANT d'en faire quoi que ce soit.
 log "vérification d'intégrité des fichiers embarqués..."
 ( cd "${CLIENT_DIR}" && sha256sum --check --quiet - <<WTBOOT_CHECKSUMS
-d015f61bab16e3b061afa2ede99507f14d5ad67d64e2a5e76d58ff3fba3e7855  vigicortex-enroll.sh
+4bf3ef96f13b2f194cf0e64d28357d4da74fa329a5dcbaacd4802a88a2d6fb2a  vigicortex-enroll.sh
 1ece8da1acb9caa30b6d50ab5192fe1ff4d71f255296efab7e0f67b2bd66ad32  vigicortex-collect.sh
 72e15091f0851c7052242129b4dd0039473f2524d9fb0c372a47de67fa1d0367  vigicortex-collect.service
-b7352c2ea84e828d57700e06738f7ced6a4950a5aefd63eb510dbec1ecf90c08  vigicortex-collect.timer
-e149ae357d3b6e65b6641d8fc8ec64d90ea67e60993ca83850f113d3a24722e1  vigicortex-sync.sh
+50553a5d0d4ef915b1bca5a1573febdfc4d65473a0d4f75cb5d5e51498012678  vigicortex-collect.timer
+bfc180ed76b22383fe6a947f22590b945b6e562acbb7b06f11264f30ab5e785b  vigicortex-sync.sh
 f0e36450ba469241490b264b5d0a32d0d2ef545e497342d01314c37718aa9931  vigicortex-sync.service
-40b23951c3111f4ce4cddb8d7ef356f94add14b68b3e279d4fbf3fe2bb98a8e2  vigicortex-sync.timer
-3477afa33aa6c8c6dc4188b07da6799ca8517953a253f150721ae17f172035ae  alloy/vigicortex-alloy.hcl
-b543d741ac0c5fb7c59b43f9ff1a49645ba3b06ad47f581f101cf06dbd23760e  alloy/gen_alloy.py
+24730bd173a8f697eb24d56821db088be95b020e5727eb6a2513adbdbc66ac73  vigicortex-sync.timer
+caa904b148b890b8fc73ace3ff5c65a426c8f5557dbd0259bafcafbc4bd0760c  alloy/vigicortex-alloy.hcl
+0dc4d94c5dac38460143e21c8011b2df58c8a0fe7620b30bc0e8928c78cf07f4  alloy/gen_alloy.py
 c20e67f9da1deffbe6c7d075411df18dbf81fda4039591fed09f9483b554a1cb  alloy/vigicortex-alloy.service
+6a6d7f4d3f839dec37c16ba640813b3b67b1ce2aaeb1c06df576c47552ddba1e  vc-genlogs
 3054e6319df40c75ac10162bfe17789d5e17be6b96be2f58ea1e2e619ce518e6  vigicortex-ca.crt
 e180aebd6fd8422d3ca842e4e53d0919f2df16e0f7aac1e83aa6c6306e3c9132  client-manifest.pub
 WTBOOT_CHECKSUMS
 ) || die "fichier(s) embarqué(s) altéré(s) — le script a mal été copié/collé : recopier tout le contenu (bash -n ne suffit pas à le détecter)"
-log "client déployé dans ${CLIENT_DIR} (rev cde0f50, intégrité OK)"
+log "client déployé dans ${CLIENT_DIR} (rev e47fffb, intégrité OK)"
 
 # ------------------ 2. enrollment -------------------------------------------
 if [[ "${INSTALL_ALLOY}" == "1" ]] && ! command -v python3 >/dev/null 2>&1; then
@@ -2060,10 +2291,12 @@ export_enroll_interactivity() {
 export_enroll_interactivity
 
 # Canal enrollment en TLS (audit HAUT-3) : le CA épinglé est posé plus haut
-# (${CA_CONF_DIR}/ca.crt, 600). La gateway Loki reste hors périmètre TLS
-# (D24 optionnel) — LOKI_URL reste http.
+# (${CA_CONF_DIR}/ca.crt, 600). La gateway Loki est en TLS (D24 — audit) :
+# certificat signé par le CA labo, vérifié contre la MÊME CA épinglée
+# (VIGICORTEX_LOKI_CA, portée à l'enrôlement et persistée dans agent.conf).
 export VIGICORTEX_HUB="https://${HUB_IP}:${ENROLL_PORT}"
-export VIGICORTEX_LOKI_URL="http://${HUB_IP}:${GW_PORT}/loki"
+export VIGICORTEX_LOKI_URL="https://${HUB_IP}:${GW_PORT}/loki"
+export VIGICORTEX_LOKI_CA="${CA_CONF_DIR}/ca.crt"
 export VIGICORTEX_LOKI_USER="${GW_USER}"
 export VIGICORTEX_LOKI_PASS="${GW_PASS}"
 export VIGICORTEX_INSTALL_ALLOY="${INSTALL_ALLOY}"

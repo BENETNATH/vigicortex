@@ -77,7 +77,12 @@ def run(data_dir: str, always: bool = False, dry_run: bool = False,
     La baseline MAIL (`_last_mail_report.json`) est mise à jour UNIQUEMENT au
     stage réussi (pas en dry-run, pas en échec de stage — le rapport suivant
     re-décide la notabilité, rien n'est perdu)."""
-    curr = digest.inject_hub(digest.build_report(data_dir))
+    # attach_capacity (D32) AVANT la persistance de la baseline : sans les
+    # prévisions, new_capacity_alerts ne peut jamais être calculé par le
+    # diff suivant, et la capacité n'entraîne jamais le rapport quotidien
+    # (audit bloquant D29/D32).
+    curr = digest.attach_capacity(
+        digest.inject_hub(digest.build_report(data_dir)), data_dir)
     if not always:
         diff = digest.diff_reports(_read_last(data_dir), curr)
         if not _notable(diff):

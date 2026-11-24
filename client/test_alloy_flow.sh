@@ -26,7 +26,9 @@ if [[ "$(id -u)" != "0" ]]; then
   exit 0
 fi
 LOKI_LOCAL="http://127.0.0.1:8794"      # hub-local (queries)
-GW="http://127.0.0.1:8792"              # gateway cibles (push, auth basic)
+GW="https://127.0.0.1:8792"             # gateway cibles (push, auth basic, TLS — D24)
+CA="$HUB_DIR/tls/vc-ca.crt"             # CA labo : vérification du certificat gateway
+[[ -f "$CA" ]] || { echo "SKIP: test_alloy_flow — CA labo absente ($CA)"; exit 0; }
 # spec 2026-11-23 gateway-log-hardening : le fichier de la gateway s'appelle
 # htpasswd_source (le reconcile gateway le régénère — le test l'écrase pour
 # ses besoins puis restaure l'original en cleanup ; l'allowlist.conf est
@@ -39,6 +41,10 @@ ALLOY_BIN="$CACHE_DIR/alloy"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}"/vc-alloy-e2e.XXXX)"
 MARK="vc-alloy-marker-$(date +%s)"
 HOST_LBL="vc-alloy-e2e"
+# Port HTTP dédié au binaire de test : le shipper prod (vigicortex-alloy)
+# occupe déjà 12345 sur le hub — sans http{}, alloy bind le port par défaut
+# et échoue (address already in use).
+ALLOY_HTTP_PORT="12399"
 # Conteneur jetable émetteur de logs (spec §5) : seule preuve que le tailer
 # docker discovery+keep MARCHE de bout en bout, pas juste que le HCL est
 # bien formé.
@@ -88,7 +94,7 @@ for i in $(seq 1 30); do
   sleep 1
 done
 curl -fsS "$LOKI_LOCAL/ready" >/dev/null || { echo "FAIL: loki non prêt"; exit 1; }
-code_nocreds="$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+code_nocreds="$(curl -s -o /dev/null -w '%{http_code}' --cacert "$CA" -X POST \
   -H 'Content-Type: application/json' -d '[[[1700000000000000000,"x"]]]' "$GW/loki/loki/api/v1/push")"
 [[ "$code_nocreds" == "401" ]] || { echo "FAIL: gateway sans auth doit répondre 401 sur /loki (reçu: $code_nocreds)"; exit 1; }
 log "gateway refuse le push sans credentials (401) ✓"
@@ -186,6 +192,13 @@ ${DOCKER_BLOCK}${JOURNAL_BLOCK}loki.source.file "files" {
 loki.write "hub" {
   endpoint {
     url = "$GW/loki/loki/api/v1/push"
+    // D24 : TLS verifie contre le CA labo (jamais de -k / tls disabled).
+    // Schema officiel loki.write Alloy v1.22 : tls_config / ca_file.
+    // NB : Alloy ne supporte PAS les commentaires '#' dans le HCL (parser
+    // natif : '#' = character illégal) — d'où le style '//' ici.
+    tls_config {
+      ca_file = "$CA"
+    }
     basic_auth {
       username = "$GW_USER"
       password = "$GW_PASS"
@@ -195,7 +208,10 @@ loki.write "hub" {
 }
 EOF
 
-"$ALLOY_BIN" run "$WORK/config.hcl" --storage.path "$WORK/alloy-state" >"$WORK/alloy.out" 2>&1 &
+# --server.http.listen-addr : le shipper prod occupe déjà 12345 sur le hub
+# (port par défaut du HTTP debug d'alloy) — sans ça, bind « already in use ».
+"$ALLOY_BIN" run "$WORK/config.hcl" --storage.path "$WORK/alloy-state" \
+  --server.http.listen-addr=127.0.0.1:"$ALLOY_HTTP_PORT" >"$WORK/alloy.out" 2>&1 &
 ALLOY_PID=$!
 
 # 4. attente des lignes dans Loki (query locale, côté hub — timestamps absolus ns)

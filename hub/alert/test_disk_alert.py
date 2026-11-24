@@ -271,3 +271,46 @@ def test_save_state_creates_alerts_dir_2770(tmp_path):
         os.umask(old)
     assert os.stat(os.path.join(d, "alerts")).st_mode & 0o7777 == 0o2770
     assert disk_alert.load_state(d) == {"delivered": {}, "pending": {}}
+
+
+def test_silent_metric_state_not_purged_when_other_delivered(tmp_path, monkeypatch):
+    """Audit (24/11) : la purge d'état ne touche QUE les clés notifiées.
+
+    Cible vm-silent : metrics.latest.json PÉRIMÉ (périmé > METRIC_MAX_AGE_S)
+    → non évaluée, pas d'alerte dans cur_map, pas de levée notifiée — mais
+    l'état la suit encore (alerte livrée plus tôt). Dans le même run, une
+    critique vm-crit est livrée (via SMTP). L'ancienne version purgeait
+    TOUTES les clés absentes de cur_map (cleared_set) : l'état de vm-silent
+    partait SANS notification, et sa levée réelle n'aurait jamais été
+    rapportée. Maintenant : seul ce qui est notifié est purgé.
+    """
+    import time
+    sd = tmp_path / "vm-silent"
+    sd.mkdir()
+    stale = sd / "metrics.latest.json"
+    stale.write_text(json.dumps({"metrics": {"load1": 99, "load5": 99, "load15": 99,
+                                             "mem_total_kb": 1024, "mem_avail_kb": 1024,
+                                             "swap_total_kb": 0, "swap_free_kb": 0,
+                                             "nproc": 4}}))
+    old = time.time() - (disk_alert.METRIC_MAX_AGE_S + 600)
+    os.utime(stale, (old, old))
+    (tmp_path / "vm-crit").mkdir()
+    _write_disk_state(tmp_path, {
+        "delivered": {"vm-silent|load": {"level": "critical", "what": "load",
+                                         "detail": "99.0",
+                                         "ts": time.time() - 100}},
+        "pending": {}})
+    smtp = _SMTP()
+    _patch(monkeypatch, {("vm-crit", "/"): _alert("/", 97, "critical")})
+    disk_alert.run(str(tmp_path), smtp_send_fn=smtp, fallback_post_fn=_Matrix())
+    assert smtp.sent, "la critique vm-crit aurait dû être livrée"
+    st = json.loads((tmp_path / "alerts" / "disk_state.json").read_text())
+    assert "vm-silent|load" in st["delivered"], \
+        "état de la cible muette supprimé SANS notification (levée réelle perdue)"
+    assert any(k.startswith("vm-crit|") for k in st["delivered"]), \
+        "critique vm-crit non marquée delivered"
+    # aucune levée fausse pour la cible muette : elle n'apparaît pas du tout
+    # dans le message livré
+    for subject, text in smtp.sent:
+        assert "vm-silent" not in subject and "vm-silent" not in text, \
+            "levée notifiée pour une cible non évaluée (metrics périmés)"

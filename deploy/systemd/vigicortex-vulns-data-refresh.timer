@@ -5,9 +5,11 @@ Description=VigiCortex hub — CVE data refresh (24 h, par source)
 # frais, il ne re-fetch pas (pas de charge réseau inutile).
 
 [Timer]
+# Audit (24/11) : Persistent=true retiré — sans effet sur un timer monotone
+# (il ne rattrape que les OnCalendar) ; le run au boot est déjà porté par
+# OnBootSec.
 OnBootSec=5min
 OnUnitActiveSec=24h
-Persistent=true
 
 [Install]
 WantedBy=timers.target

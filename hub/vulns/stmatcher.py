@@ -92,15 +92,22 @@ def classify_release(status, sec, arc, inst, fver,
 def to_normalized(host, vulns) -> dict:
     """vulns natives (sortie match_debian) → schéma vuls.latest.json.
 
-    Ajoute fixedState (sémantique Vuls, pour la compat schéma) ; `classification`
+    Ajoute fixedState en sémantique Vuls (compat schéma) : « fixed » = le
+    correctif est APPLIQUÉ (installed ≥ fix), « unfixed » sinon. `classification`
     reste le champ de vérité (le digest / les alertes le lisent via
     analyze.classify_vuln, qui le respecte en priorité).
+
+    Audit D25 (24/11) : la sémantique était INVERSÉE (« fixed » posé sur
+    update-available) — et le fichier porte TOUS les CVE du tracker, y compris
+    les classées « fixed » (historiquement le flux Vuls ne posait dans le
+    digest que les CVE non corrigées : les consommateurs « risques » filtrent
+    donc classification == « fixed » — digest.build_report, query.local_matches).
     """
     norm = []
     for v in vulns:
         nv = dict(v)
         nv["fixedState"] = ("fixed"
-                            if v.get("classification") == "update-available"
+                            if v.get("classification") == "fixed"
                             else "unfixed")
         norm.append(nv)
     return {"host": host, "vulns": norm}

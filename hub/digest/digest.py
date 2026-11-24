@@ -100,6 +100,22 @@ def _read_json(path):
         return None
 
 
+def _is_fixed(v: dict) -> bool:
+    """Audit D25 (24/11) : une CVE « fixed » n'est PAS un risque.
+
+    Le champ de vérité est `classification` (matcheur natif stmatcher,
+    qui alimente vuls.latest.json depuis le cutover — engine « native ») :
+    « fixed » = correctif appliqué sur la cible.
+
+    Les entrées SANS `classification` (sortie Vuls historique) sont
+    TOUTES conservées comme risques : le flux Vuls n'écrivait que les CVE
+    non fixées, et son `fixedState == "fixed"` signifiait « fix disponible
+    » (paquet vulnérable), PAS « corrigé ». Ne pas les exclure est le choix
+    sûr : mieux vaut un risque redondant qu'un vrai risque masqué.
+    """
+    return v.get("classification") == "fixed"
+
+
 def parse_df(df_text: str) -> list[dict]:
     """Parse l'output de `df -P` (format POSIX) → partitions réelles.
 
@@ -207,8 +223,17 @@ def build_report(data_dir: str) -> dict:
         logs = (inv or {}).get("logs", [])
 
         raw_vulns = (vuls or {}).get("vulns", []) if isinstance(vuls, dict) else []
+        # Audit D25 (24/11) : vuls.latest.json porte TOUS les CVE du tracker
+        # (y compris les classées « fixed » par le matcheur natif). Le digest
+        # ne compte que les RISQUES (non corrigés) — sinon une machine à jour
+        # affichait des milliers de CVE déjà patchées et chaque CVE résolue
+        # dans le tracker déclenchait « nouveaux risques ». Filtrage :
+        # classification == « fixed » (sortie native) ou fixedState ==
+        # « fixed » (sortie Vuls historique, sans classification).
         vulns = []
         for v in raw_vulns:
+            if _is_fixed(v):
+                continue
             sev = v.get("severity") or severity_of(v.get("cvss"))
             vulns.append({
                 "id": v.get("id"),

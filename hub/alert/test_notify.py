@@ -336,6 +336,24 @@ def test_run_llm_unavailable_sends_direct(tmp_path):
     assert rc.calls == []                         # pas de repli Matrix
 
 
+def test_run_llm_unavailable_still_runs_sla_scan(tmp_path, monkeypatch):
+    """S2 (audit) : le repli sans agent (envoi direct des nouvelles CVE)
+    ne doit pas SAUTER le filet — sla_scan traite quand même les items
+    déjà stagiés (disque, rapport, CVE du run précédent)."""
+    dd = _data_dir(tmp_path)
+    _clear_heartbeat(dd)
+    seen = {}
+
+    def fake_sla_scan(data_dir, send_fn=None, fallback_post_fn=None,
+                      now=None):
+        seen["called"] = True
+
+    monkeypatch.setattr(notify.gate, "sla_scan", fake_sla_scan)
+    code = notify.run(dd, fallback_post_fn=_Matrix(), smtp_send_fn=_SMTP())
+    assert code == 0
+    assert seen.get("called"), "sla_scan n'a pas été appelé dans le repli"
+
+
 def test_run_llm_unavailable_no_resend(tmp_path):
     """LLM indispo : l'envoi direct réussit → dedup posé → pas de re-envoi
     au run suivant (même sans heartbeat)."""

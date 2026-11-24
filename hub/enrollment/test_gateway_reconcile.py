@@ -146,6 +146,35 @@ def test_reconcile_never_known_omitted_with_warning():
     assert "10.0.0.2" not in " ".join(warnings)  # rien d'inventé
 
 
+def test_resolve_hostname_dns_ip_returned(monkeypatch):
+    monkeypatch.setattr("socket.gethostbyname", lambda name: "192.168.122.240")
+    assert gr.resolve_hostname("serv-ics-tools-p-01") == "192.168.122.240"
+
+
+def test_resolve_hostname_loopback_is_resolution_failure(monkeypatch):
+    """D-S4 : /etc/hosts (cloud-init) mappe le propre nom de l'hôte vers
+    127.0.1.1 ; nsswitch (files d'abord) sert cette entrée avant le DNS
+    labo. Le loopback n'est jamais l'IP d'une cible → échec de résolution."""
+    monkeypatch.setattr("socket.gethostbyname", lambda name: "127.0.1.1")
+    try:
+        gr.resolve_hostname("serv-pi-bot-i-01")
+    except OSError as e:
+        assert "loopback" in str(e)
+    else:
+        raise AssertionError("résolution loopback acceptée — doit lever OSError")
+
+
+def test_current_ip_loopback_falls_back_to_lkg(monkeypatch, tmp_path):
+    """Le gate (current_ip) ne doit pas comparer l'IP réelle de la cible à
+    127.0.1.1 : résolution loopback → repli last-known-good, pas fail-closed
+    sur un artefact /etc/hosts."""
+    state = tmp_path / ".reconcile-state.json"
+    state.write_text('{"serv-pi-bot-i-01": "192.168.122.224"}\n')
+    monkeypatch.setattr("socket.gethostbyname", lambda name: "127.0.1.1")
+    assert gr.current_ip("serv-pi-bot-i-01",
+                        lkg_path=str(state)) == "192.168.122.224"
+
+
 def test_reconcile_dedup_and_hub_ip():
     # Deux cibles sur la même IP → une seule ligne ; IP du hub = IP d'une
     # cible → une seule ligne.
@@ -166,6 +195,32 @@ def test_reconcile_revoked_target_dropped():
     )
     assert ips == ["10.0.0.1", "192.168.122.224"]
     assert lkg == {"a-host": "10.0.0.1"}
+
+
+def test_reconcile_hub_hostname_in_state_when_resolution_fails():
+    # Hub-as-target (D-S4, audit) : le hub est approuvé ET son autorésolution
+    # échoue (loopback) avec un état vide → sans hub_hostname il serait omis
+    # de l'état → gate IP 403 permanent. Avec : inscrit à son IP réelle.
+    ips, lkg, warnings = gr.reconcile(
+        ["a-host", "hub-host"], "192.168.122.224",
+        _fixed_resolve({"a-host": "10.0.0.1"}, fail=("hub-host",)),
+        hub_hostname="hub-host",
+    )
+    assert ips == ["10.0.0.1", "192.168.122.224"]
+    assert lkg == {"a-host": "10.0.0.1", "hub-host": "192.168.122.224"}
+    assert any("hub-host" in w for w in warnings)
+
+
+def test_reconcile_hub_hostname_pinned_to_hub_ip():
+    # L'entrée du hub dans l'état est toujours son IP réelle (hub_ip) —
+    # jamais l'issue d'une résolution qui pourrait diverger (split-DNS).
+    ips, lkg, _ = gr.reconcile(
+        ["hub-host"], "192.168.122.224",
+        _fixed_resolve({"hub-host": "10.0.0.99"}),
+        hub_hostname="hub-host",
+    )
+    assert ips == ["10.0.0.99", "192.168.122.224"]
+    assert lkg["hub-host"] == "192.168.122.224"
 
 
 # ------------------------------------------------- V2 htpasswd + V4 idempotence
@@ -320,6 +375,9 @@ def test_cli_end_to_end(tmp_path, monkeypatch):
     # hermétique : la détection des passerelles docker est couverte à part
     # (test_cli_allowlist_includes_docker_bridge_ips).
     monkeypatch.setattr(gr, "docker_bridge_ips", lambda: [])
+    # hermétique : le hostname du hub (hub-as-target) est piqué à son IP
+    # réelle dans l'état — pas le nom machine du poste de test.
+    monkeypatch.setattr(gr.socket, "gethostname", lambda: "hub-host")
 
     rc = gr.main(["--dir", str(gw), "--db", str(db), "--hub-ip", "192.168.122.224"])
     assert rc == 0
@@ -336,7 +394,10 @@ def test_cli_end_to_end(tmp_path, monkeypatch):
     assert "c-host" not in htp             # pending : aucune entrée
     assert ("pw-a" not in htp) and ("pw-b" not in htp)   # V4 : jamais le pass clair
     state = json.loads((gw / gr.STATE_FILE).read_text())
-    assert state == {"a-host": "10.0.0.1", "b-host": "10.0.0.2"}
+    # hub-as-target (D-S4) : le hub est inscrit dans l'état à son IP réelle
+    # même si son autorésolution échoue (loopback) — gate IP 403 évité.
+    assert state == {"a-host": "10.0.0.1", "b-host": "10.0.0.2",
+                     "hub-host": "192.168.122.224"}
 
 
 def test_cli_missing_db_is_empty_allowlist(tmp_path, monkeypatch):
@@ -357,3 +418,27 @@ def test_cli_sha512crypt_prints_hash(capsys):
     out = capsys.readouterr().out.strip()
     assert out.startswith("$6$saltyvalue$")
     assert out == _openssl_6("mypassword", "saltyvalue")
+
+
+def test_detect_hub_ip_src_token_variants(monkeypatch):
+    """Audit (24/11) : l'IP vient du jeton « src » — robuste à la présence
+    ou non de « via <gw> » (l'ancienne version lisait out[6] en dur : une
+    route directe sans via, ou sans src, cassait l'index)."""
+    def _fake_run(out_str):
+        class R:
+            stdout = out_str
+        def run(cmd, **kw):
+            return R()
+        monkeypatch.setattr(gr.subprocess, "run", run)
+
+    # cas normal : via + src
+    _fake_run("default via 192.168.122.1 dev eth0 src 192.168.122.224 uid 0\n    cache\n")
+    assert gr._detect_hub_ip() == "192.168.122.224"
+    # route directe : sans « via », « src » plus tôt
+    _fake_run("1 dev eth0 src 192.168.122.224 uid 0\n    cache\n")
+    assert gr._detect_hub_ip() == "192.168.122.224"
+    # pas de « src » du tout → repli hostname (jamais d'IndexError)
+    _fake_run("default via 192.168.122.1 dev eth0 uid 0\n")
+    monkeypatch.setattr(gr.socket, "gethostbyname", lambda h: "10.0.0.9")
+    monkeypatch.setattr(gr.socket, "gethostname", lambda: "hub")
+    assert gr._detect_hub_ip() == "10.0.0.9"

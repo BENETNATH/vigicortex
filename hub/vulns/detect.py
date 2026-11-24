@@ -1,4 +1,4 @@
-"""Watchtower hub — détection CVE depuis l'inventaire de paquets poussé.
+"""VigiCortex hub — détection CVE depuis l'inventaire de paquets poussé.
 
 Remplace l'ancien scanner vuls côté cible. La cible ne porte AUCUN scanner,
 AUCUNE clé SSH : elle pousse son inventaire de paquets (type=packages,
@@ -120,7 +120,7 @@ DEFAULT_TIMEOUT_S = 900  # un 1er run sur grand inventaire peut être long
 
 # os-release ID (puis ID_LIKE) → famille Vuls. Volontairement conservateur :
 # une famille inconnue ⇒ la cible est SANS vulns (status 'unsupported-os'),
-# on ne devine jamais. Couvre debian/ubuntu (labo IGBMC) + familles courantes.
+# on ne devine jamais. Couvre debian/ubuntu (labo) + familles courantes.
 FAMILY_BY_ID = {
     "debian": "debian",
     "ubuntu": "ubuntu",
@@ -416,7 +416,7 @@ def run(data_dir: str, vuls_url: str, timeout_s: int,
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
-        description="Watchtower — détection CVE côté hub "
+        description="VigiCortex — détection CVE côté hub "
                     "(inventaire poussé → moteur CVE : Vuls ou matcheur natif ST)")
     ap.add_argument("--data-dir",
                     default=os.environ.get("VIGICORTEX_DATA_DIR", "/opt/vigicortex/hub/data"))

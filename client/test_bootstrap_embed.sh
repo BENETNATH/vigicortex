@@ -34,6 +34,12 @@ extract "WTBOOT_COLLECT_TIMER_EOF" "$TMP/section"; check "collect timer embarqu�
 extract "WTBOOT_SYNC_EOF" "$TMP/section";          check "sync embarqué"          "vigicortex-sync.sh"     "$DIR/vigicortex-sync.sh"
 extract "WTBOOT_SYNC_SVC_EOF" "$TMP/section";      check "sync svc embarqué"      "vigicortex-sync.service" "$DIR/vigicortex-sync.service"
 extract "WTBOOT_SYNC_TIMER_EOF" "$TMP/section";    check "sync timer embarqué"    "vigicortex-sync.timer"   "$DIR/vigicortex-sync.timer"
+# audit (24/11) : les vérifications manquantes — le bootstrap embarque aussi
+# vc-genlogs (wrapper PATH + régénération alloy.hcl) et le CA labo (bloc
+# sha256-vérifié posé /etc/vigicortex/ca.crt) : une dérive des deux
+# fichiers-source restait invisible jusqu'au bootstrap d'une vraie cible.
+extract "WTBOOT_GENLOGS_EOF" "$TMP/section";      check "vc-genlogs embarqué"  "vc-genlogs"            "$DIR/vc-genlogs"
+extract "WTBOOT_CA_EOF" "$TMP/section";           check "CA labo embarqué"     "vigicortex-ca.crt"     "$DIR/vigicortex-ca.crt"
 
 # S3 (spec 2026-11-23 client-manifest-signing) : la clé publique du manifeste
 # est embarquée (bloc sha256-vérifié, même contrat que le CA labo) et posée

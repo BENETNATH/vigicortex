@@ -35,6 +35,10 @@ EMBEDDED = [
     ("alloy/vigicortex-alloy.hcl", "{{ALLOY_HCL_EMBED}}"),
     ("alloy/gen_alloy.py", "{{GEN_ALLOY_EMBED}}"),
     ("alloy/vigicortex-alloy.service", "{{ALLOY_SVC_EMBED}}"),
+    # audit : vc-genlogs était absent du bootstrap (il n'arrivait que plus
+    # tard via le sync, et vivait hors PATH) — embarqué comme les autres,
+    # + wrapper /usr/local/bin/vc-genlogs (son en-tête documente `sudo vc-genlogs`).
+    ("vc-genlogs", "{{GENLOGS_EMBED}}"),
     # CA du labo (audit HAUT-3) : épinglée pour le canal enrollment TLS.
     # Le repo embarque un PLACEHOLDER : tant que le CA labo n'est pas câblé
     # (deploy/hub-deploy.sh le copie ici + régénère ce bootstrap), tout TLS
@@ -196,29 +200,47 @@ ask_gw_pass() {
   printf '\n' >&2
 }
 
-gw_status() { # → ok | 401 | unreachable
+gw_status() { # → ok | allowlist | 401 | unreachable | error:<code>
+  # D24 (audit) : la gateway est en TLS — https + CA épinglée (CA_TMP,
+  # vérifiée sha256 plus haut). Du HTTP clair sur un port ssl donne un 400
+  # AVANT l'auth : sans cette bascule, la pré-vérification mentait.
   local code
   code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
+    --cacert "${CA_TMP}" \
     -u "${GW_USER}:${GW_PASS}" -X POST -H 'Content-Type: application/json' \
-    -d '{}' "http://${HUB_IP}:${GW_PORT}/loki/loki/api/v1/push" 2>/dev/null)" || code="000"
+    -d '{}' "https://${HUB_IP}:${GW_PORT}/loki/loki/api/v1/push" 2>/dev/null)" || code="000"
   case "${code}" in
     401) echo "401" ;;
     000) echo "unreachable" ;;
-    *) echo "ok" ;;
+    200|204) echo "ok" ;;
+    403) echo "allowlist" ;;
+    *) echo "error:${code}" ;;
   esac
 }
 
 verify_gw_pass() {
   local status
   status="$(gw_status)"
-  if [[ "${status}" == "ok" ]]; then
-    log "mot de passe Loki accepté par la gateway (${HUB_IP}:${GW_PORT})"
-    return 0
-  fi
-  if [[ "${status}" == "unreachable" ]]; then
-    die "gateway Loki injoignable sur ${HUB_IP}:${GW_PORT} — vérifier le réseau labo (port 8792)"
-  fi
-  return 1  # 401
+  case "${status}" in
+    ok)
+      log "mot de passe Loki accepté par la gateway (${HUB_IP}:${GW_PORT})"
+      return 0 ;;
+    allowlist)
+      # D-S1 : l'allowlist IP passe AVANT l'auth — une cible non approuvée
+      # reçoit un 403, le mot de passe n'est pas encore testable. C'est le
+      # chemin NORMAL du bootstrap d'une nouvelle cible : la gateway est
+      # joignable (TLS OK), la validation du mot de passe aura lieu à
+      # l'approbation (htpasswd régénéré, premier push).
+      log "gateway joignable en TLS (${HUB_IP}:${GW_PORT}) — IP non encore approuvée (allowlist D-S1) : le mot de passe sera vérifié au premier push"
+      return 0 ;;
+    401)
+      return 1 ;;
+    unreachable)
+      die "gateway Loki injoignable en TLS sur ${HUB_IP}:${GW_PORT} — vérifier le réseau labo (port 8792) et le certificat (CA épinglée)" ;;
+    *)
+      warn "réponse inattendue « ${status} » à la pré-vérification gateway (${HUB_IP}:${GW_PORT})"
+      return 1 ;;
+  esac
 }
 
 attempt=1
@@ -312,7 +334,19 @@ cat > "${CLIENT_DIR}/alloy/vigicortex-alloy.service" <<'WTBOOT_ALLOY_SVC_EOF'
 {{ALLOY_SVC_EMBED}}
 WTBOOT_ALLOY_SVC_EOF
 
-chmod +x "${CLIENT_DIR}/vigicortex-enroll.sh" "${CLIENT_DIR}/vigicortex-collect.sh" "${CLIENT_DIR}/vigicortex-sync.sh"
+cat > "${CLIENT_DIR}/vc-genlogs" <<'WTBOOT_GENLOGS_EOF'
+{{GENLOGS_EMBED}}
+WTBOOT_GENLOGS_EOF
+
+chmod +x "${CLIENT_DIR}/vigicortex-enroll.sh" "${CLIENT_DIR}/vigicortex-collect.sh" "${CLIENT_DIR}/vigicortex-sync.sh" "${CLIENT_DIR}/vc-genlogs"
+
+# audit : vc-genlogs en PATH (son en-tête documente `sudo vc-genlogs`) —
+# wrapper vers l'arbre client (le sync met à jour l'arbre, pas ce wrapper).
+cat > "${CLIENT_DIR}/.vc-genlogs-wrapper" <<'WTBOOT_GENLOGS_WRAP_EOF'
+#!/bin/sh
+exec "${VIGICORTEX_CLIENT_DIR:-/opt/vigicortex/client}/vc-genlogs" "$@"
+WTBOOT_GENLOGS_WRAP_EOF
+install -m 755 "${CLIENT_DIR}/.vc-genlogs-wrapper" /usr/local/bin/vc-genlogs
 
 # CA épinglée (audit HAUT-3) : posée AVANT l'enrollment — enroll/collect/sync
 # piquent $CONF_DIR/ca.crt (600) et échouent explicitement si elle manque
@@ -367,10 +401,12 @@ export_enroll_interactivity() {
 export_enroll_interactivity
 
 # Canal enrollment en TLS (audit HAUT-3) : le CA épinglé est posé plus haut
-# (${CA_CONF_DIR}/ca.crt, 600). La gateway Loki reste hors périmètre TLS
-# (D24 optionnel) — LOKI_URL reste http.
+# (${CA_CONF_DIR}/ca.crt, 600). La gateway Loki est en TLS (D24 — audit) :
+# certificat signé par le CA labo, vérifié contre la MÊME CA épinglée
+# (VIGICORTEX_LOKI_CA, portée à l'enrôlement et persistée dans agent.conf).
 export VIGICORTEX_HUB="https://${HUB_IP}:${ENROLL_PORT}"
-export VIGICORTEX_LOKI_URL="http://${HUB_IP}:${GW_PORT}/loki"
+export VIGICORTEX_LOKI_URL="https://${HUB_IP}:${GW_PORT}/loki"
+export VIGICORTEX_LOKI_CA="${CA_CONF_DIR}/ca.crt"
 export VIGICORTEX_LOKI_USER="${GW_USER}"
 export VIGICORTEX_LOKI_PASS="${GW_PASS}"
 export VIGICORTEX_INSTALL_ALLOY="${INSTALL_ALLOY}"

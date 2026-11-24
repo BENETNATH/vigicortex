@@ -27,15 +27,38 @@ GEN="$HERE/alloy/gen_alloy.py"
 : "${LOKI_URL:?LOKI_URL manquant — agent.conf absent ou incomplet ($AGENT_CONF)}"
 HOSTNAME="${HOSTNAME:-$(hostname)}"
 
-# régénère alloy.hcl
-python3 "$GEN" generate "$CONF" \
+# D24 (audit) : canal loki https — CA épinglée portée par agent.conf
+# (LOKI_CA), sinon défaut au CA du bootstrap ($CONF_DIR/ca.crt). Canal
+# https sans CA = jamais de -k : pas de tls dans le HCL, push en échec
+# franc côté shipper.
+if [[ -z "${LOKI_CA:-}" && "$LOKI_URL" == https://* && -f "$CONF_DIR/ca.crt" ]]; then
+  LOKI_CA="$CONF_DIR/ca.crt"
+fi
+
+# régénère alloy.hcl — audit (24/11) : écriture en .new + mv APRES succès.
+# L'ancienne version redirigeait directement dans $ALLOY_HCL : une syntaxe
+# invalide dans log-sources.conf (ex. « my-app: » mal formé, « docker: »
+# interdit) cassait gen_alloy.py APRÈS avoir tronqué l'ancienne config
+# fonctionnelle — perte silencieuse de la shipper (contrat documenté dans
+# specs/2026-11-18-alloy-docker-sd.md : la config existante doit survivre
+# à une régénération en échec).
+TMP_HCL="${ALLOY_HCL}.new.$$"
+trap 'rm -f "$TMP_HCL"' EXIT
+if python3 "$GEN" generate "$CONF" \
   --host "$HOSTNAME" --loki-url "$LOKI_URL" \
   ${LOKI_USER:+--loki-user "$LOKI_USER"} ${LOKI_PASS:+--loki-pass "$LOKI_PASS"} \
-  > "$ALLOY_HCL"
-# Le pass Loki (basic_auth) est embarqué dans le HCL : jamais world-readable
-# (finding 1 — même contrat que install_alloy d'enroll.sh : alloy.hcl 600).
-chmod 600 "$ALLOY_HCL"
-echo "alloy.hcl régénéré depuis $CONF -> $ALLOY_HCL (mode 600)"
+  ${LOKI_CA:+--loki-ca "$LOKI_CA"} \
+  > "$TMP_HCL"; then
+  # Le pass Loki (basic_auth) est embarqué dans le HCL : jamais world-readable
+  # (finding 1 — même contrat que install_alloy d'enroll.sh : alloy.hcl 600).
+  chmod 600 "$TMP_HCL"
+  mv -f "$TMP_HCL" "$ALLOY_HCL"
+  echo "alloy.hcl régénéré depuis $CONF -> $ALLOY_HCL (mode 600)"
+else
+  echo "ERREUR : régénération impossible (config actuelle conservée) : $ALLOY_HCL inchangé" >&2
+  echo "       vérifie la syntaxe de $CONF puis relance." >&2
+  exit 1
+fi
 
 # recharge l'Alloy (root requis)
 if command -v systemctl >/dev/null 2>&1; then

@@ -35,7 +35,7 @@ def _data_dir(tmp, host="lab-vm-09"):
         {"id": "CVE-2026-0002", "cvss": 7.5, "severity": "high", "package": "libpoppler134",
          "installed": "24.02.0-1", "fixed": None, "fixedState": "unfixed"},
         {"id": "CVE-2026-0003", "cvss": 5.0, "severity": "medium", "package": "libcairo2",
-         "installed": "1.18.0-1", "fixed": "1.18.1-1", "fixedState": "fixed"},
+         "installed": "1.18.0-1", "fixed": "1.18.1-1", "fixedState": "unfixed"},
     ]})
     _write(hd, "state.latest.json", {"host": host, "services": [
         {"name": "ssh", "status": "up"}, {"name": "cron", "status": "up"}, {"name": "nginx", "status": "down"}]})
@@ -64,7 +64,7 @@ def test_fr_report_with_diff(tmp_path):
         {"id": "CVE-2026-0001", "cvss": 9.8, "severity": "critical", "package": "libcjson1",
          "installed": "2.13.1-1", "fixed": None, "fixedState": "unfixed"},
         {"id": "CVE-2026-0003", "cvss": 5.0, "severity": "medium", "package": "libcairo2",
-         "installed": "1.18.0-1", "fixed": "1.18.1-1", "fixedState": "fixed"},
+         "installed": "1.18.0-1", "fixed": "1.18.1-1", "fixedState": "unfixed"},
     ]})
     # audit CRITIQUE-8 : l'acteur diff contre SA baseline MAIL
     with open(os.path.join(dd, "_last_mail_report.json"), "w") as f:
@@ -317,3 +317,33 @@ def test_run_report_uses_atomic_write(tmp_path, monkeypatch):
     dd = _data_dir(str(tmp_path))
     actor.run_report(dd)
     assert calls == [os.path.join(dd, "_last_mail_report.json")]
+
+
+def test_fr_report_reboot_and_capacity_diff_lines(tmp_path, monkeypatch):
+    """D29/D32 (audit bloquant) : fr_report affiche le basculement reboot
+    et la prévision qui franchit le seuil — et ne dit plus « aucun
+    changement » quand ce sont les seuls changements."""
+    import digest
+    monkeypatch.setattr(digest, "local_disks", lambda: [])  # hub neutre
+    monkeypatch.setattr(digest, "capacity_etas",
+                        lambda s: {"lab-vm-09|/data": {"warn_days": 2.0,
+                                                       "crit_days": 0.5,
+                                                       "rate": 1.1}})
+    dd = _data_dir(str(tmp_path))
+    _write(os.path.join(dd, "lab-vm-09"), "disk.latest.json",
+           {"host": "lab-vm-09", "disks": [
+               {"fs": "/dev/sdb1", "mount": "/data", "size_kb": 100000,
+                "used_kb": 70000, "avail_kb": 30000, "use_pct": 70}]})
+    _write(os.path.join(dd, "lab-vm-09"), "metrics.latest.json",
+           {"host": "lab-vm-09", "metrics": {"load1": 0.1,
+                                             "reboot_required": False}})
+    with open(os.path.join(dd, "_last_mail_report.json"), "w") as f:
+        json.dump(digest.build_report(dd), f)
+    # basculement : reboot requis + prévision sous le seuil d'alerte
+    _write(os.path.join(dd, "lab-vm-09"), "metrics.latest.json",
+           {"host": "lab-vm-09", "metrics": {"load1": 0.1,
+                                             "reboot_required": True}})
+    text = actor.fr_report(dd)
+    assert "REBOOT lab-vm-09: requis (correctifs non actifs)" in text
+    assert "CAPACITÉ lab-vm-09:/data → 85 % dans ~2 j" in text
+    assert "aucun changement depuis le dernier rapport" not in text

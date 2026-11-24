@@ -291,6 +291,8 @@ cp -a "$CLIENT_DIR/." "$LASTGOOD" 2>/dev/null || warn "snapshot lastgood impossi
 n_applied=0
 collect_changed=0
 sync_self_changed=0
+UNIT_NAMES=()     # unités changées dans le manifeste (audit : convergence systemd)
+ALLOY_REGEN=0     # générateur/shipper alloy changé -> alloy.hcl à régénérer
 while IFS=$'\t' read -r rel sha size mode; do
   [[ -z "$rel" ]] && continue
   [[ -f "$STAGE/$rel" ]] || continue
@@ -302,13 +304,32 @@ while IFS=$'\t' read -r rel sha size mode; do
   n_applied=$((n_applied + 1))
   [[ "$rel" == "vigicortex-collect.sh" ]] && collect_changed=1
   [[ "$rel" == "vigicortex-sync.sh" ]] && sync_self_changed=1
+  # audit : les .service/.timer changés convergent aussi dans
+  # /etc/systemd/system (avant : scripts seuls, unités restées en version
+  # précédente) ; le générateur alloy changé oblige la régénération du
+  # alloy.hcl (la cible ne le fait pas d'elle-même).
+  case "$rel" in
+    vigicortex-*.service|vigicortex-*.timer|alloy/vigicortex-alloy.service)
+      UNIT_NAMES+=("$rel") ;;
+  esac
+  case "$rel" in
+    alloy/gen_alloy.py|alloy/vigicortex-alloy.hcl|vc-genlogs) ALLOY_REGEN=1 ;;
+  esac
 done <<< "$manifest_tsv"
 
-# Fichiers sortis de l'arbre (présents dans l'ancien état, plus dans le manifeste)
+# Fichiers sortis de l'arbre (présents dans l'ancien état, plus dans le
+# manifeste). EXCEPTION : les fichiers bootstrap-only qu'enroll._client_tree
+# exclut DÉLIBÉRÉMENT du manifeste — sur le hub-as-client, $CLIENT_DIR EST
+# l'arbre source prod : le pruner effacerait de prod les fichiers requis
+# pour un re-bootstrap / une re-génération (vu le 24/11 : le sync du hub a
+# supprimé vigicortex-bootstrap.sh + regen_bootstrap.py de /opt/vigicortex).
 if [[ ${#old_hash[@]} -gt 0 ]]; then
   while IFS= read -r rel; do
     [[ -z "$rel" ]] && continue
     [[ -n "${new_hash[$rel]:-}" ]] && continue
+    case "$rel" in
+      vigicortex-bootstrap.sh|regen_bootstrap.py) continue ;;
+    esac
     if rm -f "$CLIENT_DIR/$rel"; then
       log "supprimé $rel (sorti de l'arbre client)"
     fi
@@ -333,6 +354,74 @@ if [[ "$collect_changed" == "1" ]] && command -v systemctl >/dev/null 2>&1; then
     systemctl restart vigicortex-collect 2>/dev/null \
       && log "collecteur redémarré (script mis à jour)" \
       || warn "impossible de redémarrer vigicortex-collect (nouvelle version au prochain run)"
+  fi
+fi
+
+# --- 7b. convergence unités systemd + shipper alloy (audit) -----------------------
+# Le manifeste est l'autorité de l'arbre : les .service/.timer changés
+# convergent dans /etc/systemd/system (le bootstrap les installe une fois ;
+# avant ce correctif, une évolution d'unité côté hub ne partait JAMAIS vers
+# les cibles) et un générateur alloy modifié régénère alloy.hcl + redémarre
+# le shipper. Non-root ou sans systemctl : avertissement (le timer ne casse
+# pas — même contrat de non-fatalité que le reste du script).
+if [[ "${#UNIT_NAMES[@]}" -gt 0 ]]; then
+  if command -v systemctl >/dev/null 2>&1 && [[ "$EUID" == "0" ]]; then
+    for unit in "${UNIT_NAMES[@]}"; do
+      local_unit="$(basename "$unit")"
+      if ! install -m 644 "$CLIENT_DIR/$unit" "/etc/systemd/system/$local_unit" 2>/dev/null; then
+        warn "unité $local_unit non installée (chemin source manquant ?)"
+        continue
+      fi
+      log "unité convergée : /etc/systemd/system/$local_unit"
+      systemctl daemon-reload >/dev/null 2>&1
+      # Audit (24/11) : JAMAIS de restart de vigicortex-sync.service ici —
+      # ce script EXÉCUTE À L'INTÉRIEUR de vigicortex-sync.service (oneshot
+      # lancé par le timer) : un restart s'envoierait SIGTERM à lui-même
+      # (ou bloquerait jusqu'au timeout) avant la fin du script (régénération
+      # alloy, ménage de la staging, autres unités). Le fichier d'unité
+      # est convergé (installé + daemon-reload) : la nouvelle définition
+      # s'applique au run suivant du timer — même contrat que vigicortex-sync.sh
+      # lui-même (sync_self_changed, ligne de log en fin de script).
+      if [[ "$local_unit" == "vigicortex-sync.service" ]]; then
+        log "vigicortex-sync.service mise à jour — redémarrée au run suivant (pas de SIGTERM à soi-même)"
+        continue
+      fi
+      systemctl restart "$local_unit" >/dev/null 2>&1 \
+        && log "$local_unit redémarré" \
+        || warn "redémarrage de $local_unit impossible (état actuel conservé)"
+    done
+  else
+    warn "fichiers d'unité changés mais non installés (root + systemctl requis) : ${UNIT_NAMES[*]}"
+  fi
+fi
+if [[ "$ALLOY_REGEN" == "1" ]]; then
+  if command -v systemctl >/dev/null 2>&1 && [[ "$EUID" == "0" ]] \
+     && [[ -n "${LOKI_URL:-}" && -f "$CONF_DIR/log-sources.conf" && -f "$CLIENT_DIR/alloy/gen_alloy.py" ]]; then
+    # params loki depuis agent.conf (source plus haut) — canal https : la CA
+    # épinglée (D24) est portée par LOKI_CA ou au CA du bootstrap.
+    if [[ -z "${LOKI_CA:-}" && "${LOKI_URL:-}" == https://* && -f "$CONF_DIR/ca.crt" ]]; then
+      LOKI_CA="$CONF_DIR/ca.crt"
+    fi
+    if python3 "$CLIENT_DIR/alloy/gen_alloy.py" generate "$CONF_DIR/log-sources.conf" \
+      --host "${HOSTNAME:-$(hostname)}" --loki-url "${LOKI_URL:-}" \
+      ${LOKI_USER:+--loki-user "$LOKI_USER"} ${LOKI_PASS:+--loki-pass "$LOKI_PASS"} \
+      ${LOKI_CA:+--loki-ca "$LOKI_CA"} \
+      > "$CONF_DIR/alloy.hcl.new" 2>/dev/null; then
+      chmod 600 "$CONF_DIR/alloy.hcl.new"
+      mv -f "$CONF_DIR/alloy.hcl.new" "$CONF_DIR/alloy.hcl"
+      if systemctl is-enabled --quiet vigicortex-alloy 2>/dev/null; then
+        systemctl restart vigicortex-alloy >/dev/null 2>&1 \
+          && log "alloy.hcl régénéré (générateur mis à jour) + shipper redémarré" \
+          || warn "alloy.hcl régénéré mais redémarrage du shipper impossible"
+      else
+        log "alloy.hcl régénéré (générateur mis à jour) — shipper non activé, pas de redémarrage"
+      fi
+    else
+      rm -f "$CONF_DIR/alloy.hcl.new"
+      warn "régénération d'alloy.hcl impossible (générateur mis à jour) — config actuelle conservée"
+    fi
+  elif [[ "$EUID" != "0" ]]; then
+    warn "générateur alloy changé mais régénération impossible (root requis)"
   fi
 fi
 

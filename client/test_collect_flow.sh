@@ -167,6 +167,22 @@ assert len(h["disks"]) > 0 and "services" in h
 print("PASS: digest reflète services + disques; hub clé:", "hub" in d["report"])
 ' || fail "digest run 1"
 
+# normalise la baseline : la partition forcée repasse SOUS le seuil, sinon
+# le test n'est pas hermétique — sur un hub dont le / réel est déjà > 85 %,
+# la baseline contiendrait déjà l'alerte et le diff du run 2 serait vide
+# (constaté 24/11 : le / du hub est à 86 %).
+"$PY" - "$DATA/collect-e2e/disk.latest.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+for x in d["disks"]:
+    if x["mount"] == "/":
+        x["use_pct"] = 50
+        x["avail_kb"] = 5000000
+json.dump(d, open(p, "w"))
+PY
+"$VENV/bin/python" "$DIG" run --data-dir "$DATA" >/dev/null || fail "digest baseline normalisée"
+
 # force une partition à 92 % → l'alerte doit apparaître AU DIFF…
 "$PY" - "$DATA/collect-e2e/disk.latest.json" <<'PY'
 import json, sys

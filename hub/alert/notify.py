@@ -105,7 +105,7 @@ def build_message(hosts_cves: dict[str, list[dict]]) -> str:
     kernel 21000+ CVE), les lignes par-CVE sont omises — la ligne paquet
     (compteur + versions inst/fix + correction) porte toute l'info."""
     ts = datetime.now(timezone.utc).strftime("%d/%m/%Y %H:%M UTC")
-    lines = ["WATCHTOWER — CVE actionnable (update dispo)",
+    lines = ["VIGICORTEX — CVE actionnable (update dispo)",
              f"{ts} — notifié par le hub (systemd, sans agent)", ""]
     total = 0
     for host, cves in sorted(hosts_cves.items()):
@@ -256,6 +256,13 @@ def run(data_dir: str, dry_run: bool = False, fallback_post_fn=None,
             else:
                 print(f"notify: LLM indispo + canaux down — {n} CVE non envoyées, "
                       f"réessai au run suivant (dedup non posé)")
+            # Filet de sécurité (audit S2) : le repli direct ne doit pas
+            # SAUTER le scan SLA — les items déjà stagiés (disque, rapport,
+            # CVE stagiés au run précédent) doivent être traités même quand
+            # de nouvelles CVE partent en envoi direct. (dry_run est False
+            # ici : le chemin dry-run retourne plus haut.)
+            gate.sla_scan(data_dir, send_fn=smtp_send_fn,
+                          fallback_post_fn=fallback_post_fn, now=now)
             return 0
         item_id = gate.stage(data_dir, kind="cve", hosts=sorted(fresh),
                              subject=subject, message=text, critical=False, now=now)

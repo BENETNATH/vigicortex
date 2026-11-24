@@ -146,7 +146,7 @@ def generate_identity(hostname: str) -> tuple[str, str, str]:
 
 # ------------------------------------------------------------- noyau V1 ------
 def reconcile(approved, hub_ip: str, resolve, lkg: dict | None = None,
-              extra_ips=()) -> tuple[list[str], dict, list[str]]:
+              extra_ips=(), hub_hostname: str = "") -> tuple[list[str], dict, list[str]]:
     """Noyau PUR (spec V1) : depuis l'ensemble approuvé, résout les hostnames
     → IP et produit l'allowlist.
 
@@ -159,6 +159,10 @@ def reconcile(approved, hub_ip: str, resolve, lkg: dict | None = None,
     extra_ips  : IPs supplémentaires TOUJOURS autorisées (loopback — la
                  décision appartient à l'appelant/writer, pas au noyau : la
                  sortie du noyau est « exactement » approuvées + hub).
+    hub_hostname : nom d'hôte du hub (hub-as-target, D-S4) — inscrit dans
+                 l'état LKG avec hub_ip : son autorésolution peut échouer
+                 (loopback dans /etc/hosts) et un état vide le bloquerait
+                 en 403 sur la gate IP. Vide = comportement antérieur.
 
     Retourne (ips_triés, nouvel_lkg, avertissements).
     """
@@ -188,6 +192,12 @@ def reconcile(approved, hub_ip: str, resolve, lkg: dict | None = None,
             warnings.append(
                 "résolution de %s en échec et aucune IP connue — cible omise "
                 "de l'allowlist" % host)
+    if hub_hostname:
+        # Hub-as-target (D-S4) : le hub est sa propre cible, et son
+        # autorésolution peut échouer (loopback dans /etc/hosts) —
+        # l'inscrire dans l'état avec son IP réelle, sinon la gate IP
+        # (current_ip → repli LKG) le bloquerait en 403 sur un état vide.
+        new_lkg[hub_hostname] = hub_ip
     ips.add(hub_ip)
     for ip in extra_ips:
         ips.add(ip)
@@ -262,8 +272,22 @@ def write_outputs(out_dir: str, allowlist_text: str, htpasswd_text: str,
 
 # ------------------------------------------------------------- résolution ----
 def resolve_hostname(hostname: str) -> str:
-    """Résolution de production : le DNS labo (socket.gethostbyname)."""
-    return socket.gethostbyname(hostname)
+    """Résolution de production : le DNS labo (socket.gethostbyname).
+
+    Le loopback (127.0.0.0/8) n'est JAMAIS l'IP courante d'une cible :
+    /etc/hosts (cloud-init) mappe le propre nom de l'hôte vers 127.0.1.1 et
+    nsswitch (files d'abord) sert cette entrée AVANT le DNS — sur le hub,
+    son propre nom ne « résout » donc qu'en 127.0.1.1, jamais l'IP labo, et
+    le gate D-S4 comparerait l'IP réelle de la cible (192.168.x) à
+    127.0.1.1 → 403 permanent. Résultat loopback = artefact local, levé en
+    échec de résolution : l'appelant bascule sur le last-known-good (et
+    reste fail-closed si l'état est vide)."""
+    ip = socket.gethostbyname(hostname)
+    if ip.startswith("127."):
+        raise OSError(
+            "résolution loopback (%s) pour %s — /etc/hosts, pas l'IP cible"
+            % (ip, hostname))
+    return ip
 
 
 def current_ip(hostname: str, resolve=None, lkg_path: str = "") -> str | None:
@@ -359,13 +383,23 @@ def _read_seed(path: str) -> str:
 
 def _detect_hub_ip() -> str:
     """L'IP du hub sur le réseau labo : l'adresse de la ROUTE PAR DÉFAUT (pas
-    le bridge docker) — même logique que deploy/hub-deploy.sh."""
+    le bridge docker) — même logique que deploy/hub-deploy.sh.
+
+    Audit (24/11) : parsing par JETON « src » (la valeur qui suit), plus
+    robuste que un index dur : l'ancienne version lisait out[6], correct
+    uniquement si la route a À LA fois « via <gw> » et « src <ip> » — une
+    route directe (sans via) ou sans src cassait l'index (IndexError →
+    repli hostname, IP du hub perdue).
+    """
     try:
         out = subprocess.run(
             ["ip", "-4", "-o", "route", "get", "1"],
             capture_output=True, text=True, check=True).stdout.split()
-        return out[6]
-    except (OSError, subprocess.CalledProcessError, IndexError):
+        if "src" in out:
+            i = out.index("src")
+            if i + 1 < len(out):
+                return out[i + 1]
+    except (OSError, subprocess.CalledProcessError):
         pass
     try:
         return socket.gethostbyname(socket.gethostname())
@@ -405,7 +439,8 @@ def main(argv=None) -> int:
     approved, rows = _read_approved(args.db)
     state = load_state(os.path.join(args.dir, STATE_FILE))
     ips, new_state, warnings = reconcile(
-        approved, hub_ip, resolve_hostname, lkg=state, extra_ips=extra)
+        approved, hub_ip, resolve_hostname, lkg=state, extra_ips=extra,
+        hub_hostname=socket.gethostname())
     seed = _read_seed(os.path.join(args.dir, SEED_FILE))
     write_outputs(args.dir, render_allowlist(ips), build_htpasswd(rows, seed),
                   new_state)

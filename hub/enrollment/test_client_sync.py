@@ -93,6 +93,27 @@ def test_test_files_excluded_from_manifest():
     assert "test_flow.sh" not in body["files"]
 
 
+def test_bootstrap_and_pycache_excluded_from_manifest():
+    """Audit (24/11) : les artefacts Python (__pycache__/​*.pyc) et les fichiers
+    du bootstrap (uniquement utiles à la phase initiale, autoportante) ne
+    doivent PAS être poussés vers les cibles déjà enrôlées — ils changeaient
+    la rev de l'arbre sans utilité et gonflaient chaque sync."""
+    client, token, _, _, _ = make_client_sync({
+        "a.sh": "echo 1\n",
+        "__pycache__/x.cpython-313.pyc": "PYC",
+        "alloy/__pycache__/gen_alloy.cpython-313.pyc": "PYC",
+        "stray.pyc": "PYC",
+        "regen_bootstrap.py": "# regen",
+        "vigicortex-bootstrap.sh": "# bootstrap",
+    })
+    body = client.get("/client/manifest", headers=_auth(token)).json()
+    assert "a.sh" in body["files"]
+    for rel in ("__pycache__/x.cpython-313.pyc",
+                "alloy/__pycache__/gen_alloy.cpython-313.pyc",
+                "stray.pyc", "regen_bootstrap.py", "vigicortex-bootstrap.sh"):
+        assert rel not in body["files"], f"{rel} doit être exclu du manifeste"
+
+
 def test_file_returns_exact_bytes():
     content = "echo 1\n" * 50
     client, token, _, _, _ = make_client_sync({"a.sh": content})

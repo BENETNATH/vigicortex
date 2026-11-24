@@ -70,7 +70,7 @@ def _atomic_write_json(path: str, obj) -> None:
 
 def _fetch_default(url: str, timeout_s: int = _FETCH_TIMEOUT_S):
     """Télécharge le ST JSON (défaut, réseau). Injecté dans les tests."""
-    req = urllib.request.Request(url, headers={"User-Agent": "watchtower-cve/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "vigicortex-cve/1.0"})
     with urllib.request.urlopen(req, timeout=timeout_s) as r:
         return json.loads(r.read().decode("utf-8"))
 

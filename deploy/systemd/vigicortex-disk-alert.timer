@@ -8,7 +8,6 @@ Description=VigiCortex hub — notifieur disque (15 min)
 # run précédent — un run qui coïncide avec l'analyse ne renvoie rien de neuf.
 OnBootSec=20min
 OnUnitActiveSec=15min
-Persistent=true
 AccuracySec=1min
 
 [Install]

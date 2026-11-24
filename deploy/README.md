@@ -34,7 +34,8 @@ rien n'est modifié sur leurs `/etc/ssh`, groupes ou profils.
 **Modèle d'accès = PUSH** : le hub n'a **aucun** credential vers les cibles.
 Chaque cible pousse son état ; l'ingestion est authentifiée par un token
 délivré à l'approbation. La gateway (SEUL point d'entrée réseau) est
-protégée par HTTP basic (1 seul jeu de credentials, généré au déploiement).
+protégée par HTTP basic : credentials PAR CIBLE (`vc-<hostname>`, régénérées
+par le reconcile à chaque approve/revoke — voir « Secrets » ci-dessous).
 
 **Contrat inventaire paquets (important)** : le collecteur pousse, pour
 chaque paquet installé, le **mapping binaire→paquet source** (`source` +
@@ -50,7 +51,7 @@ preuve).
 | Port  | Service                | Exposition                     |
 |-------|------------------------|--------------------------------|
 | 8790  | enrollment / ingestion | réseau labo (token par cible)  |
-| 8792  | gateway (loki seul)    | réseau labo (auth basic)       |
+| 8792  | gateway (loki seul)    | réseau labo (auth basic, TLS — D24 : certificat signé CA labo) |
 | 8794  | Loki                   | 127.0.0.1 uniquement           |
 
 ## Préparation de la VM (disque)
@@ -126,7 +127,7 @@ Le script est **idempotent** (re-lançable : pull + up + enable). Il :
 **Données CVE (moteur natif, D25)** : au 1ᵉʳ run, le timer
 `vigicortex-vulns-data-refresh` télécharge les données focalisées (Security
 Tracker Debian compacté ~16 Mo + OVAL Ubuntu par codename ~2 Mo/release) dans
-`hub/vulns/data/` et les refresh ensuite toutes les 24 h (par source,
+`hub/data/_cve/` et les refresh ensuite toutes les 24 h (par source,
 `max_age` ~24 h). Un fetch mort garde le cache existant — la détection ne
 s'arrête jamais à cause d'une source momentanément indisponible.
 
@@ -135,8 +136,10 @@ s'arrête jamais à cause d'une source momentanément indisponible.
 Tout est dans `/root/vigicortex-hub-secrets.env` (mode 600) :
 
 - `VIGICORTEX_HUB` / `VIGICORTEX_LOKI_URL` — URLs hub pour les cibles
-- `VIGICORTEX_LOKI_USER/PASS` — credentials gateway (à transmettre aux
-  cibles à l'enrollment ; seul usage réseau du hub par les cibles)
+- `VIGICORTEX_LOKI_USER/PASS` — seed gateway (le seed est transmis à la
+  cible au bootstrap ; les credentials effectives sont par cible
+  `vc-<hostname>:<pass>`, régénérées à chaque approve/revoke dans
+  `gateway/htpasswd_source` — une entrée $6$ par cible + le seed)
 
 Le hub n'expose **aucun** service sensible dans ces secrets : la détection
 CVE se fait en boucle côté hub (moteur natif, D25), la cible ne touche que
@@ -163,18 +166,25 @@ VIGICORTEX_GW_PASS='<secrets VIGICORTEX_LOKI_PASS>' bash ~/vigicortex-bootstrap.
 Variante sans rien copier (depuis le hub) :
 `ssh <user>@<cible> 'bash -s' < /opt/vigicortex/client/vigicortex-bootstrap.sh`
 
-Sur le **hub** :
+Sur le **hub** (routes admin : header requis, TLS natif 8790, secret 600
+généré par hub-deploy.sh — jamais échoé en clair) :
 
 ```bash
-curl -s http://127.0.0.1:8790/pending                 # liste des demandes
-curl -s -X POST http://127.0.0.1:8790/enroll/<id>/approve   # approuver
-curl -s -X POST http://127.0.0.1:8790/enroll/<id>/reject    # rejeter
+export VIGICORTEX_ADMIN_SECRET=*** /opt/vigicortex/hub/admin-secret.env \
+  | sed -n 's/^VIGICORTEX_ADMIN_SECRET=***' | head -n1)
+curl -s -H "X-VigiCortex-Admin: $VIGICORTEX_ADMIN_SECRET" \
+  https://127.0.0.1:8790/pending                   # liste des demandes
+curl -s -H "X-VigiCortex-Admin: $VIGICORTEX_ADMIN_SECRET" -X POST \
+  https://127.0.0.1:8790/enroll/<id>/approve       # approuver
+curl -s -H "X-VigiCortex-Admin: $VIGICORTEX_ADMIN_SECRET" -X POST \
+  https://127.0.0.1:8790/enroll/<id>/reject        # rejeter
 ```
 
 Révocation d'une cible **déjà approuvée** (compromis, décommission) :
 
 ```bash
-curl -s -X POST http://127.0.0.1:8790/enroll/<id>/revoke
+curl -s -H "X-VigiCortex-Admin: $VIGICORTEX_ADMIN_SECRET" -X POST \
+  https://127.0.0.1:8790/enroll/<id>/revoke
 ```
 
 Le token est détruit (le push renvoie 401, l'hôte sort de l'inventaire).
@@ -234,7 +244,8 @@ enrollment/.venv/bin/python report/actor.py report --data-dir data
 - Un run = un rapport + persistance de la baseline (idempotent pour un cron).
 - Le digest horaire (timer systemd) rafraîchit `data/_last_report.json`.
 - En production, l'acteur tourne via le bot **Hermes** qui poste le rapport
-  dans le groupe Rocket.Chat « Alertes-hermes » — pas de dashboard web.
+  dans le salon Matrix configuré (env `MATRIX_ROOM`, fichier de secrets du
+  hub) — pas de dashboard web.
 
 ## Ops courantes (Hermes du hub)
 
@@ -270,7 +281,7 @@ systemctl start vigicortex-analyze && journalctl -u vigicortex-analyze --no-page
 # → section hub de data/analysis/latest.json (sondes loki/enrollment/gateway)
 
 # Données CVE (moteur natif, D25) : caches ST + OVAL (petits, refresh 24 h)
-ls -lah /opt/vigicortex/hub/vulns/data/   # de.json.gz (~16 Mo) + *.oval (par codename)
+ls -lah /opt/vigicortex/hub/data/_cve/   # st.json (+ st.meta.json) + oval_<codename>.json
 # le timer les refresh ; un fetch mort garde le cache (fraîcheur = age_s)
 systemctl status vigicortex-vulns-data-refresh.timer --no-pager
 
@@ -284,7 +295,8 @@ curl -s -G http://127.0.0.1:8794/loki/api/v1/query_range \
   --data-urlencode "end=$(date +%s)000000000"
 
 # Cibles connues (tokens jamais exposés ici)
-curl -s http://127.0.0.1:8790/inventory
+curl -s -H "X-VigiCortex-Admin: $VIGICORTEX_ADMIN_SECRET" \
+  https://127.0.0.1:8790/inventory
 
 # Bande passante : volume push récent par cible (anti-saturation)
 # Les cibles ne re-poussent l'inventaire paquets QUE s'il a changé
@@ -333,8 +345,8 @@ sudo head -1 /etc/vigicortex/client-sync.state
 sudo bash /opt/vigicortex/client/vigicortex-sync.sh
 
 # hub : rev de l'arbre servi (token d'une cible approuvée requis)
-curl -s -H "Authorization: Bearer ${TOKEN}" \
-  http://127.0.0.1:8790/client/manifest \
+curl -s -H "Authorization: Bearer <token>" \
+  https://127.0.0.1:8790/client/manifest \
   | python3 -c 'import sys,json; print(json.load(sys.stdin)["rev"])'
 
 # rollback manuel : restaure l'arbre client précédent (avant le dernier sync

@@ -99,7 +99,7 @@ def post(text: str, subject: str = "vigicortex") -> None:
     base = os.environ[HOST].rstrip("/")
     # Convention Matrix : « ! » brut, « : » encodé (ex. !xyz%3Aserveur).
     rid = urllib.parse.quote(room, safe="!")
-    txn = f"wt_{uuid.uuid4().hex}"
+    txn = f"vc_{uuid.uuid4().hex}"
     body = {
         "msgtype": "m.text",
         "body": text[:4000],

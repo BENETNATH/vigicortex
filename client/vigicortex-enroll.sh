@@ -18,11 +18,21 @@ HUB="${VIGICORTEX_HUB:?set VIGICORTEX_HUB to the hub base URL (e.g. https://hub:
 LOKI_URL="${VIGICORTEX_LOKI_URL:-}"
 LOKI_USER="${VIGICORTEX_LOKI_USER:-}"
 LOKI_PASS="${VIGICORTEX_LOKI_PASS:-}"
+LOKI_CA="${VIGICORTEX_LOKI_CA:-}"
 NONINTERACTIVE="${VIGICORTEX_NONINTERACTIVE:-0}"
 POLL_INTERVAL="${VIGICORTEX_POLL_INTERVAL:-5}"
 POLL_TIMEOUT="${VIGICORTEX_POLL_TIMEOUT:-3600}"
 CONF_DIR="${VIGICORTEX_CONF_DIR:-/etc/vigicortex}"
 HOSTNAME_VAL="${VIGICORTEX_HOSTNAME:-$(hostname 2>/dev/null || uname -n)}"
+
+# D24 (audit) : canal loki en https — la CA épinglée (posée par le bootstrap
+# à $CONF_DIR/ca.crt, 600) vérifie le certificat de la gateway, signé par le
+# CA labo. Canal https sans CA = jamais de -k : le champ reste vide et la
+# génération Alloy ne porte pas de tls (le push échouera franchement côté
+# shipper, pas un TLS non vérifié).
+if [[ -z "$LOKI_CA" && "$LOKI_URL" == https://* && -f "$CONF_DIR/ca.crt" ]]; then
+  LOKI_CA="$CONF_DIR/ca.crt"
+fi
 
 log()  { printf '\033[1;34m[vigicortex]\033[0m %s\n' "$*" >&2; }
 warn() { printf '\033[1;33m[vigicortex:warn]\033[0m %s\n' "$*" >&2; }
@@ -414,6 +424,7 @@ install_alloy() {
   # Génère alloy.hcl depuis l'instruction (module gen_alloy.py)
   if ! python3 "$src_dir/alloy/gen_alloy.py" generate "$CONF_DIR/log-sources.conf" \
     --host "$HOSTNAME_VAL" --loki-url "$LOKI_URL" --loki-user "$LOKI_USER" --loki-pass "$LOKI_PASS" \
+    ${LOKI_CA:+--loki-ca "$LOKI_CA"} \
     > "$CONF_DIR/alloy.hcl"; then
     rm -f "$CONF_DIR/alloy.hcl"
     warn "génération de alloy.hcl échouée — logs désactivés"
@@ -463,6 +474,7 @@ install_alloy_identity() {
   fi
   if ! python3 "$src_dir/alloy/gen_alloy.py" generate "$CONF_DIR/log-sources.conf" \
     --host "$HOSTNAME_VAL" --loki-url "$LOKI_URL" --loki-user "$LOKI_USER" --loki-pass "$LOKI_PASS" \
+    ${LOKI_CA:+--loki-ca "$LOKI_CA"} \
     > "$CONF_DIR/alloy.hcl.new"; then
     rm -f "$CONF_DIR/alloy.hcl.new"
     warn "régénération de alloy.hcl échouée (identité log non appliquée)"
@@ -607,6 +619,7 @@ TOKEN="$token"
 LOKI_URL="$LOKI_URL"
 LOKI_USER="$LOKI_USER"
 LOKI_PASS="$LOKI_PASS"
+LOKI_CA="$LOKI_CA"
 SERVICES_JSON='$arr_services'
 CONTAINERS_JSON='$arr_containers'
 LOGS_JSON='$arr_logs'

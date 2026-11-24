@@ -112,6 +112,26 @@ VCMODE="$(stat -c '%a' "$VC/alloy.hcl" 2>/dev/null || echo 000)"
   && ok "finding#1 : alloy.hcl en mode 600 (pass Loki non world-readable)" \
   || bad "finding#1 : alloy.hcl en mode $VCMODE (attendu 600)"
 
+# audit (24/11) : régénération en échec NE TRONQUE PAS l'ancienne config.
+# Une syntaxe invalide dans log-sources.conf cassait gen_alloy.py APRÈS
+# avoir écrasé alloy.hcl (redirection directe) — la shipper mourait en
+# silence. Contrat : .new + mv après succès ; échec = config intacte + rc 1.
+HCL_OK_SHA="$(sha256sum "$VC/alloy.hcl" | awk '{print $1}')"
+printf 'my-app:/var/log/x.log\n' > "$VC/log-sources.conf"   # app non référençable → rc=1
+GENLOGS_RC=0
+VIGICORTEX_CONF_DIR="$VC" bash "$GC" >/dev/null 2>&1 || GENLOGS_RC=$?
+[[ "$GENLOGS_RC" -ne 0 ]] \
+  && ok "audit#genlogs : échec de régénération → rc non nul (config explicable)" \
+  || bad "audit#genlogs : échec SANS rc non nul (0)"
+HCL_AFTER_SHA="$(sha256sum "$VC/alloy.hcl" | awk '{print $1}')"
+[[ "$HCL_AFTER_SHA" == "$HCL_OK_SHA" ]] \
+  && ok "audit#genlogs : alloy.hcl INCHANGÉ après échec (ancienne config fonctionnelle conservée)" \
+  || bad "audit#genlogs : alloy.hcl TRONQUÉ/modifié après échec"
+LEFTOVER="$( { ls "$VC"/alloy.hcl.new.* 2>/dev/null || true; } | wc -l)"
+[[ "$LEFTOVER" -eq 0 ]] \
+  && ok "audit#genlogs : pas de fichier temporaire orphelin (.new.$$ nettoyé)" \
+  || bad "audit#genlogs : fichier temporaire orphelin laissé derrière ($LEFTOVER)"
+
 echo
 echo "RESULT: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]] || exit 1

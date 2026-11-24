@@ -25,11 +25,23 @@ trap 'rm -rf "$WORK"' EXIT
 python3 "$HERE/analyze.py" run --data-dir "$DATA" --out-dir "$WORK" >/dev/null
 
 python3 - "$WORK/latest.json" "$LOKI" <<'PYEOF' || fail "logs.status != ok pour un host présent dans Loki"
-import json, sys, urllib.request
+import json, sys, time, urllib.request
 path, loki = sys.argv[1], sys.argv[2]
 report = json.load(open(path))
-with urllib.request.urlopen(loki + "/loki/api/v1/label/host/values", timeout=10) as r:
-    in_loki = set(json.load(r)["data"])
+report_hosts = set(report.get("hosts", {}))
+# Loki fraîchement redémarré (store reset) : les shippers ré-alimentent
+# l'index en quelques secondes — attendre qu'un host COMMUN apparaisse
+# (max 2 min) plutôt que d'asserter sur un index vide (faux rouge).
+in_loki = set()
+for _ in range(24):
+    try:
+        with urllib.request.urlopen(loki + "/loki/api/v1/label/host/values", timeout=10) as r:
+            in_loki = set(json.load(r)["data"])
+    except Exception:
+        in_loki = set()
+    if in_loki & report_hosts:
+        break
+    time.sleep(5)
 checked = []
 for h, d in sorted(report.get("hosts", {}).items()):
     if h not in in_loki:

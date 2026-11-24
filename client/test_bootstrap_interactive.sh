@@ -93,9 +93,10 @@ done
 
 # ---------------- copie tronquée du bootstrap ---------------------------------
 # S'arrête juste APRÈS la vérification du mot de passe, AVANT le re-exec sudo.
-# Le préflight est remappé https → http : le hub FAUX de ce test est un serveur
-# Python http (le test cible le flux mot de passe gateway, pas le TLS — le
-# préflight TLS réel du bootstrap est couvert par les flow tests /bootstrap).
+# Le préflight ET la pré-vérification gateway (gw_status) sont remappés
+# https → http : le hub FAUX de ce test est un serveur Python http (le test
+# cible le flux mot de passe gateway, pas le TLS — le préflight TLS réel du
+# bootstrap est couvert par les flow tests /bootstrap).
 # Le bootstrap LIVRÉ reste fail-closed (https + CA épinglée, jamais de -k).
 TESTCOPY="$TMP/bootstrap-test.sh"
 python3 - "$BOOT" "$TESTCOPY" <<'PY'
@@ -109,6 +110,15 @@ old = ('if ! curl -fsS --max-time 5 --cacert "${CA_TMP}" \\\n'
        '    "https://${HUB_IP}:${ENROLL_PORT}/health" >/dev/null 2>&1; then')
 assert old in src, "préflight https non trouvé (template modifié ?)"
 src = src.replace(old, 'if ! curl -fsS --max-time 5 \\\n    "http://${HUB_IP}:${ENROLL_PORT}/inventory" >/dev/null 2>&1; then', 1)
+# gw_status https (CA épinglée) -> http du hub factice (D24 : le bootstrap
+# livré est en https ; ce test exerce le flux mdp, pas le TLS)
+old_gw = ('    --cacert "${CA_TMP}" \\\n'
+          "    -u \"${GW_USER}:${GW_PASS}\" -X POST -H 'Content-Type: application/json' \\\n"
+          "    -d '{}' \"https://${HUB_IP}:${GW_PORT}/loki/loki/api/v1/push\" 2>/dev/null)\" || code=\"000\"")
+assert old_gw in src, "gw_status https non trouvé (template modifié ?)"
+src = src.replace(old_gw, (
+    "    -u \"${GW_USER}:${GW_PASS}\" -X POST -H 'Content-Type: application/json' \\\n"
+    "    -d '{}' \"http://${HUB_IP}:${GW_PORT}/loki/loki/api/v1/push\" 2>/dev/null)\" || code=\"000\""), 1)
 open(sys.argv[2], "w").write(src)
 PY
 bash -n "$TESTCOPY" || { echo "KO - test-copy : syntaxe KO"; exit 1; }
@@ -116,7 +126,8 @@ bash -n "$TESTCOPY" || { echo "KO - test-copy : syntaxe KO"; exit 1; }
 # ------------------------------- vérifications --------------------------------
 run() { # $1=label env...  → exécute testcopy avec VIGICORTEX_TTY pointant vers $tty
   local tty="$1"; shift
-  env "$@" VIGICORTEX_HUB_IP=127.0.0.1 VIGICORTEX_ENROLL_PORT=$ENROLL_PORT \
+  env "$@" VIGICORTEX_CONF="$TMP/agent-absent.conf" \
+      VIGICORTEX_HUB_IP=127.0.0.1 VIGICORTEX_ENROLL_PORT=$ENROLL_PORT \
       VIGICORTEX_GW_PORT=$GW_PORT VIGICORTEX_TTY="$tty" \
       bash "$TESTCOPY" 2>&1
 }
@@ -141,7 +152,8 @@ check_absent "B: pas de validation"  "$outB" "TEST: password verified OK"
 (( rcB != 0 )) || { echo "KO   - B: exit 0 après 3 refus"; FAIL=1; }
 
 # ---------------- C. env valide, sans prompt -----------------------------------
-outC="$(env VIGICORTEX_HUB_IP=127.0.0.1 VIGICORTEX_ENROLL_PORT=$ENROLL_PORT \
+outC="$(env VIGICORTEX_CONF="$TMP/agent-absent.conf" \
+  VIGICORTEX_HUB_IP=127.0.0.1 VIGICORTEX_ENROLL_PORT=$ENROLL_PORT \
   VIGICORTEX_GW_PORT=$GW_PORT VIGICORTEX_GW_PASS="$PASS" VIGICORTEX_TTY=/nonexistent \
   bash "$TESTCOPY" 2>&1)"; rcC=$?
 check        "C: accepté sans prompt" "$outC" "mot de passe Loki accepté"
@@ -150,7 +162,8 @@ check_absent "C: pas de prompt mdp"   "$outC" "Mot de passe Loki"
 (( rcC == 0 )) || { echo "KO   - C: exit code $rcC"; FAIL=1; }
 
 # ---------------- D. sans env + sans terminal → die ----------------------------
-outD="$(env VIGICORTEX_HUB_IP=127.0.0.1 VIGICORTEX_ENROLL_PORT=$ENROLL_PORT \
+outD="$(env VIGICORTEX_CONF="$TMP/agent-absent.conf" \
+  VIGICORTEX_HUB_IP=127.0.0.1 VIGICORTEX_ENROLL_PORT=$ENROLL_PORT \
   VIGICORTEX_GW_PORT=$GW_PORT VIGICORTEX_TTY=/nonexistent \
   bash "$TESTCOPY" 2>&1)"; rcD=$?
 check        "D: die sans terminal"   "$outD" "pas de terminal"

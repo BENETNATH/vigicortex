@@ -204,4 +204,31 @@ python3 "$CLIENT_DIR/alloy/gen_alloy.py" generate "$conf2" \
     exit 1
   }
 
-echo "PASS: HCL généré (journal + 2 fichiers + app + 2 docker) parsé, VALIDÉ (schéma) + gardes sémantiques docker (discovery + keep capsule, pas de cibles par nom) + CHARGÉ par le vrai Alloy + fixtures hostiles (guillemet/backslash path/host/loki_*) échappées et validées"
+# D24 (audit 24/11) : le canal https génère un bloc TLS dans le loki.write —
+# le schéma loki.write d'Alloy v1.22 exige `tls_config { ca_file = … }` ;
+# `tls { ca_crt/ca_path }` est REJETÉ à la validation (« unrecognized block
+# name ») : c'est ce bloc qui décide si les cibles poussent en TLS du tout.
+CA_FIXTURE="$WORK/vc-ca.crt"
+echo "dummy-ca" > "$CA_FIXTURE"
+python3 "$CLIENT_DIR/alloy/gen_alloy.py" generate "$conf" \
+  --host parse-check --loki-url "https://127.0.0.1:8792/loki" \
+  --loki-user u --loki-pass p --loki-ca "$CA_FIXTURE" > "$WORK/tls.hcl" 2> "$WORK/tls.err" \
+  || { echo "FAIL: gen_alloy.py --loki-ca a échoué"; cat "$WORK/tls.err"; exit 1; }
+"$ALLOY_BIN" validate "$WORK/tls.hcl" > "$WORK/tls.val.out" 2> "$WORK/tls.val.err" \
+  || {
+    echo "FAIL: HCL généré avec --loki-ca ne passe pas « alloy validate » (schéma TLS)"
+    echo "      (rappel : le bloc s'appelle tls_config, l'attribut ca_file — pas tls/ca_crt)"
+    cat "$WORK/tls.val.out" "$WORK/tls.val.err"
+    exit 1
+  }
+grep -q 'tls_config' "$WORK/tls.hcl" \
+  || { echo "FAIL: pas de bloc tls_config dans le HCL https"; exit 1; }
+grep -qF "ca_file = \"${CA_FIXTURE}\"" "$WORK/tls.hcl" \
+  || { echo "FAIL: ca_file ne pointe pas sur la CA fournie (--loki-ca)"; exit 1; }
+grep -qE '^\s*tls\s*\{' "$WORK/tls.hcl" \
+  && { echo "FAIL: bloc « tls » (hors schéma Alloy v1.22) présent — ca_crt/ca_path rejetés"; exit 1; }
+# canal http (pas de --loki-ca) : PAS de bloc TLS (backward compatible)
+grep -q 'tls_config\|ca_file' "$WORK/gen.hcl" \
+  && { echo "FAIL: bloc TLS généré sur un canal http (sans --loki-ca) — inattendu"; exit 1; }
+
+echo "PASS: HCL généré (journal + 2 fichiers + app + 2 docker) parsé, VALIDÉ (schéma) + gardes sémantiques docker (discovery + keep capsule, pas de cibles par nom) + CHARGÉ par le vrai Alloy + TLS --loki-ca (tls_config/ca_file validé, absent sur http) + fixtures hostiles (guillemet/backslash path/host/loki_*) échappées et validées"

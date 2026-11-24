@@ -100,7 +100,7 @@ passante labo ~à 0) :
   │                                                                          │
   │ /opt/vigicortex/hub/data/<host>/  : *.latest.json + historique horodaté │
   │ /opt/vigicortex/hub/data/analysis/ : latest.json (analyse structurée)   │
-  │ /opt/vigicortex/hub/vulns/data/    : caches ST + OVAL compacts (16 Mo + │
+  │ /opt/vigicortex/hub/data/_cve/     : caches ST + OVAL compacts (16 Mo + │
   │                                       ~2 Mo/release)                    │
   └──────────────────────────────┬───────────────────────────────────────────┘
                                  │ lecture (digest + analyse hub)
@@ -142,7 +142,7 @@ passante labo ~à 0) :
 | `ports` | collecteur cible (ss, ports écoutants) | 15 min (**push seulement si le contenu a changé**) | `ports.latest.json` | — (stocké, non consommé : analyse/alerte = back-log explicite) |
 | `containers` | collecteur cible (docker ps, ce qui tourne) | 15 min (**push seulement si le contenu a changé**) | `containers.latest.json` | — (stocké, non consommé : entrée du futur palier Trivy D15 ; analyse/alerte = back-log) |
 | `cve` | detect.py (**match natif** ST + OVAL, vercmp par suite) | 15 min | `vuls.latest.json` (+ snapshot change-only, N≈5) | digest, analyseur |
-| `cve-data` | Security Tracker Debian + OVAL Ubuntu (refresh par source) | 24 h | `vulns/data/` (caches compacts, ~16 Mo + ~2 Mo/release) | detect.py |
+| `cve-data` | Security Tracker Debian + OVAL Ubuntu (refresh par source) | 24 h | `data/_cve/` (caches compacts, ~16 Mo + ~2 Mo/release) | detect.py |
 | `analysis` | analyseur (hub) | 15 min | `data/analysis/latest.json` (+ `previous.json`) | veille / acteur (lecture directe) |
 | logs | Alloy | continu | Loki (rétention 7 j) | analyseur (signaux sécurité) / requêtes manuelles |
 
@@ -358,9 +358,10 @@ future-architect/vuls), et `restart: unless-stopped` le relançait en
 backoff. La DB CVE (~15 Go) est téléversée par le serveur **au premier
 scan** (job `detect.py`), pas au boot — serveur mort = aucun download,
 le répertoire de données restait vide (4 Ko).
-- La config requise vit dans le repo : `hub/vulns/config.toml`, installée
+- La config requise vivait dans le repo : `hub/vulns/config.toml`, installée
   par le deploy sur `/data/vigicortex/vuls-data/config.toml` (bind mount →
-  `/vuls/config.toml`), re-copy idempotente à chaque run.
+  `/vuls/config.toml`), re-copy idempotente à chaque run. *(D25 : le fichier
+  et le serveur sont retirés du repo — plus aucune installation.)*
 - `[vuls2] path = "/vuls/vuls.db"` : DB explicitement sur /data (le défaut
   de la bibliothèque vuls2 est le cache utilisateur du conteneur, perdu au
   re-create).
@@ -742,8 +743,11 @@ vigicortex/
 │   ├── README.md              ← runbook ops (déploiement, cibles, sécurité)
 │   ├── hub-deploy.sh          ← déploiement idempotent du hub
 │   ├── test_prereqs.sh
-│   └── systemd/               ← 6 unités hub (enrollment, digest, vulns-detect,
-│                                 vulns-data-refresh, retention, analyse)
+│   └── systemd/               ← 20 unités hub (10 paires service/timer +
+│                                 path reconcile : enrollment,
+│                                 gateway-reconcile, digest, analyse, alert,
+│                                 disk-alert, report-mail, vulns-detect,
+│                                 vulns-data-refresh, retention)
 ├── client/
 │   ├── vigicortex-bootstrap.sh← one-shot auto-portant (régénéré, révisé)
 │   ├── vigicortex-enroll.sh   ← enrollment + config + timers collecteur/sync

@@ -566,10 +566,12 @@ def main(argv=None) -> int:
         return out
 
     def probe(key, url_path):
+        # D24 (audit) : la gateway est en TLS — le probe https est vérifié
+        # contre le CA labo (contexte de _default_probe).
         base = {"loki": args.loki_url,
                 "enrollment": args.enroll_url,
                 "gateway": os.environ.get("VIGICORTEX_GATEWAY_URL",
-                                          "http://127.0.0.1:8792")}[key]
+                                          "https://127.0.0.1:8792")}[key]
         return _default_probe(base.rstrip("/") + url_path)
 
     now_ts = time.time()

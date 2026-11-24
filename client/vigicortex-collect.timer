@@ -2,13 +2,13 @@
 Description=VigiCortex cible — collecteur périodique (toutes les 15 minutes)
 
 [Timer]
-# Premier run 2 min après le boot, puis toutes les 15 min.
-# Persistent=true : si la VM était éteinte au moment d'un run, un rattrapage
-# a lieu au démarrage (pas de lacune de supervision silencieuse).
+# Premier run 2 min après le boot (OnBootSec — le rattrapage au démarrage,
+# c'est lui : il part à CHAQUE boot, éteinte ou non), puis toutes les 15 min.
+# Audit (24/11) : plus de Persistent=true — sans effet sur les timers
+# monotones (OnBootSec/OnUnitActiveSec), il ne rattrape que les OnCalendar.
 OnBootSec=2min
 OnUnitActiveSec=15min
 AccuracySec=1min
-Persistent=true
 
 [Install]
 WantedBy=timers.target

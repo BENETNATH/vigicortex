@@ -29,8 +29,10 @@ def test_build_report_joins_inventory_vulns_state(tmp_path):
             os_data={"os": {"name": "Debian 12", "kernel": "6.1"}, "services": ["nginx", "docker"],
                      "containers": ["nextcloud"], "logs": ["journal"]},
             vuls={"host": "lab-01", "vulns": [
+                # audit D25 (24/11) : fixedState « unfixed » (correctif non
+                # appliqué) — les entrées « fixed » ne sont plus des risques
                 {"id": "CVE-2026-119618", "cvss": 9.8, "package": "apache2",
-                 "installed": "2.4.69", "fixed": "2.4.71", "fixedState": "fixed"},
+                 "installed": "2.4.69", "fixed": "2.4.71", "fixedState": "unfixed"},
                 {"id": "CVE-2026-73857", "package": "libxml2"}]},
             state={"host": "lab-01", "services": [
                 {"name": "nginx", "status": "up", "latency_ms": 12},
@@ -58,6 +60,57 @@ def test_build_report_missing_files_ok(tmp_path):
     assert rep["hosts"]["bare"]["os"]["name"] == "Ubuntu 24"
     assert rep["hosts"]["bare"]["vulns"] == []
     assert rep["hosts"]["bare"]["services"] == []
+
+
+def test_build_report_excludes_fixed_cves(tmp_path):
+    """Audit D25 (24/11) : les CVE « fixed » ne comptent plus comme risques.
+
+    vuls.latest.json porte TOUS les CVE du tracker (matcheur natif) ; le
+    digest ne doit en compter que les non corrigées, sinon une machine à
+    jour affichait des milliers de CVE déjà patchées.
+    """
+    dd = _tmpdir(tmp_path)
+    _mkhost(dd, "up-to-date", vuls={"vulns": [
+        # native : corrigée → exclue (le champ de vérité est classification)
+        {"id": "CVE-FIXED-N", "severity": "high", "package": "a",
+         "classification": "fixed", "fixedState": "fixed"},
+        # native : correctif dispo → conservée
+        {"id": "CVE-UA-N", "severity": "high", "package": "b",
+         "classification": "update-available", "fixedState": "unfixed"},
+        # native : non fixable sur la release → conservée (c'est un état,
+        # pas « corrigé »)
+        {"id": "CVE-UF-N", "severity": "low", "package": "c",
+         "classification": "unfixable-release", "fixedState": "unfixed"},
+        # legacy Vuls sans classification : TOUTES conservées (le flux Vuls
+        # n'écrivait que des CVE non fixées ; son fixedState « fixed »
+        # signifiait « fix disponible », pas « corrigé »)
+        {"id": "CVE-L-1", "severity": "medium", "package": "d",
+         "fixedState": "fixed"},
+        {"id": "CVE-L-2", "severity": "medium", "package": "e",
+         "fixedState": "unfixed"},
+    ]})
+    rep = digest.build_report(dd)
+    ids = {v["id"] for v in rep["hosts"]["up-to-date"]["vulns"]}
+    assert ids == {"CVE-UA-N", "CVE-UF-N", "CVE-L-1", "CVE-L-2"}
+    rc = rep["hosts"]["up-to-date"]["risk_counts"]
+    assert rc["high"] == 1 and rc["low"] == 1 and rc["medium"] == 2
+
+
+def test_diff_fixed_cve_is_not_a_new_risk(tmp_path):
+    """Audit D25 (24/11) : une CVE qui RESSTE « fixed » (ou le devient)
+    n'est pas un « nouveau risque » — c'est ce qui déclenchait le
+    rapport quotidien « Nouveaux risques » à chaque mise à jour du tracker.
+    """
+    dd = _tmpdir(tmp_path)
+    _mkhost(dd, "h", vuls={"vulns": [
+        {"id": "CVE-OLD", "severity": "high", "classification": "update-available"},
+        {"id": "CVE-NEWFIXED", "severity": "critical", "classification": "fixed"},
+    ]})
+    rep = digest.build_report(dd)
+    diff = digest.diff_reports(None, rep)
+    new_ids = {r["id"] for r in diff["new_risks"]}
+    assert "CVE-OLD" in new_ids
+    assert "CVE-NEWFIXED" not in new_ids
 
 
 def test_diff_detects_new_and_gone_risks(tmp_path):

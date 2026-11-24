@@ -183,6 +183,16 @@ def retention_days() -> float:
         return 7.0
 
 
+# Fichiers utiles uniquement à la phase de bootstrap (avant enrôlement) :
+# exclus du manifeste de sync — ils n'ont aucun rôle sur une cible déjà
+# enrôlée, et leur ré-génération (bootstrap) inutilement change la rev de
+# l'arbre. (audit 24/11 : ils étaient poussés vers les cibles enrôlées.)
+_BOOTSTRAP_ONLY_FILES = frozenset({
+    "vigicortex-bootstrap.sh",
+    "regen_bootstrap.py",
+})
+
+
 def _client_tree(client_dir: str) -> dict[str, dict[str, Any]]:
     """Manifeste de l'arbre client : chemin relatif -> {sha256, size, mode}.
 
@@ -190,12 +200,27 @@ def _client_tree(client_dir: str) -> dict[str, dict[str, Any]]:
     sortirait de l'arbre permettrait de servir n'importe quel fichier du
     hub). Les fichiers de test (test_*) ne font pas partie du client
     déployé sur les cibles : exclus du manifeste.
+
+    Audit (24/11) : exclus aussi
+      - ``__pycache__`` / ``*.pyc`` : artefacts de build Python (si python3
+        exécute regen_bootstrap.py ou gen_alloy.py dans l'arbre, les .pyc
+        partaient vers les cibles — fichiers orphelins qui changent de rev
+        sans aucune utilité sur la cible) ;
+      - ``vigicortex-bootstrap.sh`` / ``regen_bootstrap.py`` : fichiers du
+        BOOTSTRAP (phase initiale, embarqués dans le script lui-même). Ils
+        n'ont aucun rôle sur une cible déjà enrôlée — et le bootstrap
+        ré-généré à chaque evolution de l'arbre obligeait chaque cible à
+        ré-télécharger 100 Ko inutiles.
     """
     root = os.path.realpath(client_dir)
     files: dict[str, dict[str, Any]] = {}
     for dirpath, dirnames, filenames in os.walk(root):
+        # ne descend jamais dans les caches Python
+        dirnames[:] = [d for d in dirnames if d != "__pycache__"]
         for name in sorted(filenames):
             if name.startswith("test_"):
+                continue
+            if name.endswith(".pyc") or name in _BOOTSTRAP_ONLY_FILES:
                 continue
             full = os.path.join(dirpath, name)
             if os.path.islink(full) or not os.path.isfile(full):

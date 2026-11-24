@@ -262,6 +262,115 @@ set -e
   && ok "finding#7 : modes valides respectés (755/644)" \
   || bad "finding#7 : modes erronés"
 
+# 7d. audit (24/11) : la convergence NE REDÉMARRE JAMAIS vigicortex-sync.service
+# — le script s'exécute À L'INTÉRIEUR de cette unité oneshot : un restart
+# s'envoierait SIGTERM à lui-même (interruption avant la régénération alloy
+# et le ménage de la staging). Les unités changées sont installées +
+# daemon-reload ; la définition de vigicortex-sync.service s'applique au run
+# suivant. Nécessite root + systemctl (branche convergence) : SKIP sinon.
+# systemctl et install sont MOCKÉS (les appels sont journalisés, les unités
+# écrites dans le bac à sable — jamais dans /etc réel).
+if [[ "$EUID" == "0" ]] && command -v systemctl >/dev/null 2>&1; then
+  sb="$WORK/f7d"; rm -rf "$sb"; mkdir -p "$sb/conf" "$sb/client" "$sb/served" "$sb/etc" "$sb/bin"
+  printf 'HUB=http://127.0.0.1:1\nTOKEN=fake\n' > "$sb/conf/agent.conf"
+  cp "$WORK/manifest.pub" "$sb/conf/client-manifest.pub"
+  printf '[Service]\nType=oneshot\nExecStart=/usr/bin/true\n' > "$sb/served/vigicortex-sync.service"
+  printf '[Service]\nType=oneshot\nExecStart=/usr/bin/true\n' > "$sb/served/vigicortex-collect.service"
+  chmod 644 "$sb/served/vigicortex-sync.service" "$sb/served/vigicortex-collect.service"
+  sha_7d_s="$(sha256sum "$sb/served/vigicortex-sync.service" | awk '{print $1}')"
+  sha_7d_c="$(sha256sum "$sb/served/vigicortex-collect.service" | awk '{print $1}')"
+  size_7d_s="$(stat -c '%s' "$sb/served/vigicortex-sync.service")"
+  size_7d_c="$(stat -c '%s' "$sb/served/vigicortex-collect.service")"
+  printf '{"rev":"unit7d","files":{"vigicortex-sync.service":{"sha256":"%s","size":%s,"mode":"644"},"vigicortex-collect.service":{"sha256":"%s","size":%s,"mode":"644"}}}' \
+    "$sha_7d_s" "$size_7d_s" "$sha_7d_c" "$size_7d_c" > "$sb/manifest.json"
+  sign_json "$sb/manifest.json"
+  SB="$sb" cat > "$sb/bin/systemctl" <<'MOCK7D'
+#!/usr/bin/env bash
+echo "$@" >> "$SB/systemctl.calls"
+exit 0
+MOCK7D
+  SB="$sb" cat > "$sb/bin/install" <<'MOCK7D'
+#!/usr/bin/env bash
+echo "install $*" >> "$SB/install.calls"
+args=("$@")
+src="${args[${#args[@]}-2]}"
+dst="${args[${#args[@]}-1]}"
+case "$dst" in
+  /etc/systemd/system/*) cp -f "$src" "$SB/etc/${dst##*/}" ;;
+  *) cp -f "$src" "$dst" ;;
+esac
+exit 0
+MOCK7D
+  chmod +x "$sb/bin/systemctl" "$sb/bin/install"
+  set +e
+  PATH="$sb/bin:$PATH" MANI="$sb/manifest.json" SERVED="$sb/served" \
+    VIGICORTEX_CONF_DIR="$sb/conf" VIGICORTEX_CLIENT_DIR="$sb/client" \
+    bash "$HERE/vigicortex-sync.sh" > "$sb/sync.out" 2>&1
+  rc7d=$?
+  set -e
+  [[ "$rc7d" -eq 0 ]] && ok "finding#7d : sync avec unités changées exit 0" \
+    || bad "finding#7d : sync exit non-zero (rc=$rc7d : $(tail -1 "$sb/sync.out"))"
+  grep -q '^restart vigicortex-collect' "$sb/systemctl.calls" 2>/dev/null \
+    && ok "finding#7d : vigicortex-collect.service redémarrée (unité tierce)" \
+    || bad "finding#7d : vigicortex-collect.service PAS redémarrée ($(cat "$sb/systemctl.calls" 2>/dev/null | tr '\n' ';'))"
+  ! grep -q 'restart vigicortex-sync' "$sb/systemctl.calls" 2>/dev/null \
+    && ok "finding#7d : JAMAIS de restart de vigicortex-sync.service (pas de SIGTERM à soi-même)" \
+    || bad "finding#7d : vigicortex-sync.service redémarrée — interruption du script en cours"
+  grep -q '^daemon-reload' "$sb/systemctl.calls" 2>/dev/null \
+    && ok "finding#7d : daemon-reload effectué (nouvelle définition chargée)" \
+    || bad "finding#7d : daemon-reload manquant"
+  [[ -f "$sb/etc/vigicortex-sync.service" && -f "$sb/etc/vigicortex-collect.service" ]] \
+    && ok "finding#7d : unités installées (bac à sandbox, pas /etc réel)" \
+    || bad "finding#7d : unités non installées dans le bac à sandbox"
+fi
+
+# 7e. audit (24/11) : le prune NE SUPPRIME PAS les fichiers bootstrap-only
+# (exclus du manifeste PAR DESIGN par enroll._client_tree) — sur le
+# hub-as-client, CLIENT_DIR EST l'arbre source prod : le sync du hub a
+# supprimé vigicortex-bootstrap.sh + regen_bootstrap.py de /opt/vigicortex
+# (vu le 24/11 à 19:26, rebootstrap bloqué en prérequis). Contrôle : un
+# fichier normal sorti de l'arbre doit toujours être pruné.
+sb="$WORK/f7e"; rm -rf "$sb"; mkdir -p "$sb/conf" "$sb/client" "$sb/served"
+printf 'HUB=http://127.0.0.1:1\nTOKEN=fake\n' > "$sb/conf/agent.conf"
+cp "$WORK/manifest.pub" "$sb/conf/client-manifest.pub"
+printf '#!/bin/sh\n# bootstrap\n' > "$sb/client/vigicortex-bootstrap.sh"
+printf 'print(1)\n' > "$sb/client/regen_bootstrap.py"
+printf 'echo gone\n' > "$sb/client/gone.sh"
+sha_7e_b="$(sha256sum "$sb/client/vigicortex-bootstrap.sh" | awk '{print $1}')"
+sha_7e_r="$(sha256sum "$sb/client/regen_bootstrap.py" | awk '{print $1}')"
+sha_7e_g="$(sha256sum "$sb/client/gone.sh" | awk '{print $1}')"
+# l'état porte l'ANCIEN rev (pas celui du manifeste — sinon le sync
+# court-circuite « client à jour » avant le prune/apply)
+printf 'oldrev7e\n%s\t%s\n%s\t%s\n%s\t%s\n' \
+  "$sha_7e_b" "vigicortex-bootstrap.sh" \
+  "$sha_7e_r" "regen_bootstrap.py" \
+  "$sha_7e_g" "gone.sh" > "$sb/conf/client-sync.state"
+printf '#!/bin/sh\necho keep7e\n' > "$sb/served/keep.sh"; chmod 755 "$sb/served/keep.sh"
+sha_7e_k="$(sha256sum "$sb/served/keep.sh" | awk '{print $1}')"
+size_7e_k="$(stat -c '%s' "$sb/served/keep.sh")"
+printf '{"rev":"keep7e","files":{"keep.sh":{"sha256":"%s","size":%s,"mode":"755"}}}' \
+  "$sha_7e_k" "$size_7e_k" > "$sb/manifest.json"
+sign_json "$sb/manifest.json"
+set +e
+MANI="$sb/manifest.json" SERVED="$sb/served" VIGICORTEX_CONF_DIR="$sb/conf" \
+  VIGICORTEX_CLIENT_DIR="$sb/client" bash "$HERE/vigicortex-sync.sh" > "$sb/sync.out" 2>&1
+rc7e=$?
+set -e
+[[ "$rc7e" -eq 0 ]] && ok "finding#7e : sync exit 0 (état ancien + manifeste réduit)" \
+  || bad "finding#7e : sync exit non-zero (rc=$rc7e : $(tail -1 "$sb/sync.out"))"
+[[ -f "$sb/client/vigicortex-bootstrap.sh" ]] \
+  && ok "finding#7e : vigicortex-bootstrap.sh CONSERVÉ (bootstrap-only, jamais pruné)" \
+  || bad "finding#7e : vigicortex-bootstrap.sh SUPPRIMÉ de l'arbre (self-prune hub-as-client)"
+[[ -f "$sb/client/regen_bootstrap.py" ]] \
+  && ok "finding#7e : regen_bootstrap.py CONSERVÉ (bootstrap-only, jamais pruné)" \
+  || bad "finding#7e : regen_bootstrap.py SUPPRIMÉ de l'arbre"
+[[ ! -e "$sb/client/gone.sh" ]] \
+  && ok "finding#7e : gone.sh pruné (contrôle : le prune fonctionne toujours)" \
+  || bad "finding#7e : gone.sh non pruné — le prune est inopérant"
+[[ -f "$sb/client/keep.sh" ]] \
+  && ok "finding#7e : keep.sh appliqué (le manifeste est toujours appliqué)" \
+  || bad "finding#7e : keep.sh non appliqué"
+
 unset PATH; export PATH="$OLDPATH"
 
 # --- S1/S2 : manifeste signé (spec 2026-11-23 client-manifest-signing) -------

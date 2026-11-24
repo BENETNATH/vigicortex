@@ -8,7 +8,6 @@ Description=VigiCortex hub — CVE detection (15 min, aligné sur le push cible)
 [Timer]
 OnBootSec=3min
 OnUnitActiveSec=15min
-Persistent=true
 
 [Install]
 WantedBy=timers.target

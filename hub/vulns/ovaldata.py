@@ -51,11 +51,23 @@ def oval_path(data_dir: str, codename: str) -> str:
 def parse_oval_tree(root, codename: str) -> dict:
     """OVAL XML (racine) → {pkg: {cve: {codename: {sec[, sev]}}}}.
 
-    Trace : definition[reference CVE] → criterion(test_ref) → test →
-    object(+variable nom) et state(evr operation='less than' = fix version).
-    Le nom du paquet est dans une variable (var_ref) ou inline. Seule la
-    branche « version < fix » est fiable ; une CVE sans version de correction
-    est omise (pas de match fiable, cf. bucket undetermined côté ST).
+    Trace : definition[reference CVE] → arborescence de critères
+    (root = le premier <criteria> ENFANT DIRECT de la definition) →
+    criterion(test_ref) → test → object(+variable nom) et
+    state(evr operation='less than' = fix version). Le nom du paquet est
+    dans une variable (var_ref) ou inline. Seule la branche « version < fix »
+    est fiable ; une CVE sans version de correction est omise (pas de match
+    fiable, cf. bucket undetermined côté ST).
+
+    audit (durcissement du parseur) : l'arborescence est PARCOURUE, plus
+    aplatie. La parité de négation est portée sur chaque feuille : un
+    criterion (ou un sous-<criteria>) portant negate="true" inverse TOUTES
+    ses feuilles — « not (version < fix) » = « déjà corrigé », qui n'est
+    PAS une condition de vulnérabilité. Une feuille non négative est une
+    condition valide quelle que soit la structure : sous AND elle est
+    REQUISE, sous OR elle est une des voies menant à la vulnérabilité.
+    Une definition sans <criteria> racine (ex. inventory/patch sans arbre)
+    est omise.
 
     audit HAUT-5 : le `<severity value="…"/>` du `<metadata>` de la
     definition est porté en `sev` (absent si la definition n'en a pas —
@@ -71,24 +83,29 @@ def parse_oval_tree(root, codename: str) -> dict:
     var_by_id = {v.get("id"): v for v in _children("variables")}
     defs = _children("definitions")
 
-    def var_val(ref):
+    def var_vals(ref):
+        # Audit (24/11) : un <constant_variable> peut porter PLUSIEURS
+        # <value> (un avis USN qui touche plusieurs paquets) — tous sont
+        # retournés (le next() initial ne gardait que le 1er).
         if not ref:
-            return None
+            return []
         v = var_by_id.get(ref)
         if v is None:
-            return None
-        c = next((c for c in v if _local(c.tag) == "value"), None)
-        return (c.text or "").strip() if c is not None else None
+            return []
+        return [(c.text or "").strip()
+                for c in v if _local(c.tag) == "value" and (c.text or "").strip()]
 
     compact: dict = {}
     for d in defs:
-        ref = next((r for r in d.iter()
-                    if _local(r.tag) == "reference"
-                    and r.get("source") == "CVE"), None)
-        if ref is None:
-            continue
-        cve = ref.get("ref_id")
-        if not cve:
+        # Audit (24/11) : un avis USN regroupe souvent PLUSIEURS CVE —
+        # toutes les <reference source="CVE"> sont retenues (le next()
+        # initial ne gardait que la 1re, perdant les autres).
+        cves = sorted({r.get("ref_id")
+                       for r in d.iter()
+                       if _local(r.tag) == "reference"
+                       and r.get("source") == "CVE"
+                       and r.get("ref_id")})
+        if not cves:
             continue
         # audit HAUT-5 : <severity value="…"/> porté par le <metadata>
         # (absent sur certaines definitions → None)
@@ -98,9 +115,35 @@ def parse_oval_tree(root, codename: str) -> dict:
             se = next((c for c in md if _local(c.tag) == "severity"), None)
             if se is not None:
                 sev = (se.get("value") or "").strip() or None
-        for cri in d.iter():
-            if _local(cri.tag) != "criterion":
-                continue
+        # Parcours de l'arborescence des critères (AND/OR/negate — voir
+        # docstring) : seules les feuilles NON négatives sont des
+        # conditions de vulnérabilité candidates.
+        root_c = next((c for c in d if _local(c.tag) == "criteria"), None)
+        if root_c is None:
+            continue
+        conds: list = []
+
+        def _walk(node, negated: bool) -> None:
+            for child in node:
+                tag = _local(child.tag)
+                n = negated
+                if (child.get("negate") or "false").lower() == "true":
+                    n = not n
+                if tag == "criterion":
+                    # une feuille négative est une condition INVERTEE
+                    # (ex. « not (version < fix) » = déjà corrigé) : omise
+                    if not n:
+                        conds.append(child)
+                elif tag == "criteria":
+                    # opérateur (AND par défaut / OR) : les deux structures
+                    # conservent chaque feuille non négative (AND : requise,
+                    # OR : alternative valide) — seule la négation change.
+                    # n est local : la négation d'un enfant ne se propage
+                    # PAS aux frères (parité par chemin racine → feuille).
+                    _walk(child, n)
+
+        _walk(root_c, False)
+        for cri in conds:
             tst = test_by_id.get(cri.get("test_ref"))
             if tst is None:
                 continue
@@ -112,17 +155,22 @@ def parse_oval_tree(root, codename: str) -> dict:
             ste = state_by_id.get(sc.get("state_ref"))
             if obj is None or ste is None:
                 continue
-            name = None
+            # Nom(s) du paquet : attribut linux-package, ou <name> (attribut
+            # ou variable — une variable peut LISTER PLUSIEURS paquets ;
+            # audit 24/11 : var_vals remplace var_val, tous sont retenus)
+            names: list = []
             for c in obj:
                 if _local(c.tag) == "linux-package":
-                    name = c.get("name")
+                    names = [c.get("name") or ""]
                     break
-            if name is None:
+            if not names:
                 for c in obj:
                     if _local(c.tag) == "name":
-                        name = c.get("name") or var_val(c.get("var_ref"))
+                        names = ([c.get("name")] if c.get("name")
+                                 else var_vals(c.get("var_ref")))
                         break
-            if not name:
+            names = [n for n in names if n]
+            if not names:
                 continue
             sec = None
             for c in ste:
@@ -134,8 +182,12 @@ def parse_oval_tree(root, codename: str) -> dict:
             entry = {"sec": sec}
             if sev is not None:
                 entry["sev"] = sev
-            compact.setdefault(name, {}).setdefault(cve, {}).setdefault(
-                codename, entry)
+            # la même condition s'applique à tous les paquets de l'objet ET
+            # à toutes les CVE de l'avis (USN multi-CVE — audit 24/11)
+            for name in names:
+                for cve in cves:
+                    compact.setdefault(name, {}).setdefault(cve, {}).setdefault(
+                        codename, entry)
     return compact
 
 
@@ -169,7 +221,7 @@ def _atomic_write_json(path: str, obj) -> None:
 def _fetch_default(codename: str, timeout_s: int = _FETCH_TIMEOUT_S):
     """Télécharge + décompresse + parse l'OVAL (défaut, réseau)."""
     req = urllib.request.Request(
-        OVAL_URLS[codename], headers={"User-Agent": "watchtower-cve/1.0"})
+        OVAL_URLS[codename], headers={"User-Agent": "vigicortex-cve/1.0"})
     with urllib.request.urlopen(req, timeout=timeout_s) as r:
         return ET.fromstring(bz2.decompress(r.read()))
 

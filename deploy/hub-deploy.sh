@@ -137,15 +137,19 @@ if [[ -d "$WT_HOME/.git" ]]; then
   # --ff-only. On les restaure avant le pull ; l'étape 5 les recâble
   # immédiatement après (le CA et la clé privée vivent HORS git, dans
   # hub/tls/).
-  if [[ -d "$WT_HOME/hub/tls" ]]; then
-    gitrun -C "$WT_HOME" checkout -- client/vigicortex-ca.crt client/client-manifest.pub client/vigicortex-bootstrap.sh 2>/dev/null || true
-  fi
   # Hors réseau si déjà synchronisé (le cutover fetch+reset avant hub-deploy
   # ; un pull inutile réclamerait des credentials à l'user système).
+  # Audit (24/11) : le checkout des fichiers sales (CA/pubkey/bootstrap)
+  # n'a de sens QUE si un pull va vraiment se produire — il restaure les
+  # fichiers câblés à l'état du repo (placeholder CA/placeholder pubkey)
+  # pour un instant, même quand HEAD == origin/main (le repo est à jour,
+  # rien ne doit bouger : l'étape 5 recâblerait, mais en attendant le hub
+  # servirait brièvement des fichiers invalides).
   if git -c safe.directory="$WT_HOME" -C "$WT_HOME" rev-parse --verify -q refs/remotes/origin/main >/dev/null 2>&1 \
      && [[ "$(git -c safe.directory="$WT_HOME" -C "$WT_HOME" rev-parse HEAD)" == "$(git -c safe.directory="$WT_HOME" -C "$WT_HOME" rev-parse refs/remotes/origin/main)" ]]; then
     log "sources déjà à jour (HEAD == origin/main, hors réseau)"
   else
+    gitrun -C "$WT_HOME" checkout -- client/vigicortex-ca.crt client/client-manifest.pub client/vigicortex-bootstrap.sh 2>/dev/null || true
     gitrun -C "$WT_HOME" pull --ff-only
   fi
 else
@@ -229,6 +233,37 @@ if [[ ! -f "$TLS_DIR/vc-ca.key" || ! -f "$TLS_DIR/vc-hub.key" ]] \
 fi
 chmod 600 "$TLS_DIR/vc-ca.key" "$TLS_DIR/vc-hub.key"
 chmod 644 "$TLS_DIR/vc-ca.crt" "$TLS_DIR/vc-hub.crt"
+# D24 (audit) : la gateway nginx (8792) est en TLS — certificat signé par le
+# CA labo (SAN = IP du hub + hostname + 127.0.0.1 : les cibles poussent à
+# l'IP labo, le shipper hub-as-client à 127.0.0.1). Il vit dans
+# hub/gateway/tls/ (monté :ro par docker-compose sur /etc/nginx/tls) —
+# jamais dans git. Sans lui, nginx est en crash-loop (BIO_new_file KO).
+GW_TLS_DIR="$WT_HOME/hub/gateway/tls"
+gw_sans_ok() {
+  openssl x509 -in "$GW_TLS_DIR/vc-gw.crt" -noout -text 2>/dev/null | grep -q "$1[[:space:]]*$"
+}
+if [[ ! -f "$GW_TLS_DIR/vc-gw.key" ]] \
+   || ! gw_sans_ok "IP Address:$HUB_IP" \
+   || ! gw_sans_ok "DNS:$HUB_HOST" \
+   || ! gw_sans_ok "IP Address:127.0.0.1"; then
+  mkdir -p "$GW_TLS_DIR"
+  openssl req -newkey rsa:2048 -nodes \
+    -keyout "$GW_TLS_DIR/vc-gw.key" -out "$GW_TLS_DIR/vc-gw.csr" \
+    -subj "/CN=$HUB_HOST" >/dev/null 2>&1 \
+    || die "génération du CSR gateway échouée (openssl)"
+  openssl x509 -req -in "$GW_TLS_DIR/vc-gw.csr" -CA "$TLS_DIR/vc-ca.crt" \
+    -CAkey "$TLS_DIR/vc-ca.key" -CAcreateserial -out "$GW_TLS_DIR/vc-gw.crt" \
+    -days 825 \
+    -extfile <(printf '[v3]\nsubjectAltName = IP:%s,DNS:%s,IP:127.0.0.1\n' \
+      "$HUB_IP" "$HUB_HOST") \
+    -extensions v3 >/dev/null 2>&1 \
+    || die "signature du certificat gateway échouée (CA labo : $TLS_DIR)"
+  rm -f "$GW_TLS_DIR/vc-gw.csr"
+  log "D24 : certificat gateway généré (hub/gateway/tls/, SAN $HUB_IP / $HUB_HOST / 127.0.0.1, signé par le CA labo)"
+fi
+chmod 600 "$GW_TLS_DIR/vc-gw.key"
+chmod 644 "$GW_TLS_DIR/vc-gw.crt"
+chown -R "$WT_USER:$WT_USER" "$GW_TLS_DIR" 2>/dev/null || true
 # Dossier lisible par le groupe (l'acteur vérifie le CA sans voir les clés 600).
 chmod 750 "$TLS_DIR"
 # L'enrollment (User=vigicortex) lit clé + cert + clé de manifeste : un
@@ -300,6 +335,12 @@ if [[ -f "$MANIFEST_KEY" ]]; then
   fi
   rm -f "$PUB_TMP"
 fi
+# Audit (24/11) : ce bloc tourne EN ROOT (cp du CA, écriture de la pubkey,
+# regen_bootstrap.py) : l'arbre client porte alors des fichiers root:root
+# (bootstrap régénéré, vigicortex-ca.crt, client-manifest.pub, __pycache__).
+# L'enrollment (User=vigicortex) et les cibles (sync) doivent lire/copier
+# librement l'arbre : on ramène tout à vigicortex.
+chown -R "$WT_USER:$WT_USER" "$WT_HOME/client" 2>/dev/null || true
 
 # ---- gateway (spec 2026-11-23 gateway-log-hardening, option A) -------------
 # La protection du /loki est en DEUX COUCHES :
@@ -366,6 +407,15 @@ fi
 if [[ ! -f "gateway/.reconcile-state.json" ]]; then
   printf '{}\n' > "gateway/.reconcile-state.json"
 fi
+# Trigger du reconcile (path unit) : doit EXISTER et appartenir à l'app
+# non-root (vigicortex) pour que l'écriture d'approve/revoke passe sous
+# ProtectSystem=strict (ReadWritePaths fichier, unité enrollment) — un
+# fichier root-owned ou absent rendrait le trigger mort au vif.
+if [[ ! -f "gateway/.reconcile-trigger" ]]; then
+  : > "gateway/.reconcile-trigger"
+fi
+chown "$WT_USER:$WT_USER" "gateway/.reconcile-trigger"
+chmod 600 "gateway/.reconcile-trigger"
 chmod 640 "gateway/htpasswd_source"
 chmod 644 "gateway/allowlist.conf" "gateway/.reconcile-state.json"
 
@@ -378,7 +428,10 @@ chmod 644 "gateway/allowlist.conf" "gateway/.reconcile-state.json"
   echo "# (la cible ne parle qu'à l'enrollment + à la gateway /loki ;)"
   echo "#  le reste du hub est 127.0.0.1 local, jamais dans ces secrets)"
   echo "VIGICORTEX_HUB=https://$HUB_IP:8790"
-  echo "VIGICORTEX_LOKI_URL=http://$HUB_IP:8792/loki"
+  # D24 (audit) : gateway en TLS — vérifiée contre la CA épinglée côté cible
+  # (/etc/vigicortex/ca.crt, posée par le bootstrap).
+  echo "VIGICORTEX_LOKI_URL=https://$HUB_IP:8792/loki"
+  echo "VIGICORTEX_LOKI_CA=/etc/vigicortex/ca.crt"
   echo "VIGICORTEX_LOKI_USER=vuls"
   echo "VIGICORTEX_LOKI_PASS=$GW_PASS_EFFECTIF"
 } > "$SECRETS_FILE"
@@ -470,7 +523,7 @@ if [[ "$IS_ROOT" == "1" ]]; then
   install -m 644 "$WT_HOME/deploy/systemd/vigicortex-gateway-reconcile.service" /etc/systemd/system/
   install -m 644 "$WT_HOME/deploy/systemd/vigicortex-gateway-reconcile.path" /etc/systemd/system/
   install -m 644 "$WT_HOME/deploy/systemd/vigicortex-gateway-reconcile.timer" /etc/systemd/system/
-  chown -R "$WT_USER:$WT_USER" "$WT_HOME/hub/data" "$WT_HOME/hub/enrollment/.venv" "$WT_HOME/hub/tls" "$WT_HOME/hub/admin-secret.env" "$WT_HOME/hub/gateway"
+  chown -R "$WT_USER:$WT_USER" "$WT_HOME/hub/data/" "$WT_HOME/hub/enrollment/.venv" "$WT_HOME/hub/tls" "$WT_HOME/hub/admin-secret.env" "$WT_HOME/hub/gateway"
   systemctl daemon-reload
   systemctl enable --now vigicortex-enrollment.service
   systemctl enable --now vigicortex-gateway-reconcile.path
@@ -515,7 +568,10 @@ if [[ "$IS_ROOT" == "1" ]]; then
 else
   log "smoke: enrollment ignoré (mode non-root, service systemd non actif)"
 fi
-code="$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8792/loki/loki/api/v1/push)"
+# D24 (audit) : la gateway est en TLS — le smoke vérifie CONTRE LE CA LABO
+# (jamais de -k ; le certificat gateway est signé par ce CA, SAN = hostname
+# du hub + IP labo + 127.0.0.1).
+code="$(curl -s -o /dev/null -w '%{http_code}' --cacert "$WT_HOME/hub/tls/vc-ca.crt" -X POST https://127.0.0.1:8792/loki/loki/api/v1/push)"
 [[ "$code" == "401" ]] && log "smoke: gateway OK (401 sans creds, /loki)" || { log "smoke: gateway KO (reçu $code)"; fail=1; }
 # Auth RÉELLE avec le seed (mot de passe jamais affiché) : le hash $6$ du
 # seed doit vérifier dans le VRAI nginx — un sha512_crypt non conforme
@@ -531,10 +587,10 @@ code="$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8792/lok
 # binaire loki 3.4.0 (push 204 + line interrogeable via query_range) ;
 # c'est aussi le format envoyé par les cibles (Alloy loki.write HTTP).
 TS_NS="$(date +%s)000000000"
-code_seed="$(curl -s -o /dev/null -w '%{http_code}' -u "vuls:$GW_PASS_EFFECTIF" -X POST \
+code_seed="$(curl -s -o /dev/null -w '%{http_code}' --cacert "$WT_HOME/hub/tls/vc-ca.crt" -u "vuls:$GW_PASS_EFFECTIF" -X POST \
   -H 'Content-Type: application/json' \
   -d "{\"streams\":[{\"stream\":{\"job\":\"vc-gateway-smoke\"},\"values\":[[\"$TS_NS\",\"gateway-smoke-ok\"]]}]}" \
-  http://127.0.0.1:8792/loki/loki/api/v1/push)"
+  https://127.0.0.1:8792/loki/loki/api/v1/push)"
 [[ "$code_seed" == "204" ]] && log "smoke: gateway auth OK (seed \$6\$ accepté, push 204)" \
   || { log "smoke: gateway auth KO (reçu $code_seed au lieu de 204)"; fail=1; }
 curl -fsS http://127.0.0.1:8794/ready >/dev/null 2>&1 \
@@ -565,9 +621,10 @@ $(printf '━%.0s' $(seq 1 60))
    https://$HUB_IP:8790  enrollment / ingestion (TLS — CA labo épinglée
                          côté cible ; routes admin : header
                          X-VigiCortex-Admin + loopback du hub)
-   http://$HUB_IP:8792   gateway cibles — /loki, deux couches : allowlist IP
-                          (cibles approuvées, résolues par le reconcile gateway)
-                          + basic auth par cible (\$6\$)
+   https://$HUB_IP:8792   gateway cibles — /loki, deux couches : allowlist IP
+                          (cibles approuvées, résolues par le reconcile
+                          gateway) + basic auth par cible (\$6\$), le tout en
+                          TLS (D24 — audit : CA labo, vérifiée côté cible)
  Local hub :
    127.0.0.1:8794 loki
  Secrets (600, hors git) :

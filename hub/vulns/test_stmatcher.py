@@ -272,3 +272,31 @@ def test_ubuntu_wrong_codename_no_match():
 def test_ubuntu_package_not_in_oval_no_vulns():
     scan = _scan_ubuntu([{"name": "somepkg", "version": "1.0-1", "arch": "amd64"}])
     assert stmatcher.match_ubuntu(scan, OVAL_COMPACT, "noble") == []
+
+
+def test_to_normalized_fixedstate_semantics():
+    """Audit D25 (24/11) : fixedState en sémantique Vuls.
+
+    « fixed » = le correctif est APPLIQUÉ (classification == fixed).
+    « unfixed » = tout le reste (update-available : correctif dispo mais
+    non appliqué ; unfixable-release ; unfixed …). L'ancienne version
+    posait « fixed » sur update-available — l'inverse.
+    """
+    vulns = [
+        {"id": "CVE-F", "package": "a", "classification": "fixed"},
+        {"id": "CVE-UA", "package": "b", "classification": "update-available"},
+        {"id": "CVE-UF", "package": "c", "classification": "unfixable-release"},
+        {"id": "CVE-WF", "package": "d", "classification": "debian-wont-fix"},
+        {"id": "CVE-U", "package": "e", "classification": "unfixed"},
+    ]
+    norm = stmatcher.to_normalized("h", vulns)
+    by_id = {v["id"]: v["fixedState"] for v in norm["vulns"]}
+    assert by_id == {
+        "CVE-F": "fixed",
+        "CVE-UA": "unfixed",
+        "CVE-UF": "unfixed",
+        "CVE-WF": "unfixed",
+        "CVE-U": "unfixed",
+    }
+    # le champ de vérité (classification) est conservé tel quel
+    assert all(v["classification"] for v in norm["vulns"])

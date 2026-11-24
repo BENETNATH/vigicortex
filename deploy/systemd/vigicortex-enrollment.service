@@ -55,6 +55,13 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/opt/vigicortex/hub/data
+# Le trigger du reconcile gateway (path unit) : l'app (non-root) l'écrit à
+# chaque approve/revoke — sous ProtectSystem=strict, ce chemin doit être
+# explicitement en lecture/écriture, sinon l'écriture échoue (avalée par
+# l'except OSError du code) et le path unit ne se déclenche jamais
+# (audit bloquant : convergence de l'allowlist reportée à 5 min au lieu
+# de l'instant). Le fichier est créé 600 vigicortex par hub-deploy.sh.
+ReadWritePaths=/opt/vigicortex/hub/gateway/.reconcile-trigger
 
 [Install]
 WantedBy=multi-user.target

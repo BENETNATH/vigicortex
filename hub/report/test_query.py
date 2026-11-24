@@ -25,7 +25,9 @@ def test_local_match(tmp_path):
     _host(tmp_path, "lab-a", vulns=[
         {"id": "CVE-2024-1111", "cvss": 9.8, "severity": "critical",
          "package": "curl", "installed": "7.88.1-1", "fixed": "7.88.1-2",
-         "fixedState": "fixed"},
+         # audit D25 (24/11) : « unfixed » — un hôte corrigé (fixedState
+         # « fixed ») ne doit plus être signalé « touché » par query
+         "fixedState": "unfixed"},
     ])
     _host(tmp_path, "lab-b", vulns=[
         {"id": "CVE-2024-2222", "cvss": 5.0, "severity": "medium",
@@ -141,7 +143,7 @@ def test_query_imports_urllib_parse_explicit():
 def test_epss_enrichment_best_effort(tmp_path):
     _host(tmp_path, "lab-a", vulns=[
         {"id": "CVE-2024-1111", "cvss": 9.8, "severity": "critical",
-         "package": "curl", "installed": "1", "fixed": "2", "fixedState": "fixed"},
+         "package": "curl", "installed": "1", "fixed": "2", "fixedState": "unfixed"},
     ])
     dd = os.path.join(str(tmp_path), "data")
     res = query.query(dd, "CVE-2024-1111", fetch_osv_fn=lambda c: None,

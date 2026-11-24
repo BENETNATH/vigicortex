@@ -134,9 +134,15 @@ def _file_block(name, paths, app):
     )
 
 
-def generate_alloy(sources, host, loki_url, loki_user, loki_pass):
+def generate_alloy(sources, host, loki_url, loki_user, loki_pass,
+                   loki_ca=None):
     """Génère la config Alloy HCL : journal + fichiers (par app) + docker
-    (discovery + keep) + write."""
+    (discovery + keep) + write.
+
+    D24 (audit) : `loki_ca` — chemin du certificat racine du hub ; fourni,
+    le bloc endpoint du write porte un `tls_config { ca_file = … }` (la gateway est
+    en https : les credentials basic auth ne transitent plus en clair).
+    """
     blocks = []
 
     if any(s['kind'] == 'journal' for s in sources):
@@ -223,6 +229,15 @@ def generate_alloy(sources, host, loki_url, loki_user, loki_pass):
             '}\n' % (names, _hcl_str(host))
         )
 
+    tls_block = ''
+    if loki_ca:
+        # schéma officiel loki.write (Alloy v1.22) : bloc `tls_config`,
+        # attribut `ca_file` (pas `tls { ca_crt }` — rejeté à la charge).
+        tls_block = (
+            '    tls_config {\n'
+            '      ca_file = "%s"\n'
+            '    }\n' % _hcl_str(loki_ca)
+        )
     blocks.append(
         'loki.write "hub" {\n'
         '  endpoint {\n'
@@ -230,11 +245,12 @@ def generate_alloy(sources, host, loki_url, loki_user, loki_pass):
         '    basic_auth {\n'
         '      username = "%s"\n'
         '      password = "%s"\n'
-        '    }\n'
-        '  }\n'
+        '    }\n' % (_hcl_str(loki_url), _hcl_str(loki_user),
+                     _hcl_str(loki_pass))
+        + tls_block
+        + '  }\n'
         '  external_labels = { host = "%s" }\n'
-        '}\n' % (_hcl_str(loki_url), _hcl_str(loki_user),
-                _hcl_str(loki_pass), _hcl_str(host))
+        '}\n' % _hcl_str(host)
     )
 
     return '\n'.join(blocks)
@@ -255,6 +271,9 @@ def main():
     p_gen.add_argument('--loki-url', required=True)
     p_gen.add_argument('--loki-user', default='')
     p_gen.add_argument('--loki-pass', default='')
+    p_gen.add_argument('--loki-ca', default=None,
+                       help='chemin du certificat racine du hub '
+                            '(gateway https — D24)')
 
     args = parser.parse_args()
     with open(args.conf, encoding='utf-8') as f:
@@ -268,7 +287,8 @@ def main():
         print(json.dumps(sources, separators=(',', ':')))
     else:
         print(generate_alloy(sources, args.host, args.loki_url,
-                             args.loki_user, args.loki_pass))
+                             args.loki_user, args.loki_pass,
+                             loki_ca=args.loki_ca))
 
 
 if __name__ == '__main__':

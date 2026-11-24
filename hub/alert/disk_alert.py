@@ -448,8 +448,16 @@ def run(data_dir: str, dry_run: bool = False, smtp_send_fn=None,
     # Métriques : une cible non évaluée (metrics muets > 1 h) ne produit
     # PAS de levée — le silence est tranché par la ligne push: de la veille
     # ; une cible RETIRÉE (plus de dossier) est levée.
+    # Audit (24/11) : cleared_keys collecte EXACTEMENT les clés notifiées —
+    # le nettoyage d'état ne purge que celles-là. L'ancienne version purgeait
+    # cleared_set(tracked, cur_map) (TOUTES les clés absentes de cur_map) :
+    # si une autre levée/critique partait dans le même run, l'état de la
+    # cible muette (pas notifiée) était supprimé sans notification — la
+    # levée réelle, des semaines plus tard, partait sans « levée » car
+    # l'alerte n'était plus suivie.
     tracked = set(delivered) | set(pending)
     cleared = []
+    cleared_keys = set()
     for k in sorted(tracked):
         if k in cur_map:
             continue
@@ -460,6 +468,7 @@ def run(data_dir: str, dry_run: bool = False, smtp_send_fn=None,
                 cleared.append({"host": host, "what": _metric_what(ident),
                                 "level": rec.get("level"),
                                 "was": _was_from_state(rec), "kind": "santé"})
+                cleared_keys.add(k)
             continue
         rec = delivered.get(k) or pending.get(k) or {}
         cleared.append({"host": host,
@@ -468,6 +477,7 @@ def run(data_dir: str, dry_run: bool = False, smtp_send_fn=None,
                         "level": rec.get("level"),
                         "was": _was_from_state(rec),
                         "kind": ("santé" if ident in _METRIC_IDS else "disque")})
+        cleared_keys.add(k)
 
     if not to_alert and not cleared:
         if not dry_run and (delivered or pending):
@@ -518,7 +528,7 @@ def run(data_dir: str, dry_run: bool = False, smtp_send_fn=None,
                                 "detail": detail, "ts": now}
                 pending.pop(k, None)
                 gate.record_delivered(data_dir, k, via, "direct", now)
-            for k in cleared_set(tracked, cur_map):
+            for k in cleared_keys:
                 delivered.pop(k, None)
                 pending.pop(k, None)
             print(f"disk_alert : {len(criticals)} alerte(s) critique(s) + {len(cleared)} levée(s) "
@@ -537,12 +547,6 @@ def run(data_dir: str, dry_run: bool = False, smtp_send_fn=None,
                   f"en attente (email+Matrix down), retry au run suivant")
     save_state(data_dir, state)
     return 0
-
-
-def cleared_set(tracked, cur_map) -> set:
-    """Clés suivies qui ne sont plus au-dessus du seuil (à retirer de l'état
-    une fois la levée livrée)."""
-    return {k for k in tracked if k not in cur_map}
 
 
 def main(argv=None) -> int:

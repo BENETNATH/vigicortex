@@ -12,7 +12,7 @@ WorkingDirectory=/opt/vigicortex/hub
 # Le rapport JSON (state of the art) est stocké pour l'acteur Hermes ;
 # la baseline (diffs) est persistée dans data/_last_report.json.
 ExecStart=/opt/vigicortex/hub/enrollment/.venv/bin/python /opt/vigicortex/hub/digest/digest.py run --data-dir /opt/vigicortex/hub/data
-StandardOutput=append:/opt/vigicortex/hub/data/digest-latest.json
+StandardOutput=file:/opt/vigicortex/hub/data/digest-latest.json
 StandardError=journal
 NoNewPrivileges=true
 PrivateTmp=true

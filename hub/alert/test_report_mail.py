@@ -247,3 +247,51 @@ def test_scenario_T_T1h_T2h_mail_notable(tmp_path, monkeypatch, capsys):
     mail_bl2 = json.load(open(os.path.join(dd, "_last_mail_report.json")))
     assert {v["id"] for v in mail_bl2["hosts"]["vm-x"]["vulns"]} == \
         {"CVE-2026-0001", "CVE-2026-0002"}
+
+
+# ------------------------------------------------- D32 capacité (audit) ----
+def test_mail_baseline_contains_capacity(tmp_path, monkeypatch):
+    """D32 (audit bloquant) : report_mail.run attache les prévisions de
+    capacité à la baseline persistée — sans attach_capacity,
+    new_capacity_alerts est toujours vide au diff suivant et la capacité
+    n'entraîne jamais le rapport quotidien."""
+    hdir = tmp_path / "vm-x"
+    hdir.mkdir()
+    (hdir / "disk.latest.json").write_text(json.dumps(
+        {"host": "vm-x", "disks": [
+            {"fs": "/dev/sda1", "mount": "/", "size_kb": 100000,
+             "used_kb": 85000, "avail_kb": 15000, "use_pct": 85}]}))
+    monkeypatch.setattr(
+        digest, "capacity_etas",
+        lambda samples: {"vm-x|/": {"warn_days": 3.0, "crit_days": 1.0,
+                                    "rate": 0.4}})
+    assert report_mail.run(str(tmp_path), always=True) == 0
+    baseline = json.load(open(os.path.join(str(tmp_path),
+                                           "_last_mail_report.json")))
+    caps = (baseline.get("hosts", {}).get("vm-x") or {}).get("capacity")
+    assert caps and caps[0]["mount"] == "/" and caps[0]["warn_days"] == 3.0
+
+
+def test_notable_capacity_alert_stages_report(tmp_path, monkeypatch):
+    """D32 : une prévision qui franchit le seuil d'alerte est NOTABLE —
+    le rapport quotidien est stagié (la clé capacity doit être dans les
+    deux côtés du diff, d'où attach_capacity)."""
+    hdir = tmp_path / "vm-x"
+    hdir.mkdir()
+    disk = {"host": "vm-x", "disks": [
+        {"fs": "/dev/sda1", "mount": "/", "size_kb": 100000,
+         "used_kb": 70000, "avail_kb": 30000, "use_pct": 70}]}
+    (hdir / "disk.latest.json").write_text(json.dumps(disk))
+    # baseline « sans » alerte capacité (prévision loin du seuil)
+    with open(os.path.join(str(tmp_path), "_last_mail_report.json"), "w") as f:
+        json.dump({"hosts": {"vm-x": {"capacity": [
+            {"mount": "/", "warn_days": 40.0, "crit_days": 30.0,
+             "rate": 0.1}]}}}, f)
+    # courant : la prévision franchit le seuil d'alerte
+    monkeypatch.setattr(
+        digest, "capacity_etas",
+        lambda samples: {"vm-x|/": {"warn_days": 5.0, "crit_days": 2.0,
+                                    "rate": 2.0}})
+    assert report_mail.run(str(tmp_path)) == 0
+    items = gate.list_pending(str(tmp_path))
+    assert len(items) == 1 and items[0]["kind"] == "report"

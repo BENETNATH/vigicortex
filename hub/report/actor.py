@@ -138,7 +138,10 @@ def fr_report(data_dir: str) -> str:
     du digest horaire : l'acteur produit le rapport quotidien, et un diff
     contre la baseline horaire du digest s'annulerait (run horaire vs
     quotidien)."""
-    curr = digest.inject_hub(digest.build_report(data_dir))
+    # attach_capacity (D32) : le diff doit voir les prévisions (sinon
+    # new_capacity_alerts est toujours vide — audit bloquant D29/D32).
+    curr = digest.attach_capacity(
+        digest.inject_hub(digest.build_report(data_dir)), data_dir)
     last = digest._read_json(os.path.join(data_dir, digest.MAIL_LAST_REPORT_REL))
     diff = digest.diff_reports(last, curr) if last else None
 
@@ -174,11 +177,21 @@ def fr_report(data_dir: str) -> str:
                          f"à {a.get('use_pct')}% ({free} libres)")
         for a in diff.get("cleared_disk_alerts") or []:
             lines.append(f"  DISQUE ok : {a.get('host')}:{a.get('mount')} de nouveau sous le seuil")
+        for c in diff.get("reboot_changes") or []:
+            if c.get("to"):
+                lines.append(f"  REBOOT {c.get('host')}: requis (correctifs non actifs)")
+            else:
+                lines.append(f"  REBOOT {c.get('host')}: effectué (plus requis)")
+        for a in diff.get("new_capacity_alerts") or []:
+            lines.append(f"  CAPACITÉ {a.get('host')}:{a.get('mount')} → 85 % dans "
+                         f"~{a.get('warn_days', 0):.0f} j ({a.get('rate')} %/j, "
+                         f"95 % dans ~{a.get('crit_days', 0):.0f} j)")
         if diff.get("gone_risks"):
             lines.append(f"  {len(diff['gone_risks'])} risque(s) disparu(s) (corrigés ou non remontés).")
         if not nr and not diff.get("state_changes") and not diff.get("new_hosts") \
                 and not diff.get("gone_hosts") and not diff.get("gone_risks") \
-                and not diff.get("new_disk_alerts") and not diff.get("cleared_disk_alerts"):
+                and not diff.get("new_disk_alerts") and not diff.get("cleared_disk_alerts") \
+                and not diff.get("reboot_changes") and not diff.get("new_capacity_alerts"):
             lines.append("  aucun changement depuis le dernier rapport.")
         if diff.get("new_hosts"):
             lines.append(f"  nouveaux hosts : {', '.join(diff['new_hosts'])}")
@@ -219,8 +232,11 @@ def run_report(data_dir: str) -> str:
     idempotent pour un cron."""
     text = fr_report(data_dir)
     # MÊME rapport que celui affiché (hub inclus) : la baseline persistée doit
-    # rester comparable au prochain diff (acteur).
-    curr = digest.inject_hub(digest.build_report(data_dir))
+    # rester comparable au prochain diff (acteur) — prévisions incluses
+    # (attach_capacity, D32), sinon le diff suivant ne verrait pas la
+    # capacité (audit bloquant D29/D32).
+    curr = digest.attach_capacity(
+        digest.inject_hub(digest.build_report(data_dir)), data_dir)
     # Écriture atomique (audit MOYEN-12) — jamais de fichier partiel visible
     # par le digest concurrent.
     digest.atomic_write_json(

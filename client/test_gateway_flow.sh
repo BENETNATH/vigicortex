@@ -41,8 +41,11 @@ CONF_T="$WORK/conf"
 mkdir -p "$CONF_T"
 CTR="vc-gw-flow-$(date +%s)"
 MARK="vc-gw-flow-marker-$(date +%s)"
-LABELS='{"__name__":"vc-gw-flow"}'
-BODY="$(printf '[%s,[[%s,"%s"]]]' "$LABELS" "$(( $(date +%s) * 1000000000 ))" "$MARK")"
+# Format JSON accepté par ce Loki 3.4 = protojson natif (labels/entries).
+# Les formats « documentés » (stream/values) et « simple » ([{lbl},[[ts,l]]])
+# sont refusés en 400 ici (vérifié empiriquement le 24/11 sur la prod).
+BODY="$(printf '{"streams":[{"labels":[{"name":"__name__","value":"vc-gw-flow"}],"entries":[{"ts":"%s","line":"%s"}]}]}' \
+  "$(( $(date +%s) * 1000000000 ))" "$MARK")"
 
 cleanup() {
   docker rm -f "$CTR" >/dev/null 2>&1 || true
@@ -52,6 +55,22 @@ trap cleanup EXIT
 
 log() { echo "[gw-flow] $*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
+# Diagnostic auto sur échec de démarrage/prépareté : état du conteneur,
+# logs nginx, orphelins porteurs du port, proxy env (qui détournerait curl
+# de 127.0.0.1) — sans ça, « non prêt » est un aveugle.
+diag() {
+  {
+    echo "--- docker inspect $CTR : $(docker inspect "$CTR" --format 'State={{.State.Status}} ExitCode={{.State.ExitCode}}' 2>&1 || echo inspect KO)"
+    echo "--- docker logs --tail 25 $CTR :"
+    docker logs --tail 25 "$CTR" 2>&1 || true
+    echo "--- conteneurs occupant le port $GW_TEST_PORT :"
+    docker ps --filter "publish=$GW_TEST_PORT" --format '{{.Names}} {{.Status}}' 2>/dev/null || true
+    echo "--- orphelins vc-gw-flow-* :"
+    docker ps -a --filter "name=vc-gw-flow-" --format '{{.Names}} {{.Status}}' 2>/dev/null || true
+    echo "--- proxy env (si présente, curl contourne mal 127.0.0.1) :"
+    env | grep -i '^.*proxy' || echo "  (aucun)"
+  } >&2
+}
 
 # --- htpasswd de test : $6$ par le module du hub (stdlib) --------------------
 # Le hash de vc-a est produit par gateway_reconcile.py : si l'implémentation
@@ -108,10 +127,18 @@ done
 curl -fsS "$LOKI_LOCAL/ready" >/dev/null 2>&1 || fail "Loki (8794) non prêt"
 
 # --- nginx éphémère (réseau hôte : les requêtes de l'hôte arrivent en 127.0.0.1)
+# Nettoyage d'orphelins de runs antérieurs (un conteneur tué mid-test garde le
+# port → le nouveau nginx ne peut pas le binder → « non prêt »).
+orphans="$(docker ps -a --filter 'name=vc-gw-flow-' --format '{{.Names}}' 2>/dev/null || true)"
+if [[ -n $orphans ]]; then
+  log "nettoyage d'orphelins : $(echo $orphans | tr '\n' ' ')"
+  # pas de $CTR (pas encore défini au moment du cleanup via trap)
+  docker rm -f $orphans >/dev/null 2>&1 || true
+fi
 docker run -d --name "$CTR" --network host \
   -v "$CONF_T:/etc/vcflow:ro" nginx:alpine \
   nginx -c /etc/vcflow/nginx.conf >/dev/null \
-  || fail "conteneur nginx éphémère non démarable"
+  || { diag; fail "conteneur nginx éphémère non démarable"; }
 # attente : le canal répond (401 sans creds depuis une IP allowlistée)
 ready=""
 for _ in $(seq 1 20); do
@@ -120,7 +147,7 @@ for _ in $(seq 1 20); do
   if [[ "$code" == "401" || "$code" == "204" ]]; then ready=1; break; fi
   sleep 0.5
 done
-[[ -n "$ready" ]] || fail "nginx éphémère non prêt sur $GW"
+[[ -n "$ready" ]] || { diag; fail "nginx éphémère non prêt sur $GW"; }
 log "nginx éphémère prêt ($GW, upstream Loki 8794)"
 
 push() { # push <user> <pass> → code HTTP (sans credentials si vides)

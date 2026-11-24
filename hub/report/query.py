@@ -71,22 +71,31 @@ def _host_dirs(data_dir: str) -> list[str]:
 
 # ------------------------------------------------------------- scan local ----
 def local_matches(data_dir: str, cve: str) -> dict[str, list[dict]]:
-    """Par hôte : les entrées du dernier scan Vuls correspondant à la CVE."""
+    """Par hôte : les entrées du dernier scan Vuls correspondant à la CVE.
+
+    Audit D25 (24/11) : une entrée « classification == fixed » ne compte
+    PAS comme « touché » — l'hôte est corrigé (le champ de vérité du
+    matcheur natif). Sans ce filtre, l'hôte serait signalé à tort et le
+    fallback OSV sauté pour des CVE déjà corrigées.
+    """
     out: dict[str, list[dict]] = {}
     for host in _host_dirs(data_dir):
         data = _read_json(os.path.join(data_dir, host, "vuls.latest.json"))
         vulns = (data or {}).get("vulns", []) if isinstance(data, dict) else []
         hits = []
         for v in vulns:
-            if isinstance(v, dict) and (v.get("id") or "").upper() == cve.upper():
-                hits.append({
-                    "package": v.get("package"),
-                    "installed": v.get("installed"),
-                    "fixed": v.get("fixed"),
-                    "fixedState": v.get("fixedState"),
-                    "cvss": v.get("cvss"),
-                    "severity": v.get("severity"),
-                })
+            if not isinstance(v, dict) or (v.get("id") or "").upper() != cve.upper():
+                continue
+            if v.get("classification") == "fixed":
+                continue
+            hits.append({
+                "package": v.get("package"),
+                "installed": v.get("installed"),
+                "fixed": v.get("fixed"),
+                "fixedState": v.get("fixedState"),
+                "cvss": v.get("cvss"),
+                "severity": v.get("severity"),
+            })
         if hits:
             out[host] = hits
     return out
