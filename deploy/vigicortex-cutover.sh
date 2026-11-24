@@ -243,7 +243,7 @@ fi
 # Garde : volume absent ou > 3 Go → abandonné (warn, pas bloquant).
 if docker volume inspect "$LOKI_VOL_OLD" >/dev/null 2>&1; then
   vol_bytes="$(docker run --rm --entrypoint sh \
-    -v "$LOKI_VOL_OLD:/src:ro" nginx:alpine 'du -sB1 /src 2>/dev/null | cut -f1' || echo 0)"
+    -v "$LOKI_VOL_OLD:/src:ro" nginx:alpine -c 'du -sB1 /src 2>/dev/null | cut -f1' || echo 0)"
   [[ "$vol_bytes" =~ ^[0-9]+$ ]] || vol_bytes=0
   if [[ "${vol_bytes:-0}" -gt "$LOKI_VOL_MAX_BYTES" ]]; then
     log "WARN: volume Loki ancien de $(( vol_bytes / 1048576 )) Mo (>3 Go) — migration abandonnée (Loki repart à zéro)"
@@ -253,7 +253,7 @@ if docker volume inspect "$LOKI_VOL_OLD" >/dev/null 2>&1; then
     mutate "migration volume Loki ($LOKI_VOL_OLD → $LOKI_VOL_NEW, ~$(( vol_bytes / 1048576 )) Mo)" -- \
       docker run --rm --entrypoint sh \
         -v "$LOKI_VOL_OLD:/src:ro" -v "$LOKI_VOL_NEW:/dst" \
-        nginx:alpine 'cp -a /src/. /dst/'
+        nginx:alpine -c 'cp -a /src/. /dst/'
   fi
 else
   log "volume Loki ancien absent — migration ignorée"
