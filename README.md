@@ -734,6 +734,31 @@ Spécification : [specs/2026-11-20-d32-capacity-forecast.md](specs/2026-11-20-d3
 
 Spécification : [specs/2026-11-20-d33-parallel-delivery.md](specs/2026-11-20-d33-parallel-delivery.md).
 
+### D34 — Installateur de shipper côté client `vc-install-shipper` (25 nov. 2026)
+- **Pourquoi** : incident diggy — cible à moitié enrôlée (copie scp manuelle
+  sans `-p` : binaire Alloy absent, unité absente, `vc-genlogs` sans bit
+  exéc) réparée par un script one-shot HORS repo. Tout réutilisable vit
+  dans `client/` : un outil de réparation qui n'y serait pas = hors contrat.
+- **Mécanisme** : `client/vc-install-shipper` (100755, idempotent, 5 phases
+  + vérification) — [0] gardes (root, amd64, LOKI_URL https + identité
+  log), [1] binaire Alloy v1.22.0 avec choix multi-emplacements
+  d'extraction (`TMPDIR → /var/tmp → /var → /tmp → /`, zip + décompressé
+  + 10 %), [2] log-sources.conf (jamais modifiée si existante), [3] unité
+  systemd (non réécrite si présente), [4] `vc-genlogs` invoqué **via bash**
+  (le bit exéc peut être perdu) → alloy.hcl 600 + reload/restart, [5]
+  canary push (204) + round-trip query métrique via la gateway (Loki 3.x
+  rejette un sélecteur de stream nu) + 12 dernières lignes du journal.
+- **Contrat** : échec `vc-genlogs` → rc non nul, ancienne alloy.hcl
+  conservée (fail-safe) ; secret `LOKI_PASS` jamais en sortie ni en arg de
+  processus (`curl -K`, fichier 600 auto-supprimé) ; cible non enrôlée →
+  die à [0] (pas de ré-enrôlement — le bootstrap reste l'outil
+  d'enrôlement). Livré par le sync existant (pas embarqué dans le
+  bootstrap — chemin interactif inchangé).
+- **Testé** : `client/test_alloy_install_flow.sh` — 8 scénarios d'acceptation
+  en sandbox sans root (36 items).
+
+Spécification : [specs/2026-11-25-client-shipper-installer.md](specs/2026-11-25-client-shipper-installer.md).
+
 ## Arborescence du repo
 
 ```
