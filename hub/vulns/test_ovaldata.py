@@ -413,10 +413,10 @@ def test_age_and_load(tmp_path):
 def test_integration_real_oval():
     """Parse le VRAI OVAL noble (50 Mo) : le compact porte curl + libssl3,
     avec des versions de correction réelles. SKIP si pas de fichier local."""
-    real = "/data/hermes-home/cache/scratch/noble.oval.xml"
-    if not os.path.exists(real):
-        import pytest
-        pytest.skip("OVAL local absent (test d'intégration local)")
+    import pytest
+    real = os.environ.get("VIGICORTEX_TEST_OVAL_FILE", "")
+    if not real or not os.path.exists(real):
+        pytest.skip("OVAL local absent (VIGICORTEX_TEST_OVAL_FILE — test d'intégration local)")
     root = ET.parse(real).getroot()
     t0 = time.time()
     compact = ovaldata.parse_oval_tree(root, "noble")

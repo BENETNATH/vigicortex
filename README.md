@@ -1,7 +1,7 @@
-# VigiCortex — hub de supervision & sécurité, VMs du labo
+# VigiCortex — hub de supervision & sécurité
 
 Supervision (état des services, espace disque, logs) et sécurité
-(détection CVE) des VMs du labo, centralisée sur une VM « hub ».
+(détection CVE) d'un parc de VMs (les cibles), centralisée sur une VM « hub ».
 Trois propriétés fondamentales :
 
 - **Push only** — les cibles pousent leurs données vers le hub ; le hub ne
@@ -10,7 +10,7 @@ Trois propriétés fondamentales :
   accès (même local) : la cible pousse de l'inventaire et de l'état en
   lecture seule. Les VMs restent sous gestion de l'admin réseau (sshd durci,
   comptes AD) — rien n'est modifié de leur côté.
-- **Une seule interface : le bot Hermes** — les alertes partent **par email**
+- **Une seule interface : l'agent (CLI + email)** — les alertes partent **par email**
   (SMTP), Matrix en repli (D21). Pas de dashboard web.
 
 Le [runbook d'exploitation](deploy/README.md) (déploiement, cibles, ops,
@@ -23,16 +23,16 @@ a été fait**.
 ## Ce que le hub fait, et ce que les cibles poussent
 
 **En une phrase** : le hub est un centre de supervision + de sécurité des
-VMs du labo. Chaque cible **pousse** son état (lecture seule) vers le hub ;
+cibles (VMs isolées). Chaque cible **pousse** son état (lecture seule) vers le hub ;
 le hub ne détient aucun moyen de les atteindre. Le hub croise ces inventaires
 avec les bases de données de sécurité, **détecte les CVEs actionnables**,
 analyse les logs, et **prévient par email** quand il y a un risque nouveau ou
-une dégradation. Il n'y a pas de dashboard : le bot Hermes (email) est
+une dégradation. Il n'y a pas de dashboard : l'agent (CLI + email) est
 l'interface opérateur unique.
 
 **Ce que chaque cible pousse** (collecteur systemd, 15 min, token par cible —
 tout est *change-only* sauf les métriques volatiles, pour tenir la bande
-passante labo ~à 0) :
+passante ~à 0) :
 
 | Quoi | Contenu poussé | Cadence | Pousé quand |
 |---|---|---|---|
@@ -65,7 +65,7 @@ passante labo ~à 0) :
 ## Architecture
 
 ```
-  CIBLES (labo, VMs isolées, admin réseau)
+  CIBLES (VMs isolées, admin réseau)
   ┌─────────────────────────────────────────────┐
   │ utilisateur normal + UN SEUL sudo          │
   │                                             │
@@ -79,10 +79,10 @@ passante labo ~à 0) :
   └──────────────┬──────────────────────────────┘
                  │ POUSSÉ uniquement (HTTP, token par cible)
                  ▼
-  HUB (VM Hermes — 192.168.122.224)
+  HUB (192.0.2.10)
   ┌──────────────────────────────────────────────────────────────────┐
-  │ 8790  enrollment / ingestion    │ réseau labo, token par cible  │
-  │ 8792  gateway nginx (route      │ réseau labo, auth basic        │
+  │ 8790  enrollment / ingestion    │ réseau local, token par cible  │
+  │ 8792  gateway nginx (route      │ réseau local, auth basic        │
   │         /loki UNIQUE)           │                               │
   │ 8794  Loki (logs, rétention 7 j)│ 127.0.0.1 uniquement           │
   │  (serveur Vuls retiré — CVE : moteur natif, timer ci-dessous)    │
@@ -105,7 +105,7 @@ passante labo ~à 0) :
   └──────────────────────────────┬───────────────────────────────────────────┘
                                  │ lecture (digest + analyse hub)
                                  ▼
-  BOT HERMES (agent de supervision)
+  AGENT (supervision, CLI + email)
   alertes FR : nouveaux risques · disques au-dessus des seuils ·
   moniteurs DOWN · levées — envoyées par email (SMTP, repli Matrix)
 ```
@@ -122,13 +122,13 @@ passante labo ~à 0) :
 | Hub | `vulns/detect.py` (timer 15 min) | **Match natif CVE** : croise l'inventaire dpkg poussé par la cible avec les données focalisées (Security Tracker Debian + OVAL Ubuntu), compare par *vercmp* de suite, stocke `vuls.latest.json` trié (update-available / fixed / unfixable / undetermined). Zéro scanner côté cible. |
 | Hub | `vulns/detect.py --refresh` (timer 24 h) | Refresh des données CVE par source (ST + OVAL par codename, `max_age` ~24 h) ; un fetch mort garde le cache existant. |
 | Hub | `digest/digest.py` (timer horaire) | Croise les derniers rapports par cible (état, vulns, disques) + les partitions du hub lui-même, produit un diff (nouveaux / escalades / levées) et un résumé |
-| Hub | `analysis/analyze.py` (timer 15 min) | Analyse structurée du rapport de chaque cible : **triage CVE Debian-aware** (sépare « mise à jour réellement dispo » du bruit scanner : déjà corrigé, non-backporté, fix en release supérieure), **signaux sécurité dans les logs** (bruteforce SSH, sudo, auth fail, ENOSPC… avec verdicts calibrés pour les fenêtres 4 h / 24 h et l'activité du labo), **fraîcheur des données** (âge des pushes), santé des sondes hub. Sortie `data/analysis/latest.json` + `previous.json` (diffs entre runs) |
+| Hub | `analysis/analyze.py` (timer 15 min) | Analyse structurée du rapport de chaque cible : **triage CVE Debian-aware** (sépare « mise à jour réellement dispo » du bruit scanner : déjà corrigé, non-backporté, fix en release supérieure), **signaux sécurité dans les logs** (bruteforce SSH, sudo, auth fail, ENOSPC… avec verdicts calibrés pour les fenêtres 4 h / 24 h et l'activité du parc), **fraîcheur des données** (âge des pushes), santé des sondes hub. Sortie `data/analysis/latest.json` + `previous.json` (diffs entre runs) |
 | Hub | `report/actor.py` | Interprète le diff + la santé hub (analyse) et rédige le rapport français |
 | Hub | `report/query.py` | Répond à « qui est touché par CVE-X ? » : scan local + croisement OSV × inventaires + EPSS |
 | Hub | `alert/pending_health.py` | Chien de garde de la chaîne d'alerte : signale les alertes en pending (> 1 h) ou perdues (> 24 h) |
 | Hub | `report/push_stats.py` | Surveille le volume push par cible (fenêtre glissante) ; ligne « bande passante » au rapport si le seuil est dépassé |
 | Hub | `retention` (timer horaire) | Purge l'historique de push (> 7 j) **et borne les snapshots CVE `vuls-<ts>.json` à N≈5 par cible** (change-only) ; les `.latest.json` et la baseline ne sont jamais purgés |
-| Hermes | bot de supervision | Fait tourner l'acteur ; veille + rapports riches (dialogue opérateur : CLI) |
+| Agent | supervision (CLI + email) | Fait tourner l'acteur ; veille + rapports riches (dialogue opérateur : CLI) |
 
 ### Flux de données
 
@@ -148,7 +148,7 @@ passante labo ~à 0) :
 
 Tous les flux du collecteur (state, packages, disk, metrics, ports,
 containers) arrivent au hub en **POST `/report`** (bearer token de la cible
-approuvée, TLS vérifié contre la CA labo), stockés dans
+approuvée, TLS vérifié contre la CA du hub), stockés dans
 `data/<host>/<type>.latest.json` — le hub n'initie jamais de connexion vers
 la cible (push uniquement).
 
@@ -226,13 +226,13 @@ principal est **copier/coller le contenu du `.sh`** (nano → coller →
 cible.
 
 ### D5 — Bootstrap interactif robuste
-`client/vigicortex-bootstrap.sh` (auto-portant : 6 fichiers client embarqués
+`client/vigicortex-bootstrap.sh` (auto-portant : 11 fichiers client embarqués
 + checksums SHA-256 vérifiés AVANT tout effet) :
 - demande le **token Loki** (mot de passe gateway) de manière interactive,
   **saisie masquée** (fd dédié ouvert une fois sur `/dev/tty`, jamais en
   argument de ligne de commande ni dans l'historique) ;
 - vérifie la gateway (POST `/loki` → un 401 = refus, 3 essais) et fait un
-  préflight hub (8790, canal TLS — le CA du labo est embarqué et épinglé,
+  préflight hub (8790, canal TLS — le CA du hub est embarqué et épinglé,
   jamais de `-k`) avant de démarrer l'enrollment ;
 - guard anti-re-run : si `/etc/vigicortex/agent.conf` existe, avertit et
   demande confirmation ;
@@ -244,7 +244,7 @@ paquets et les disques resteraient figés, la supervision stagnerait
 silencieusement. Une unité systemd `vigicortex-collect.timer` (15 min,
 `Persistent=true` → rattrapage au boot si la VM était éteinte) est installée
 par `enroll.sh` (et vérifiée par le bootstrap et le repair rc1). C'était le
-dernier trou de couverture, corrigé le 13 nov. 2026 (commit `2c0bbf0`).
+dernier trou de couverture, corrigé le 13 nov. 2026.
 
 ### D7 — Le hub a très peu de disque : tout le lourd va sur `/data`
 > *(D25 : la DB Vuls (~15 Go) est retirée — le « lourd » est maintenant Loki
@@ -266,7 +266,7 @@ LVM, `deploy/README.md`).
 > exposer. Le principe tient : une seule route réseau, la détection est
 > locale.)*
 
-Seuls deux ports sont exposés au réseau labo : 8790 (enrollment, token par
+Seuls deux ports sont exposés au réseau local : 8790 (enrollment, token par
 cible) et 8792 (gateway, **route `/loki` uniquement**, auth basic). Loki
 et Vuls restent en 127.0.0.1 ; le serveur Vuls n'apparaît dans aucun
 secret côté cible car il n'est jamais touché par les cibles.
@@ -287,19 +287,19 @@ swap, D26) alertent au **franchissement** (nouveau ou escalade) et signalent
 la **levée** au retour sous le seuil. Tant que le niveau ne change pas, le
 destinataire n'est pas respammé à chaque run.
 
-### D11 — Toute l'interface opérateur = le bot Hermes (révisé par D20)
-Pas de dashboard web. À l'origine, tout partait dans le groupe RC
-« Alertes-hermes » (le bot faisait tourner l'acteur et y postait le rapport FR,
-via un patch du plugin RC pour autoriser les messages du bot, même compte
-humain/bot). **Révisé par D20** : les alertes partent désormais par email
+### D11 — Toute l'interface opérateur = l'agent (révisé par D20)
+Pas de dashboard web. À l'origine, tout partait dans un canal de chat
+(un bot y postait le rapport FR, via un patch du plugin pour autoriser les
+messages du bot, même compte humain/bot). **Révisé par D20** : les alertes partent désormais par email
 (SMTP) — le repli Rocket.Chat a été remplacé par Matrix (D21).
 
 ### D12 — Secrets : hors git, hors messages
 - Hub : `/root/vigicortex-hub-secrets.env` (mode 600) — htpasswd gateway,
   URLs/credentials cibles. Jamais dans le repo.
-- Hermes : `~/.hermes/.env` (mode 600) — `EMAIL_*` (SMTP des alertes),
+- Opérateur : le fichier d'env opérateur (`VIGICORTEX_ENV_FILE`, défaut
+  `/etc/vigicortex/operator.env`, mode 600) — `EMAIL_*` (SMTP des alertes),
   `VIGICORTEX_ALERT_TO`, `MATRIX_*` (repli, inactif — D21), …
-- Les tokens par cible ne sont **jamais** postés dans le groupe RC ni
+- Les tokens par cible ne sont **jamais** postés dans un canal de chat ni
   écrits dans les logs : le hub les stocke en SQLite (mode 600) et ils ne
   s'affichent nulle part.
 
@@ -315,7 +315,7 @@ Le bootstrap expose deux hooks de testabilité, inactifs en production :
 `/etc/vigicortex/agent.conf`). Les tests de bootstrap (5 scénarios
 interactifs + anti-dérive des fichiers embarqués) tournent sans pty, sans
 sudo, sur un hub faux — reproductibles partout. La suite complète : unit
-(pytest, 66 tests) + flux (enrollment, collect, digest, bootstrap,
+(pytest, 440 tests) + flux (enrollment, collect, digest, bootstrap,
 Alloy, Loki) — voir « Tests » plus bas.
 
 ### D15 — Paliers différés (ne pas démarrer maintenant)
@@ -324,7 +324,7 @@ sont des paliers ultérieurs volontairement non inclus — le périmètre couran
 est suffisant et leur intégration doit attendre la stabilisation du cœur.
 
 ### D16 — Bande passante maîtrisée : push change-only + surveillance hub
-Objectif : ne pas saturer les VM du labo avec des transferts inutiles de
+Objectif : ne pas saturer les cibles avec des transferts inutiles de
 grosses quantités. Trois règles :
 - **L'inventaire paquets (≈25 Ko, quasi statique) n'est repoussé QUE s'il a
   changé.** Le collecteur calcule une empreinte SHA-256 du payload
@@ -441,7 +441,7 @@ Décision : la cible **tire** (pull) son client depuis le hub :
 Contexte : Rocket.Chat posait plusieurs douleurs opérationnelles (pas de
 compte bot dédié, token limité à `chat.postMessage`, longueur de message
 bornée, patch du plugin à réappliquer après chaque update, dépendance à
-`chat.igbmc.fr`). Décision : **les alertes partent par email (SMTP)** ; le
+`chat.example.lan`). Décision : **les alertes partent par email (SMTP)** ; le
 canal de dialogue opérateur passe au CLI.
 - **Canal partagé** `hub/alert/mail.py` : un seul module SMTP (stdlib
   `smtplib`/`email`), `send(subject, body, level)`, STARTTLS (port ≠ 465) ou
@@ -457,26 +457,26 @@ canal de dialogue opérateur passe au CLI.
     état dans `alerts/disk_state.json`.
   - `vigicortex-report-mail` (quotidien) — état des lieux ; ne s'exprime que si
     quelque chose a changé (ou `--always`).
-- **Config** : les balises `EMAIL_*` de l'.env Hermes (même infra SMTP que
-  l'email de Hermes — pas de duplication, cf. D21) +
+- **Config** : les balises `EMAIL_*` de l'env opérateur (même infra SMTP que
+  l'email de l'opérateur — pas de duplication, cf. D21) +
   `VIGICORTEX_ALERT_TO` / `VIGICORTEX_CRITICAL_TO` + repli Matrix
-  (`MATRIX_URL/USER/PASSWORD/ROOM`) vivent dans l'.env Hermes (source de
+  (`MATRIX_URL/USER/PASSWORD/ROOM`) vivent dans l'env opérateur (source de
   vérité). `hub-deploy.sh` les synchronise dans
   `/opt/vigicortex/hub/alert.env` (mode 600 `vigicortex:vigicortex`, hors
   git) que les unités chargent via `EnvironmentFile` — l'utilisateur
-  `vigicortex` ne pouvant pas lire directement l'.env Hermes
+  `vigicortex` ne pouvant pas lire directement l'env opérateur
   (ProtectHome + droits).
 - **Dedup** : chaque notifieur tient son propre état (`alerts/state.json`,
   `alerts/disk_state.json`) — livré / pending, rétention 7 j, pending borné
   à 24 h. On n'alerte qu'au franchissement / à l'escalade / à la levée.
 
-### D21 — Repli Rocket.Chat → Matrix + réutilisation du SMTP Hermes (16 nov. 2026)
+### D21 — Repli Rocket.Chat → Matrix + réutilisation de l'infra SMTP opérateur (16 nov. 2026)
 Suite de D20 : le repli d'alerte passe de Rocket.Chat à **Matrix** (mêmes
 douleurs que le primaire d'alors, et le dialogue opérateur était déjà passé
 au CLI — le repli RC ne servait plus que de secours). Et la config SMTP n'est
 **pas dupliquée** : les notifeurs réutilisent les balises `EMAIL_*` de
-l'.env Hermes (même serveur/expéditeur/mot de passe que l'email de Hermes,
-`EMAIL_ADDRESS` sert d'expéditeur ET de login SMTP).
+l'env opérateur (même serveur/expéditeur/mot de passe que l'email de
+l'opérateur) ; `EMAIL_ADDRESS` sert d'expéditeur ET de login SMTP.
 - **Canal** `hub/alert/matrix.py` : stdlib (urllib), stateless — un run =
   login (`m.login.password`) + envoi du message (`PUT /rooms/{id}/send/…`) ;
   room ID (`!…:serveur`) ou alias (`#…:serveur`, résolu via le directory) ;
@@ -484,10 +484,10 @@ l'.env Hermes (même serveur/expéditeur/mot de passe que l'email de Hermes,
   reste le canal primaire ; les alertes down restent en pending, pas de
   perte).
 - **Deploy** : `sync_alert_env` synchronise `EMAIL_*` + `VIGICORTEX_*_TO` +
-  `MATRIX_*` de l'.env Hermes vers `alert.env` ; plus de préservation
+  `MATRIX_*` de l'env opérateur vers `alert.env` ; plus de préservation
   `ROCKETCHAT_*` (le repli RC est retiré du code).
 - **État (16 nov. 2026) — email seul** : le serveur Matrix de l'organisation
-  (`tchat.unistra.fr`) est **SSO-only CAS** (flows `m.login.cas` /
+  (homeserver interne) est **SSO-only CAS** (flows `m.login.cas` /
   `m.login.sso`, aucun `m.login.password`) et **l'inscription est fermée**
   (vérifié par sondage de l'API client) : aucune identité bot n'y est
   possible sans admin (pas de compte service ni de registration token
@@ -551,7 +551,7 @@ un cas normal.
 
 ### D25 — Matcheur natif CVE, retrait de Vuls (19 nov. 2026)
 - **Pourquoi** : la DB Vuls omnibus (~15 Go, re-fetch 70×/jour, latence de
-  scan) servait à lire ~100 entrées actionnables par cible. Le labo
+  scan) servait à lire ~100 entrées actionnables par cible. Le parc
   (Debian + Ubuntu, ~10 cibles) est un cas **focalisé** : on peut matcher
   natif sur des données focalisées.
 - **Données focalisées** : Security Tracker Debian (90 Mo → **16 Mo
@@ -623,7 +623,7 @@ Spécification : [specs/2026-11-20-d27-alerts-dir-mode.md](specs/2026-11-20-d27-
 
 ### D28 — Compression du message CVE « une seule mise à jour » (20 nov. 2026)
 - **Pourquoi** : dans le cas d'une seule mise à jour massive (kernel
-  21 095 CVE, observé le 20/11 sur `serv-ics-tools-p-01`), le top 10 est un
+  21 095 CVE, observé le 20/11 sur `target-02`), le top 10 est un
   sous-ensemble arbitraire d'UN SEUL paquet — les lignes par-CVE n'apportent
   rien au-dessus de la ligne paquet (compteur + versions inst/fix +
   correction).
@@ -671,7 +671,7 @@ Spécification : [specs/2026-11-20-d29-reboot-required.md](specs/2026-11-20-d29-
   Troncature 4000 caractères, 10 s de timeout par tentative.
 - **Vérifié** : POST depuis le hub → HTTP 200 en 0,36 s, message reçu au
   poll (20/11) — le DPI n'intercepte pas le trafic ntfy.sh.
-- **Déploiement** : `NTFY_TOPIC=…` dans le `.env` Hermes, puis
+- **Déploiement** : `NTFY_TOPIC=…` dans l'env opérateur (`VIGICORTEX_ENV_FILE`), puis
   `git pull && deploy` (hub-deploy.sh sync vers alert.env, 600).
 
 Spécification : [specs/2026-11-20-d30-ntfy-fallback.md](specs/2026-11-20-d30-ntfy-fallback.md).
@@ -680,7 +680,7 @@ Spécification : [specs/2026-11-20-d30-ntfy-fallback.md](specs/2026-11-20-d30-nt
 - **Pourquoi** : sans probe active, la détection d'une cible down suit le
   push (ok <1 h, stale 1-6 h, missing >6 h) — jusqu'à ~1 h de délai.
 - **Mécanisme** : `ping -c1 -W2` depuis le hub dans le monitor de veille
-  (`/data/hermes-home/scripts/vigicortex-night-watch.sh`, agent-side),
+  (script `vigicortex-night-watch.sh` de l'agent, hors repo),
   IP depuis la DB enrollments (lecture seule, groupe `vigicortex`) —
   ligne `probe:<host>=up|down|noip|unreachable`.
 - **Croisement** (la probe ne trancha jamais seule) :
@@ -689,7 +689,7 @@ Spécification : [specs/2026-11-20-d30-ntfy-fallback.md](specs/2026-11-20-d30-nt
   - push stale/missing + **probe up** → cible vivante, collector/flux
     push cassé : diagnostic cible, pas de panne cible ;
   - push ok + **probe down** → ICMP filtré côté cible :
-    **informationnel uniquement, jamais d'alerte** (cas réel : diggy,
+    **informationnel uniquement, jamais d'alerte** (cas réel : une cible,
     firewall sous admin réseau).
 - **Aucun code repo, aucune action sur les cibles** (push-only conservé) —
   monitor + prompt du job `vigicortex-watch`. Hash monitor stable
@@ -742,6 +742,7 @@ vigicortex/
 ├── deploy/
 │   ├── README.md              ← runbook ops (déploiement, cibles, sécurité)
 │   ├── hub-deploy.sh          ← déploiement idempotent du hub
+│   ├── add-cible.sh           ← ajout de cible one-shot (enrollment + bootstrap)
 │   ├── test_prereqs.sh
 │   └── systemd/               ← 20 unités hub (10 paires service/timer +
 │                                 path reconcile : enrollment,
@@ -774,9 +775,13 @@ vigicortex/
 │   │                            kernel) + stdata.py (compact ST) + ovaldata.py
 │   │                            (OVAL Ubuntu) + cve_data.py (refresh) + data/
 │   │                            (caches) + tests
+│   ├── alert/                 ← email/ntfy/matrix + gate.py (repli LLM) +
+│   │                            pending_health.py + report-mail + tests
 │   └── sensors/               ← sensors-up.sh + test (Loki)
-└── docs/                      ← spécification et revues de conception
-                                (historique, traçabilité des décisions)
+├── scripts/                   ← harness (review gate avant commit, hooks, tests)
+├── .github/                   ← CI (ci.yml + harness.yml)
+└── specs/                     ← spécifications + journal des décisions
+                                (historique, traçabilité)
 ```
 
 ## Tests
@@ -785,10 +790,10 @@ vigicortex/
 |---|---|---|
 | `pytest hub/digest hub/report hub/enrollment hub/analysis hub/alert hub/vulns` | poste dev + **CI** | digest, acteur, push stats, enrollment (gardes D23, rate-limit, change-only), rétention (compression + borne snapshots CVE), analyse, pending health, query CVE, **détection natif CVE** |
 | `pytest hub/vulns` | poste dev + **CI** | **match natif CVE** : Security Tracker (Debian) + OVAL (Ubuntu), vercmp par suite, kernel, 3 moteurs, scan-on-change, refresh par source |
-| `client/test_bootstrap_embed.sh` | poste dev + **CI** | les 9 fichiers embarqués = sources (anti-dérive) |
+| `client/test_bootstrap_embed.sh` | poste dev + **CI** | les 11 fichiers embarqués (+ CA + .pub) = sources (anti-dérive) |
 | `client/test_bootstrap_interactive.sh` | poste dev + **CI** | 5 scénarios : validation gateway, saisie masquée, terminal absent, guard re-run |
 | `client/test_enroll_flow.sh` | poste dev + **CI** | enroll → approbation → push → 401 sur token falsifié |
-| `client/test_collect_flow.sh` | poste dev + **CI** | collecteur réel → état + 572 paquets + 7 partitions → alerte disque au diff, pas de rebram |
+| `client/test_collect_flow.sh` | poste dev + **CI** | collecteur réel → état + inventaire dpkg + partitions → alerte disque au diff, pas de rebram |
 | `client/test_log_sources_flow.sh` | poste dev + **CI** | vc-genlogs + gen_alloy.py (parse/generate HCL) |
 | `client/test_client_sync_flow.sh` | poste dev + **CI** | hub réel (uvicorn) + vrai script sync : premier run, no-op, modif/ajout/suppression, token invalide non fatal, lastgood |
 | `hub/digest/test_digest_flow.sh` | poste dev | digest baseline → changement → diff (état down, nouveau risque) |

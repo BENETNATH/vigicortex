@@ -9,7 +9,7 @@
 # la main (avec la virgule) et exige root+docker (hub) : ce test léger
 # couvre le chemin « généré → parsé » partout, CI comprise.
 #
-# GARDE SÉMANTIQUE (accident réel 2026-11-18, serv-pi-diggy-p-01) :
+# GARDE SÉMANTIQUE (accident réel 2026-11-18, target-01) :
 # « alloy fmt » et « alloy validate » ne detectent PAS le no-op sémantique
 # des cibles docker par simple nom. loki.source.docker identifie une cible
 # par le label __meta_docker_container_id de son map de labels : une cible
@@ -21,11 +21,11 @@
 # sélectionnés. Les assertions 1–4 ci-dessous sont LA garde sémantique.
 #
 # Pas de root, pas de docker : CI + poste dev. Le binaire alloy (~90 Mo) est
-# mis en cache (~/.hermes/cache/vigicortex/alloy, ou VIGICORTEX_ALLOY_BIN).
+# mis en cache (~/.cache/vigicortex/alloy, ou VIGICORTEX_ALLOY_BIN).
 set -euo pipefail
 
 CLIENT_DIR="$(cd "$(dirname "$0")" && pwd)"
-CACHE_DIR="${VIGICORTEX_ALLOY_CACHE:-$HOME/.hermes/cache/vigicortex}"
+CACHE_DIR="${VIGICORTEX_ALLOY_CACHE:-$HOME/.cache/vigicortex}"
 ALLOY_BIN="${VIGICORTEX_ALLOY_BIN:-$CACHE_DIR/alloy}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

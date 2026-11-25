@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # E2E VigiCortex — capteur logs : Alloy (binaire réel) → gateway nginx (auth
 # basic) → Loki hub → query. Le binaire alloy est mis en cache
-# (~/.hermes/cache/vigicortex/alloy) pour éviter ~90 Mo de re-téléchargement.
+# (~/.cache/vigicortex/alloy) pour éviter ~90 Mo de re-téléchargement.
 #
 # Couvre aussi le bloc docker GÉNÉRÉ (discovery.docker + keep, spec
 # 2026-11-18) via un conteneur jetable busybox émetteur de logs : le seul
@@ -27,8 +27,8 @@ if [[ "$(id -u)" != "0" ]]; then
 fi
 LOKI_LOCAL="http://127.0.0.1:8794"      # hub-local (queries)
 GW="https://127.0.0.1:8792"             # gateway cibles (push, auth basic, TLS — D24)
-CA="$HUB_DIR/tls/vc-ca.crt"             # CA labo : vérification du certificat gateway
-[[ -f "$CA" ]] || { echo "SKIP: test_alloy_flow — CA labo absente ($CA)"; exit 0; }
+CA="$HUB_DIR/tls/vc-ca.crt"             # CA du hub : vérification du certificat gateway
+[[ -f "$CA" ]] || { echo "SKIP: test_alloy_flow — CA du hub absente ($CA)"; exit 0; }
 # spec 2026-11-23 gateway-log-hardening : le fichier de la gateway s'appelle
 # htpasswd_source (le reconcile gateway le régénère — le test l'écrase pour
 # ses besoins puis restaure l'original en cleanup ; l'allowlist.conf est
@@ -36,7 +36,7 @@ CA="$HUB_DIR/tls/vc-ca.crt"             # CA labo : vérification du certificat 
 # du bridge en source, que le reconcile a allowlistée).
 GW_PASSWD="$HUB_DIR/gateway/htpasswd_source"
 GW_USER="vuls"
-CACHE_DIR="$HOME/.hermes/cache/vigicortex"
+CACHE_DIR="$HOME/.cache/vigicortex"
 ALLOY_BIN="$CACHE_DIR/alloy"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}"/vc-alloy-e2e.XXXX)"
 MARK="vc-alloy-marker-$(date +%s)"
@@ -192,7 +192,7 @@ ${DOCKER_BLOCK}${JOURNAL_BLOCK}loki.source.file "files" {
 loki.write "hub" {
   endpoint {
     url = "$GW/loki/loki/api/v1/push"
-    // D24 : TLS verifie contre le CA labo (jamais de -k / tls disabled).
+    // D24 : TLS verifie contre le CA du hub (jamais de -k / tls disabled).
     // Schema officiel loki.write Alloy v1.22 : tls_config / ca_file.
     // NB : Alloy ne supporte PAS les commentaires '#' dans le HCL (parser
     // natif : '#' = character illégal) — d'où le style '//' ici.

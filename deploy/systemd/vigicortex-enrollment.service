@@ -10,7 +10,7 @@ Type=simple
 User=vigicortex
 Group=vigicortex
 # 027 : les fichiers data/ (inventaires cibles, DB, baseline) restent
-# lisibles/écratables par le groupe — l'acteur Hermes y opère en lecture.
+# lisibles/écratables par le groupe — l'agent y opère en lecture.
 UMask=027
 WorkingDirectory=/opt/vigicortex/hub/enrollment
 Environment=VIGICORTEX_DB=/opt/vigicortex/hub/data/vigicortex.db

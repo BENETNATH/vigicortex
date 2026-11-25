@@ -34,7 +34,7 @@ CLIENT="$WORK/client"         # l'arbre client côté cible
 CA="$WORK/vc-ca.crt"
 mkdir -p "$DATA" "$CONF" "$CLIENT" "$HUBCLIENT/lib"
 
-# --- canal TLS RÉEL (audit HAUT-3, contrat V5) : CA labo + certificat leaf ---
+# --- canal TLS RÉEL (audit HAUT-3, contrat V5) : CA du hub + certificat leaf ---
 openssl req -x509 -newkey rsa:2048 -nodes -days 3 \
   -keyout "$WORK/vc-ca.key" -out "$CA" \
   -subj '/CN=VigiCortex Test CA' >/dev/null 2>&1 || { echo "openssl indisponible" >&2; exit 1; }
@@ -90,7 +90,7 @@ printf 'b\n' > "$HUBCLIENT/lib/b.txt"; chmod 644 "$HUBCLIENT/lib/b.txt"
 # --- hub réel ------------------------------------------------------------------
 # TLS natif uvicorn (audit HAUT-3) + secret admin (CRITIQUE-1)
 # VIGICORTEX_TARGET_IP_GATING=0 : le gate IP (V3, spec 2026-11-23) résout le
-# hostname via le DNS labo — le hostname factice du test ne résout pas
+# hostname via le DNS local — le hostname factice du test ne résout pas
 # (fail-closed 403). Le gate est couvert par la suite unitaire ; ici c'est
 # le flux de sync qui est testé.
 VIGICORTEX_DB="$DB" VIGICORTEX_DATA_DIR="$DATA" VIGICORTEX_CLIENT_DIR="$HUBCLIENT" \

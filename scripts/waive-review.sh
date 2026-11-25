@@ -7,5 +7,5 @@ set -eu
 g="$(git rev-parse --git-dir)"
 head="$(git rev-parse HEAD 2>/dev/null || echo 'aucun')"
 printf 'waived by %s at %s (head: %s)\n' \
-  "${USER:-?}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$head" > "$g/hermes-review-waived"
+  "${USER:-?}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$head" > "$g/vigicortex-review-waived"
 echo "harness review-gate : waived pour le prochain commit (head $head)."

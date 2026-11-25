@@ -2,7 +2,7 @@
 
 TDD : ces tests précèdent l'implémentation. Le gate mécanique refuse tout
 commit contenant un fichier que la review n'a jamais vu (marqueur dans le
-git dir). Waiver user-only via .git/hermes-review-waived.
+git dir). Waiver user-only via .git/vigicortex-review-waived.
 """
 import json
 import subprocess
@@ -116,7 +116,7 @@ def test_waiver_allows_commit_then_marker_clean(tmp_path, repo):
     (repo / "a.txt").write_text("a\n")
     git(repo, "add", "a.txt")
     # waiver écrit par le seul ayant le droit : l'user
-    (repo / ".git" / "hermes-review-waived").write_text("waived\n")
+    (repo / ".git" / "vigicortex-review-waived").write_text("waived\n")
     res = run_review(repo, "check")
     assert res.returncode == 0, res.stderr
 
@@ -125,11 +125,11 @@ def test_record_writes_marker_in_git_dir_only(repo):
     (repo / "a.txt").write_text("a\n")
     git(repo, "add", "a.txt")
     run_review(repo, "record")
-    marker = repo / ".git" / "hermes-review.json"
+    marker = repo / ".git" / "vigicortex-review.json"
     assert marker.exists()
     data = json.loads(marker.read_text())
     assert data["files"] == ["a.txt"]
     assert "head" in data
     # le marqueur n'est pas dans l'arbre de travail
     st = git(repo, "status", "--porcelain").stdout
-    assert "hermes-review" not in st
+    assert "vigicortex-review" not in st

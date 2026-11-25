@@ -66,12 +66,12 @@ def test_ntfy_post_subject_with_emdash_ascii_header(tmp_path, monkeypatch):
     captured = {}
     monkeypatch.setattr(ntfy.urllib.request, "urlopen",
                         lambda req, timeout=None: (captured.update(title=req.get_header("Title"), body=req.data) or _resp(200)))
-    subject = "[vigicortex] 245 CVE actionnable — serv-ics-tools-p-01"
+    subject = "[vigicortex] 245 CVE actionnable — target-02"
     ntfy.post("corps avec accents é à ç", subject=subject)
     title = captured["title"]
     title.encode("ascii")  # encodable latin-1
     assert "—" not in title
-    assert title == "[vigicortex] 245 CVE actionnable serv-ics-tools-p-01"
+    assert title == "[vigicortex] 245 CVE actionnable target-02"
     assert captured["body"].decode("utf-8") == "corps avec accents é à ç"
 
 

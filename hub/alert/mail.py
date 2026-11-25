@@ -5,9 +5,9 @@ Un SEUL endroit pour l'envoi d'alertes par mail, réutilisé par les
 notificateurs : CVE (notify.py), disque (disk_alert.py), digest périodique
 (report_mail.py). Pure stdlib — s'exécute partout avec python3.
 
-Le hub réutilise l'INFRA SMTP de Hermes : mêmes balises EMAIL_* que l'.env
-Hermes (synchronisées dans alert.env par le deploy). Pas de duplication de
-configuration SMTP.
+Le hub réutilise l'INFRA SMTP de l'opérateur : mêmes balises EMAIL_* que
+l'env opérateur (synchronisées dans alert.env par le deploy). Pas de
+duplication de configuration SMTP.
 
 Variables d'env (EnvironmentFile de l'unité — jamais dans les logs) :
   EMAIL_SMTP_HOST, EMAIL_SMTP_PORT, EMAIL_ADDRESS, EMAIL_PASSWORD
@@ -25,7 +25,7 @@ import os
 import smtplib
 from email.message import EmailMessage
 
-# Noms de variables — MÊMES noms que l'.env Hermes (balises email de Hermes).
+# Noms de variables — MÊMES noms que l'env opérateur (balises email de l'opérateur).
 HOST = "EMAIL_SMTP_HOST"
 PORT = "EMAIL_SMTP_PORT"
 USER = "EMAIL_ADDRESS"

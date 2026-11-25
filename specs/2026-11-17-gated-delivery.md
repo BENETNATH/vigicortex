@@ -9,20 +9,20 @@ Incident réel (user, 2026-11-17) : email « non pertinent » reçu — **1800
 lignes** (une par CVE) sur une cible pourtant à jour. Cause :
 `hub/alert/notify.py` envoie **un email par run listant TOUTES les CVE
 « update-available »** ; au premier scan d'une cible, la liste complète
-explose (1875 sur ics-tools — toutes sur `linux-image-6.1.0-54-amd64`,
-46 sur diggy — toutes sur `linux-image-6.12.115+deb13.1-amd64`). L'email est
+explose (1875 sur une cible — toutes sur `linux-image-6.1.0-54-amd64`,
+46 sur l'autre — toutes sur `linux-image-6.12.115+deb13.1-amd64`). L'email est
 une décharge, pas une décision : le triage (sévérité, paquet, version fix)
 existe déjà dans l'analyse.
 
 Factes vérifiées (le contenu est réel, c'est la forme qui est inactionnable) :
-- diggy : installé `6.12.115-2`, fix dispo `6.12.117-1` (46 CVE) — vercmp
+- Cible Debian : installé `6.12.115-2`, fix dispo `6.12.117-1` (46 CVE) — vercmp
   négatif, l'update existe (kernel : correction = apt upgrade + reboot).
-- ics-tools : installé `6.1.190-1`, fix dispo `6.1.192-1` (1875 CVE).
+- Cible Ubuntu : installé `6.1.190-1`, fix dispo `6.1.192-1` (1875 CVE).
 - `state.json` : dedup par `host|CVE` (1100+ entrées livrées), email SMTP
   fonctionnel.
 
 Décision user (option A) : **tout email/alerte passe par l'agent avant
-envoi** — l'agent juge la pertinence (contexte labo, faux positifs,
+envoi** — l'agent juge la pertinence (contexte du parc, faux positifs,
 réinitialisation, redondance avec le rapport quotidien), puis approuve
 (envoi) ou écarte (raison tracée). Filet de sécurité : un item en attente
 plus de **2 h**, ou un item **critique** (disque ≥ 95 %), est envoyé
@@ -68,7 +68,7 @@ automatiquement avec la mention « non révisé par l'agent ».
      notable) ; **stager le brouillon** au lieu d'envoyer (`kind:
      "report"`) ; SLA 2 h (un rapport non révisé part avec la mention —
      comportement de secours, jamais de perte).
-5. `scripts/vigicortex-night-watch.sh` (job Hermes, hors repo — corrigé par
+5. `scripts/vigicortex-night-watch.sh` (job agent, hors repo — corrigé par
    l'assistant, pas par opencode) :
    - retirer les lignes RC (obsolètes, D23) ; ajouter à l'état : nombre
      d'items pending, âge du plus ancien, kinds — le job gated réveille
@@ -97,7 +97,7 @@ automatiquement avec la mention « non révisé par l'agent ».
 
 ## Hors périmètre
 
-- Le contenu des CVE (les 46 diggy / 1875 ics-tools sont de vrais updates
+- Le contenu des CVE (les 46 / 1875 détectés sont de vrais updates
   kernel dispo — la correction, c'est apt upgrade + reboot sur les cibles ;
   le gate change la forme de l'alerte, pas le fait).
 - `mail.py` / `matrix.py` (transports, inchangés).
@@ -136,7 +136,7 @@ automatiquement avec la mention « non révisé par l'agent ».
 
 - Deploy hub (action user) : `cd /opt/vigicortex && sudo git pull &&
   sudo bash deploy/hub-deploy.sh`.
-- Correction + réactivation du job `vigicortex-watch` (cron Hermes, par
+- Correction + réactivation du job `vigicortex-watch` (cron agent, par
   l'assistant) : réveille l'agent sur nouvel item pending / changement
   d'état ; livraison email/CLI.
 - Migration : `state.json` existant compatible (section delivered

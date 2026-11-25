@@ -5,7 +5,7 @@ Description=VigiCortex hub — analyse structurée (triage CVE Debian + signaux 
 Type=oneshot
 User=vigicortex
 Group=vigicortex
-# 027 : les fichiers data/ restent écrits par le groupe (l'acteur Hermes lit
+# 027 : les fichiers data/ restent écrits par le groupe (l'agent lit
 # latest.json ; avec l'umask systemd 022 ils seraient 644).
 UMask=027
 WorkingDirectory=/opt/vigicortex/hub

@@ -11,7 +11,7 @@ HUB_DIR="$(cd "$HERE/../hub/enrollment" && pwd)"
 # venv : VIGICORTEX_VENV, ou celui du repo, ou le hub de prod (/opt/vigicortex)
 VENV="${VIGICORTEX_VENV:-}"
 if [[ -z "$VENV" ]]; then
-  for c in "$HUB_DIR/.venv" /opt/vigicortex/hub/enrollment/.venv "$HOME/igbmc-vm/hub/enrollment/.venv"; do
+  for c in "$HUB_DIR/.venv" /opt/vigicortex/hub/enrollment/.venv "$HOME/vigicortex/hub/enrollment/.venv"; do
     [[ -x "$c/bin/uvicorn" ]] && { VENV="$c"; break; }
   done
 fi
@@ -28,7 +28,7 @@ CONF="$WORK/conf"
 CA="$WORK/vc-ca.crt"
 mkdir -p "$DATA" "$CONF"
 
-# --- canal TLS RÉEL (audit HAUT-3, contrat V5) : CA labo + certificat leaf ---
+# --- canal TLS RÉEL (audit HAUT-3, contrat V5) : CA du hub + certificat leaf ---
 # SAN IP:127.0.0.1 (le hub d'enroll n'a pas de nom résolu). Le CA est épinglé
 # (jamais de -k) : toute curl du test passe --cacert.
 openssl req -x509 -newkey rsa:2048 -nodes -days 3 \
@@ -56,7 +56,7 @@ trap cleanup EXIT
 
 # 1. start the hub — TLS natif uvicorn (audit HAUT-3) + secret admin (CRITIQUE-1)
 # VIGICORTEX_TARGET_IP_GATING=0 : le gate IP (V3, spec 2026-11-23) est résolu
-# par le DNS labo — en test, le hostname factice ne résout pas et l'IP de
+# par le DNS local — en test, le hostname factice ne résout pas et l'IP de
 # test n'est pas allowlistée (fail-closed 403). Le gate est couvert par la
 # suite unitaire (test_enroll.py) ; ici on teste le flux d'enrôlement.
 VIGICORTEX_DB="$DB" VIGICORTEX_DATA_DIR="$DATA" \
@@ -101,7 +101,7 @@ VIGICORTEX_POLL_INTERVAL=1 \
 bash "$HERE/vigicortex-enroll.sh" >"$WORK/client.log" 2>&1 &
 CLIENT_PID=$!
 
-# 3. wait until the VM is pending, then approve (simulate the operator/Hermes)
+# 3. wait until the VM is pending, then approve (simulate the operator/agent)
 #    — /pending + /approve sont admin-only (CRITIQUE-1) : header + loopback
 EID=""
 for _ in $(seq 1 40); do

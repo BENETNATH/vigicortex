@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# VigiCortex — déploiement du HUB sur la VM Hermes (périmètre pro).
+# VigiCortex — déploiement du HUB (VM dédiée).
 # Idempotent : re-lançable sans risque (pull, compose up, enable systemd).
 #
 # Ce que le script fait :
@@ -45,7 +45,7 @@ IS_ROOT=0
 
 # ---------------------------------------------------------------- 1. prérequis
 # Besoins du hub : docker (+ plugin compose), git, python3 (avec venv),
-# openssl, curl. Sur une VM Debian minimale (labo), python3-venv, pip et
+# openssl, curl. Sur une VM Debian minimale, python3-venv, pip et
 # git peuvent manquer : en mode root, le script installe ce qui manque
 # via apt (liste fixe, aucun dépôt tiers). En mode non-root (tests/CI),
 # tout doit déjà être présent.
@@ -131,7 +131,7 @@ gitrun() {
 # nouvelles non installées, alors que le pull était à jour).
 SELF_SHA="$(sha256sum "$0" 2>/dev/null | awk '{print $1}')"
 if [[ -d "$WT_HOME/.git" ]]; then
-  # CA labo câblée dans le tree client (étape 5 : client/vigicortex-ca.crt) +
+  # CA du hub câblée dans le tree client (étape 5 : client/vigicortex-ca.crt) +
   # clé publique du manifeste (S3 : client/client-manifest.pub) + bootstrap
   # régénéré : ces fichiers sont SALES pour git et feraient échouer un pull
   # --ff-only. On les restaure avant le pull ; l'étape 5 les recâble
@@ -177,7 +177,7 @@ log "venv prêt (fastapi, uvicorn, httpx)"
 
 # --------------------------------------------------------- 5. secrets hub
 umask 077
-# IP du hub sur le réseau labo : l'adresse de la ROUTE PAR DÉFAUT (pas la
+# IP du hub sur le réseau local : l'adresse de la ROUTE PAR DÉFAUT (pas la
 # bridge docker — hostname -I peut renvoyer 172.x.x.x en premier sur une VM
 # docker, inatteignable depuis les cibles).
 HUB_IP="$(ip -4 -o route get 1 2>/dev/null | awk '{print $7; exit}')"
@@ -198,7 +198,7 @@ fi
 chmod 600 "$ADMIN_ENV"
 
 # ---- canal enrollment TLS (audit HAUT-3) ------------------------------------
-# CA labo + certificat serveur, idempotents, HORS git (hub/tls/). SAN = IP
+# CA du hub + certificat serveur, idempotents, HORS git (hub/tls/). SAN = IP
 # réseau + hostname du hub. Idempotent : si les clés sont là, rien n'est
 # régénéré (rotation = supprimer hub/tls/ + re-déploiement + re-bootstrap des
 # cibles — le CA est épinglé côté cible, il ne converge pas par le sync).
@@ -234,8 +234,8 @@ fi
 chmod 600 "$TLS_DIR/vc-ca.key" "$TLS_DIR/vc-hub.key"
 chmod 644 "$TLS_DIR/vc-ca.crt" "$TLS_DIR/vc-hub.crt"
 # D24 (audit) : la gateway nginx (8792) est en TLS — certificat signé par le
-# CA labo (SAN = IP du hub + hostname + 127.0.0.1 : les cibles poussent à
-# l'IP labo, le shipper hub-as-client à 127.0.0.1). Il vit dans
+# CA du hub (SAN = IP du hub + hostname + 127.0.0.1 : les cibles poussent à
+# l'IP réseau, le shipper hub-as-client à 127.0.0.1). Il vit dans
 # hub/gateway/tls/ (monté :ro par docker-compose sur /etc/nginx/tls) —
 # jamais dans git. Sans lui, nginx est en crash-loop (BIO_new_file KO).
 GW_TLS_DIR="$WT_HOME/hub/gateway/tls"
@@ -257,9 +257,9 @@ if [[ ! -f "$GW_TLS_DIR/vc-gw.key" ]] \
     -extfile <(printf '[v3]\nsubjectAltName = IP:%s,DNS:%s,IP:127.0.0.1\n' \
       "$HUB_IP" "$HUB_HOST") \
     -extensions v3 >/dev/null 2>&1 \
-    || die "signature du certificat gateway échouée (CA labo : $TLS_DIR)"
+    || die "signature du certificat gateway échouée (CA du hub : $TLS_DIR)"
   rm -f "$GW_TLS_DIR/vc-gw.csr"
-  log "D24 : certificat gateway généré (hub/gateway/tls/, SAN $HUB_IP / $HUB_HOST / 127.0.0.1, signé par le CA labo)"
+  log "D24 : certificat gateway généré (hub/gateway/tls/, SAN $HUB_IP / $HUB_HOST / 127.0.0.1, signé par le CA du hub)"
 fi
 chmod 600 "$GW_TLS_DIR/vc-gw.key"
 chmod 644 "$GW_TLS_DIR/vc-gw.crt"
@@ -269,7 +269,7 @@ chmod 750 "$TLS_DIR"
 # L'enrollment (User=vigicortex) lit clé + cert + clé de manifeste : un
 # hub/tls root:root 700 le fait crash-loop (uvicorn ne peut pas lire la clé).
 chown -R "$WT_USER:$WT_USER" "$TLS_DIR" 2>/dev/null || true
-# Le bootstrap embarque le CA (bloc sha256-vérifié) : câbler le CA labo dans
+# Le bootstrap embarque le CA (bloc sha256-vérifié) : câbler le CA du hub dans
 # le tree client + régénérer le bootstrap si le CA a changé. (Le repo embarque
 # un PLACEHOLDER : tant que cette étape n'a pas tourné, tout TLS échoue
 # proprement côté cible — fail-closed.)
@@ -278,7 +278,7 @@ cmp -s "$TLS_DIR/vc-ca.crt" "$WT_HOME/client/vigicortex-ca.crt" 2>/dev/null || C
 cp "$TLS_DIR/vc-ca.crt" "$WT_HOME/client/vigicortex-ca.crt"
 if [[ "$CA_CHANGED" == "1" ]]; then
   (cd "$WT_HOME" && python3 client/regen_bootstrap.py)
-  log "CA labo câblée dans le bootstrap (client/vigicortex-ca.crt + vigicortex-bootstrap.sh régénérés)"
+  log "CA du hub câblée dans le bootstrap (client/vigicortex-ca.crt + vigicortex-bootstrap.sh régénérés)"
 fi
 
 # ---- clé de signature du manifeste client (S1/S3 — spec 2026-11-23) ---------
@@ -305,7 +305,7 @@ if [[ ! -f "$MANIFEST_KEY" ]]; then
   log "WARN: clé de signature du manifeste absente ($MANIFEST_KEY) — /client/manifest servi SANS signature (les cibles récentes refuseront le sync — fail-closed)"
 fi
 # Câblage de la PUBLIQUE dans le tree client + régénération du bootstrap si la
-# clé a changé (même mécanique pull-safe que le CA labo : la publique est
+# clé a changé (même mécanique pull-safe que le CA du hub : la publique est
 # vérifiée par sha256 dans le bootstrap ; le repo embarque un PLACEHOLDER —
 # clé éphémère jamais câblée, dont la privée a été jetée — qui refuse toute
 # signature). Seule la partie PEM est comparée (le fichier du hub porte un
@@ -459,22 +459,22 @@ curl -fsS http://127.0.0.1:8794/ready >/dev/null 2>&1 || die "Loki non prêt"
 log "Loki ready"
 
 # ---------------------------------------------------------------- 7. systemd
-# Synchronise la config des canaux d'alerte de l'.env Hermes vers
+# Synchronise la config des canaux d'alerte de l'env opérateur (VIGICORTEX_ENV_FILE) vers
 # $WT_HOME/hub/alert.env — le fichier que les unités d'alerte chargent
 # (EnvironmentFile), sous l'utilisateur vigicortex qui ne PEUT PAS lire
-# l'.env Hermes (ProtectHome + droits). L'.env Hermes est la source.
+# l'env opérateur (ProtectHome + droits). L'env opérateur est la source.
 #   email (primaire) : les MÊMES balises EMAIL_* que l'infra email de
-#     Hermes (pas de duplication SMTP) + VIGICORTEX_*_TO (destinataires).
+#     opérateur (pas de duplication SMTP) + VIGICORTEX_*_TO (destinataires).
 #   Matrix (repli, D21) : MATRIX_URL/USER/PASSWORD/ROOM.
 sync_alert_env() {
-  local src="${VIGICORTEX_HERMES_ENV:-/home/hermes/.hermes/.env}"
+  local src="${VIGICORTEX_ENV_FILE:-/etc/vigicortex/operator.env}"
   local dst="$WT_HOME/hub/alert.env"
   local k v q sq
   sq="'"
   {
     echo "# VigiCortex hub — alertes : email (EMAIL_*) + repli Matrix (MATRIX_*) — 600 vigicortex:vigicortex, hors git"
     echo "# Synchronisé par hub-deploy.sh depuis : $src"
-    echo "# (mis à jour le $(date -u +%Y-%m-%dT%H:%M:%SZ)) — remplir l'.env Hermes puis re-déployer"
+    echo "# (mis à jour le $(date -u +%Y-%m-%dT%H:%M:%SZ)) — remplir l'env opérateur (VIGICORTEX_ENV_FILE) puis re-déployer"
     for k in EMAIL_SMTP_HOST EMAIL_SMTP_PORT EMAIL_ADDRESS EMAIL_PASSWORD \
              VIGICORTEX_ALERT_TO VIGICORTEX_CRITICAL_TO \
              MATRIX_URL MATRIX_USER MATRIX_PASSWORD MATRIX_ROOM \
@@ -557,20 +557,20 @@ fi
 # ---------------------------------------------------------------- 9. smoke
 fail=0
 if [[ "$IS_ROOT" == "1" ]]; then
-  # smoke TLS réel : /health (route ouverte) vérifié CONTRE le CA labo
+  # smoke TLS réel : /health (route ouverte) vérifié CONTRE le CA du hub
   # (jamais de -k) ; /inventory sans header admin DOIT répondre 403
   # (audit CRITIQUE-1 : routes admin protégées).
   curl -fsS --cacert "$WT_HOME/hub/tls/vc-ca.crt" https://127.0.0.1:8790/health >/dev/null 2>&1 \
-    && log "smoke: enrollment OK (8790, TLS vérifié contre le CA labo)" || { log "smoke: enrollment KO (TLS)"; fail=1; }
+    && log "smoke: enrollment OK (8790, TLS vérifié contre le CA du hub)" || { log "smoke: enrollment KO (TLS)"; fail=1; }
   code_adm="$(curl -s --cacert "$WT_HOME/hub/tls/vc-ca.crt" -o /dev/null -w '%{http_code}' https://127.0.0.1:8790/inventory)"
   [[ "$code_adm" == "403" ]] && log "smoke: routes admin protégées (/inventory sans secret = 403)" \
     || { log "smoke: routes admin non protégées (reçu $code_adm)"; fail=1; }
 else
   log "smoke: enrollment ignoré (mode non-root, service systemd non actif)"
 fi
-# D24 (audit) : la gateway est en TLS — le smoke vérifie CONTRE LE CA LABO
+# D24 (audit) : la gateway est en TLS — le smoke vérifie CONTRE LE CA DU HUB
 # (jamais de -k ; le certificat gateway est signé par ce CA, SAN = hostname
-# du hub + IP labo + 127.0.0.1).
+# du hub + IP réseau + 127.0.0.1).
 code="$(curl -s -o /dev/null -w '%{http_code}' --cacert "$WT_HOME/hub/tls/vc-ca.crt" -X POST https://127.0.0.1:8792/loki/loki/api/v1/push)"
 [[ "$code" == "401" ]] && log "smoke: gateway OK (401 sans creds, /loki)" || { log "smoke: gateway KO (reçu $code)"; fail=1; }
 # Auth RÉELLE avec le seed (mot de passe jamais affiché) : le hash $6$ du
@@ -617,20 +617,20 @@ cat <<EOF
 $(printf '━%.0s' $(seq 1 60))
  VigiCortex hub déployé sur $HUB_IP
 
- Portails (réseau labo) :
-   https://$HUB_IP:8790  enrollment / ingestion (TLS — CA labo épinglée
+ Portails (réseau local) :
+   https://$HUB_IP:8790  enrollment / ingestion (TLS — CA du hub épinglée
                          côté cible ; routes admin : header
                          X-VigiCortex-Admin + loopback du hub)
    https://$HUB_IP:8792   gateway cibles — /loki, deux couches : allowlist IP
                           (cibles approuvées, résolues par le reconcile
                           gateway) + basic auth par cible (\$6\$), le tout en
-                          TLS (D24 — audit : CA labo, vérifiée côté cible)
+                          TLS (D24 — audit : CA du hub, vérifiée côté cible)
  Local hub :
    127.0.0.1:8794 loki
  Secrets (600, hors git) :
    $SECRETS_FILE   credentials cibles (HUB https + gateway)
    $ADMIN_ENV      VIGICORTEX_ADMIN_SECRET (routes admin enrollment)
-   $TLS_DIR/       CA labo + certificat hub (rotation : supprimer,
+   $TLS_DIR/       CA du hub + certificat hub (rotation : supprimer,
                    re-déployer, re-bootstrap des cibles)
     $MANIFEST_KEY   clé de signature du manifeste client (Ed25519 — publique
                    câblée dans le bootstrap ; rotation = supprimer,
@@ -648,7 +648,7 @@ $(printf '━%.0s' $(seq 1 60))
          curl -fsS -H "X-VigiCortex-Admin: \$VIGICORTEX_ADMIN_SECRET" \
               https://127.0.0.1:8790/pending
          puis POST /enroll/<id>/approve (même header)
-   3. L'acteur (Hermes) :
+   3. L'acteur (agent) :
         hub/enrollment/.venv/bin/python hub/report/actor.py report 
           --data-dir hub/data
       (santé du hub : section hub de l'analyse 15 min, analysis/latest.json)

@@ -1,11 +1,11 @@
 # VigiCortex — déploiement du hub
 
-Le hub tourne sur la VM du hub (2 CPU / 8 Go / 59 Go). Périmètre **pro uniquement**.
+Le hub est une VM dédiée (dimension de référence : 2 CPU / 8 Go).
 
 ## Architecture (rappel)
 
 ```
- CIBLES (labo)                  HUB (VM Hermes)
+ CIBLES                          HUB
  ┌─────────────────────┐   push    ┌─────────────────────────────────────┐
  │ collect.sh (timer)  │ ────────► │ 8790 enrollment (token/cible)       │
  │  - état services    │           │ 8792 gateway nginx (auth basic)     │
@@ -19,7 +19,7 @@ Le hub tourne sur la VM du hub (2 CPU / 8 Go / 59 Go). Périmètre **pro uniquem
                                    │   ST + OVAL par codename            │
                                    │ data/ : inventaires + vulns         │
                                    │ digest horaire → baseline           │
-                                   │ Hermes : acteur = rapport FR        │
+                                   │ agent : acteur = rapport FR       │
                                    └─────────────────────────────────────┘
 ```
 
@@ -50,8 +50,8 @@ preuve).
 
 | Port  | Service                | Exposition                     |
 |-------|------------------------|--------------------------------|
-| 8790  | enrollment / ingestion | réseau labo (token par cible)  |
-| 8792  | gateway (loki seul)    | réseau labo (auth basic, TLS — D24 : certificat signé CA labo) |
+| 8790  | enrollment / ingestion | réseau local (token par cible)  |
+| 8792  | gateway (loki seul)    | réseau local (auth basic, TLS — D24 : certificat signé CA du hub) |
 | 8794  | Loki                   | 127.0.0.1 uniquement           |
 
 ## Préparation de la VM (disque)
@@ -231,7 +231,7 @@ une source sur une cible déjà enrollée, on re-génère la config Alloy
 (même sélection que l'enrollment) — voir `client/vigicortex-bootstrap.sh`
 fonction `install_alloy` / template `client/alloy/vigicortex-alloy.hcl`.
 
-## Rapports & alertes (Hermes)
+## Rapports & alertes (agent)
 
 L'acteur croise digest + santé hub (analyse 15 min) et produit un
 rapport **FR** :
@@ -243,11 +243,10 @@ enrollment/.venv/bin/python report/actor.py report --data-dir data
 
 - Un run = un rapport + persistance de la baseline (idempotent pour un cron).
 - Le digest horaire (timer systemd) rafraîchit `data/_last_report.json`.
-- En production, l'acteur tourne via le bot **Hermes** qui poste le rapport
-  dans le salon Matrix configuré (env `MATRIX_ROOM`, fichier de secrets du
-  hub) — pas de dashboard web.
+- En production, l'acteur tourne via l'agent (CLI + email) — pas de
+  dashboard web.
 
-## Ops courantes (Hermes du hub)
+## Ops courantes (agent du hub)
 
 ```bash
 # État du stack (2 conteneurs : loki + gateway, + 6 timers/services systemd)
@@ -269,7 +268,7 @@ cat /opt/vigicortex/hub/data/_last_report.json
 systemctl start vigicortex-vulns-detect && journalctl -u vigicortex-vulns-detect --no-pager | tail
 
 # Analyse structurée (triage CVE Debian-aware + signaux logs + fraîcheur) :
-# latest.json est 640 vigicortex:vigicortex — lecture hermes via `sg vigicortex`
+# latest.json est 640 vigicortex:vigicortex — lecture agent via `sg vigicortex`
 sg vigicortex -c 'cat /opt/vigicortex/hub/data/analysis/latest.json'
 systemctl start vigicortex-analyze && journalctl -u vigicortex-analyze --no-pager | tail
 
@@ -305,7 +304,7 @@ curl -s -H "X-VigiCortex-Admin: $VIGICORTEX_ADMIN_SECRET" \
   --data-dir /opt/vigicortex/hub/data --window 3600
 #   --json pour l'analyse ; sortie lisible + ⚠ si un host dépasse le seuil
 #   (VIGICORTEX_PUSH_THRESHOLD_MB, défaut 10 Mo/1 h ; au-delà, l'acteur
-#    ajoute une ligne « bande passante » au rapport RC)
+#    ajoute une ligne « bande passante » au rapport (email))
 
 # Revoyer un secret cible (jamais dans les logs/bot : fichier 600)
 cat /root/vigicortex-hub-secrets.env
@@ -322,7 +321,7 @@ cd /opt/vigicortex && sudo git pull && sudo bash deploy/hub-deploy.sh
 Le deploy est idempotent : compose (images pinnées), venv,
 installation des unités **+ redémarrage** d'enrollment et des 4 timers —
 sans ce redémarrage, un pull qui change `hub/` laisserait l'ancien code en
-mémoire et le live divergerait du repo (fix `d1e984e`).
+mémoire et le live divergerait du repo .
 
 **Cibles** : **rien à faire** — chaque cible tire son client du hub toutes
 les 15 min (`vigicortex-sync.timer` : `GET /client/manifest` puis, seulement
@@ -410,5 +409,5 @@ systemctl start vigicortex-retention
 
 ## Paliers suivants (non inclus)
 
-- **Trivy** : SCA + images (gap confirmé, section dédiée dans spec.md).
+- **Trivy** : SCA + images (gap confirmé).
 - **OpenObserve** : option dashboard 2ᵉ temps si le besoin apparaît.

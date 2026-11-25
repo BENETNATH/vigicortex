@@ -3,7 +3,7 @@
 
 Chaque push de cible écrit un fichier horodaté ``<type>-<ts>.json`` dans
 ``data/<host>/`` ; la taille de ces fichiers EST le volume réellement
-transféré sur le réseau labo. Ce module somme ces tailles par host/type
+transféré sur le réseau local. Ce module somme ces tailles par host/type
 sur une fenêtre glissante (défaut : la durée du rapport, ex. 1 h) :
 
 - ``recent_push_bytes`` : volume récent par host (données brutes, pur) ;

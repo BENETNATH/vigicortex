@@ -7,12 +7,12 @@ Wants=network-online.target
 Type=oneshot
 User=vigicortex
 Group=vigicortex
-# 027 : les fichiers data/ restent écrits par le groupe (l'acteur Hermes lit
+# 027 : les fichiers data/ restent écrits par le groupe (l'agent lit
 # latest.json ; avec l'umask systemd 022 ils seraient 644).
 UMask=027
 WorkingDirectory=/opt/vigicortex/hub
 # Secrets (email + Matrix) dans alert.env (600 vigicortex:vigicortex, hors
-# git, synchronisé par le deploy depuis l'.env Hermes) :
+# git, synchronisé par le deploy depuis l'env opérateur (VIGICORTEX_ENV_FILE) :
 #   EMAIL_SMTP_HOST / EMAIL_SMTP_PORT / EMAIL_ADDRESS / EMAIL_PASSWORD
 #   VIGICORTEX_ALERT_TO [VIGICORTEX_CRITICAL_TO]
 #   repli Matrix : MATRIX_URL / MATRIX_USER / MATRIX_PASSWORD / MATRIX_ROOM

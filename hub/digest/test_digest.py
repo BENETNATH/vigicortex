@@ -25,20 +25,20 @@ def _tmpdir(tmp_path):
 
 def test_build_report_joins_inventory_vulns_state(tmp_path):
     dd = _tmpdir(tmp_path)
-    _mkhost(dd, "lab-01",
+    _mkhost(dd, "target-01",
             os_data={"os": {"name": "Debian 12", "kernel": "6.1"}, "services": ["nginx", "docker"],
                      "containers": ["nextcloud"], "logs": ["journal"]},
-            vuls={"host": "lab-01", "vulns": [
+            vuls={"host": "target-01", "vulns": [
                 # audit D25 (24/11) : fixedState « unfixed » (correctif non
                 # appliqué) — les entrées « fixed » ne sont plus des risques
                 {"id": "CVE-2026-119618", "cvss": 9.8, "package": "apache2",
                  "installed": "2.4.69", "fixed": "2.4.71", "fixedState": "unfixed"},
                 {"id": "CVE-2026-73857", "package": "libxml2"}]},
-            state={"host": "lab-01", "services": [
+            state={"host": "target-01", "services": [
                 {"name": "nginx", "status": "up", "latency_ms": 12},
                 {"name": "docker", "status": "down"}]})
     rep = digest.build_report(dd)
-    h = rep["hosts"]["lab-01"]
+    h = rep["hosts"]["target-01"]
     assert h["os"]["name"] == "Debian 12"
     assert h["containers"] == ["nextcloud"]
     # risks normalized + severity computed

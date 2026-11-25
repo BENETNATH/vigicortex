@@ -6,7 +6,7 @@ Date : 2026-11-17 — Statut : validée
 
 Le bootstrap installe Grafana Alloy en téléchargeant le zip (~300 Mo) puis en
 extrait le binaire (~606 Mo pour v1.22 amd64) dans un tmp `mktemp -d` — c'est-à-dire
-`/tmp`. Sur une cible avec un LV `/tmp` de 414 Mo (cas réel : `serv-pi-diggy-p-01`),
+`/tmp`. Sur une cible avec un LV `/tmp` de 414 Mo (cas réel : `target-01`),
 l'extraction échoue en `OSError: [Errno 28] No space left on device` et les logs sont
 désactivés silencieusement (un warn). Il faut : vérifier l'espace AVANT, proposer un
 autre emplacement sur la VM si besoin, et toujours chiffrer l'échec.

@@ -108,12 +108,12 @@ def test_reconcile_allowlist_exact():
     # approuvées {A,B} + hub, résolution A→ip_a, B→ip_b :
     # allowlist = exactement allow ip_a; allow ip_b; allow <hub>; deny all;
     ips, lkg, warnings = gr.reconcile(
-        ["a-host", "b-host"], "192.168.122.224",
+        ["a-host", "b-host"], "192.0.2.10",
         _fixed_resolve({"a-host": "10.0.0.1", "b-host": "10.0.0.2"}),
     )
-    assert ips == ["10.0.0.1", "10.0.0.2", "192.168.122.224"]
+    assert ips == ["10.0.0.1", "10.0.0.2", "192.0.2.10"]
     assert gr.render_allowlist(ips) == (
-        "allow 10.0.0.1;\nallow 10.0.0.2;\nallow 192.168.122.224;\ndeny all;\n"
+        "allow 10.0.0.1;\nallow 10.0.0.2;\nallow 192.0.2.10;\ndeny all;\n"
     )
     assert lkg == {"a-host": "10.0.0.1", "b-host": "10.0.0.2"}
     assert warnings == []
@@ -124,11 +124,11 @@ def test_reconcile_lkg_kept_on_resolution_failure():
     # (pas de drop sur coupure transitoire) + avertissement (pas de drop
     # silencieux).
     ips, lkg, warnings = gr.reconcile(
-        ["a-host", "b-host"], "192.168.122.224",
+        ["a-host", "b-host"], "192.0.2.10",
         _fixed_resolve({"a-host": "10.0.0.1"}, fail=("b-host",)),
         lkg={"b-host": "10.0.9.9"},
     )
-    assert ips == ["10.0.0.1", "10.0.9.9", "192.168.122.224"]
+    assert ips == ["10.0.0.1", "10.0.9.9", "192.0.2.10"]
     assert lkg == {"a-host": "10.0.0.1", "b-host": "10.0.9.9"}
     assert len(warnings) == 1 and "b-host" in warnings[0] and "10.0.9.9" in warnings[0]
 
@@ -137,27 +137,27 @@ def test_reconcile_never_known_omitted_with_warning():
     # Jamais d'IP connue (échec + pas de LKG) → omise de l'allowlist +
     # avertissement explicite.
     ips, lkg, warnings = gr.reconcile(
-        ["a-host", "b-host"], "192.168.122.224",
+        ["a-host", "b-host"], "192.0.2.10",
         _fixed_resolve({"a-host": "10.0.0.1"}, fail=("b-host",)),
     )
-    assert ips == ["10.0.0.1", "192.168.122.224"]
+    assert ips == ["10.0.0.1", "192.0.2.10"]
     assert lkg == {"a-host": "10.0.0.1"}
     assert len(warnings) == 1 and "b-host" in warnings[0]
     assert "10.0.0.2" not in " ".join(warnings)  # rien d'inventé
 
 
 def test_resolve_hostname_dns_ip_returned(monkeypatch):
-    monkeypatch.setattr("socket.gethostbyname", lambda name: "192.168.122.240")
-    assert gr.resolve_hostname("serv-ics-tools-p-01") == "192.168.122.240"
+    monkeypatch.setattr("socket.gethostbyname", lambda name: "192.0.2.40")
+    assert gr.resolve_hostname("target-02") == "192.0.2.40"
 
 
 def test_resolve_hostname_loopback_is_resolution_failure(monkeypatch):
     """D-S4 : /etc/hosts (cloud-init) mappe le propre nom de l'hôte vers
     127.0.1.1 ; nsswitch (files d'abord) sert cette entrée avant le DNS
-    labo. Le loopback n'est jamais l'IP d'une cible → échec de résolution."""
+    local. Le loopback n'est jamais l'IP d'une cible → échec de résolution."""
     monkeypatch.setattr("socket.gethostbyname", lambda name: "127.0.1.1")
     try:
-        gr.resolve_hostname("serv-pi-bot-i-01")
+        gr.resolve_hostname("hub-01")
     except OSError as e:
         assert "loopback" in str(e)
     else:
@@ -169,10 +169,10 @@ def test_current_ip_loopback_falls_back_to_lkg(monkeypatch, tmp_path):
     127.0.1.1 : résolution loopback → repli last-known-good, pas fail-closed
     sur un artefact /etc/hosts."""
     state = tmp_path / ".reconcile-state.json"
-    state.write_text('{"serv-pi-bot-i-01": "192.168.122.224"}\n')
+    state.write_text('{"hub-01": "192.0.2.10"}\n')
     monkeypatch.setattr("socket.gethostbyname", lambda name: "127.0.1.1")
-    assert gr.current_ip("serv-pi-bot-i-01",
-                        lkg_path=str(state)) == "192.168.122.224"
+    assert gr.current_ip("hub-01",
+                        lkg_path=str(state)) == "192.0.2.10"
 
 
 def test_reconcile_dedup_and_hub_ip():
@@ -189,11 +189,11 @@ def test_reconcile_revoked_target_dropped():
     # B n'est plus approuvée (révoquée) → absente de l'allowlist ET de
     # l'état LKG au run suivant.
     ips, lkg, _ = gr.reconcile(
-        ["a-host"], "192.168.122.224",
+        ["a-host"], "192.0.2.10",
         _fixed_resolve({"a-host": "10.0.0.1"}),
         lkg={"a-host": "10.0.0.1", "b-host": "10.0.2.2"},
     )
-    assert ips == ["10.0.0.1", "192.168.122.224"]
+    assert ips == ["10.0.0.1", "192.0.2.10"]
     assert lkg == {"a-host": "10.0.0.1"}
 
 
@@ -202,12 +202,12 @@ def test_reconcile_hub_hostname_in_state_when_resolution_fails():
     # échoue (loopback) avec un état vide → sans hub_hostname il serait omis
     # de l'état → gate IP 403 permanent. Avec : inscrit à son IP réelle.
     ips, lkg, warnings = gr.reconcile(
-        ["a-host", "hub-host"], "192.168.122.224",
+        ["a-host", "hub-host"], "192.0.2.10",
         _fixed_resolve({"a-host": "10.0.0.1"}, fail=("hub-host",)),
         hub_hostname="hub-host",
     )
-    assert ips == ["10.0.0.1", "192.168.122.224"]
-    assert lkg == {"a-host": "10.0.0.1", "hub-host": "192.168.122.224"}
+    assert ips == ["10.0.0.1", "192.0.2.10"]
+    assert lkg == {"a-host": "10.0.0.1", "hub-host": "192.0.2.10"}
     assert any("hub-host" in w for w in warnings)
 
 
@@ -215,12 +215,12 @@ def test_reconcile_hub_hostname_pinned_to_hub_ip():
     # L'entrée du hub dans l'état est toujours son IP réelle (hub_ip) —
     # jamais l'issue d'une résolution qui pourrait diverger (split-DNS).
     ips, lkg, _ = gr.reconcile(
-        ["hub-host"], "192.168.122.224",
+        ["hub-host"], "192.0.2.10",
         _fixed_resolve({"hub-host": "10.0.0.99"}),
         hub_hostname="hub-host",
     )
-    assert ips == ["10.0.0.99", "192.168.122.224"]
-    assert lkg["hub-host"] == "192.168.122.224"
+    assert ips == ["10.0.0.99", "192.0.2.10"]
+    assert lkg["hub-host"] == "192.0.2.10"
 
 
 # ------------------------------------------------- V2 htpasswd + V4 idempotence
@@ -259,7 +259,7 @@ def test_reconcile_outputs_byte_identical(tmp_path):
     def run(d):
         state_in = gr.load_state(os.path.join(d, gr.STATE_FILE))
         ips, new_state, _ = gr.reconcile(
-            ["a-host", "b-host"], "192.168.122.224", resolve, lkg=state_in)
+            ["a-host", "b-host"], "192.0.2.10", resolve, lkg=state_in)
         gr.write_outputs(
             d, gr.render_allowlist(ips),
             gr.build_htpasswd(
@@ -379,12 +379,12 @@ def test_cli_end_to_end(tmp_path, monkeypatch):
     # réelle dans l'état — pas le nom machine du poste de test.
     monkeypatch.setattr(gr.socket, "gethostname", lambda: "hub-host")
 
-    rc = gr.main(["--dir", str(gw), "--db", str(db), "--hub-ip", "192.168.122.224"])
+    rc = gr.main(["--dir", str(gw), "--db", str(db), "--hub-ip", "192.0.2.10"])
     assert rc == 0
 
     allow = (gw / "allowlist.conf").read_text()
     assert allow == ("allow 10.0.0.1;\nallow 10.0.0.2;\nallow 127.0.0.1;\n"
-                     "allow 192.168.122.224;\ndeny all;\n")
+                     "allow 192.0.2.10;\ndeny all;\n")
     htp = (gw / "htpasswd_source").read_text()
     lines = htp.splitlines()
     assert lines[0] == "vuls:$6$seedseedseedse$hash"
@@ -397,7 +397,7 @@ def test_cli_end_to_end(tmp_path, monkeypatch):
     # hub-as-target (D-S4) : le hub est inscrit dans l'état à son IP réelle
     # même si son autorésolution échoue (loopback) — gate IP 403 évité.
     assert state == {"a-host": "10.0.0.1", "b-host": "10.0.0.2",
-                     "hub-host": "192.168.122.224"}
+                     "hub-host": "192.0.2.10"}
 
 
 def test_cli_missing_db_is_empty_allowlist(tmp_path, monkeypatch):
@@ -432,13 +432,13 @@ def test_detect_hub_ip_src_token_variants(monkeypatch):
         monkeypatch.setattr(gr.subprocess, "run", run)
 
     # cas normal : via + src
-    _fake_run("default via 192.168.122.1 dev eth0 src 192.168.122.224 uid 0\n    cache\n")
-    assert gr._detect_hub_ip() == "192.168.122.224"
+    _fake_run("default via 192.0.2.1 dev eth0 src 192.0.2.10 uid 0\n    cache\n")
+    assert gr._detect_hub_ip() == "192.0.2.10"
     # route directe : sans « via », « src » plus tôt
-    _fake_run("1 dev eth0 src 192.168.122.224 uid 0\n    cache\n")
-    assert gr._detect_hub_ip() == "192.168.122.224"
+    _fake_run("1 dev eth0 src 192.0.2.10 uid 0\n    cache\n")
+    assert gr._detect_hub_ip() == "192.0.2.10"
     # pas de « src » du tout → repli hostname (jamais d'IndexError)
-    _fake_run("default via 192.168.122.1 dev eth0 uid 0\n")
+    _fake_run("default via 192.0.2.1 dev eth0 uid 0\n")
     monkeypatch.setattr(gr.socket, "gethostbyname", lambda h: "10.0.0.9")
     monkeypatch.setattr(gr.socket, "gethostname", lambda: "hub")
     assert gr._detect_hub_ip() == "10.0.0.9"

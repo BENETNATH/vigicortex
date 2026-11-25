@@ -81,7 +81,7 @@ services non ok dans `actor.hub_health_lines`, déjà en place).
 - `hub/vulns/*` (detect/refresh/stdata/ovaldata) : le comportement de
   fraîcheur est déjà correct (swap atomique, mtime témoin).
 - Script monitor `vigicortex-night-watch.sh` (hors repo) : éventuelle
-  ligne `hub:vulns_data` en follow-up Hermes, pas ici.
+  ligne `hub:vulns_data` en follow-up agent, pas ici.
 - `VIGICORTEX_VULS_URL` dans `vigicortex-vulns-detect.service` :
   toujours consommé par les moteurs vuls/shadow (rollback D25).
 - Le job watch (en pause), client/ (aucun changement → pas de

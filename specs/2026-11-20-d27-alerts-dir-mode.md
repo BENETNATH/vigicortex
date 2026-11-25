@@ -10,7 +10,7 @@ Le run de veille de 10:48 a vu le heartbeat LLM échouer :
 `data/alerts/` avait été créé à la volée par les timers (`User=vigicortex`,
 `UMask=027`) via `os.makedirs(..., exist_ok=True)` **sans mode** →
 0777 & ~027 = **750** : le groupe `vigicortex` n'avait pas le bit write.
-L'agent (user `hermes`, groupe `vigicortex`, via `sg vigicortex -c`) ne peut
+L'agent (user de l'opérateur, groupe `vigicortex`, via `sg vigicortex -c`) ne peut
 ni toucher le heartbeat ni écrire dans `pending/` → le run `notify` lit le
 heartbeat comme périmé → le repli « LLM indispo → mail classique » est
 permanent : chaque alerte part en email direct au lieu d'être stagiée pour

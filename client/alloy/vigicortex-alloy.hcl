@@ -17,7 +17,7 @@ loki.write "hub" {
       username = "{{LOKI_USER}}"
       password = "{{LOKI_PASS}}"
     }
-    // D24 (audit) : gateway en TLS — CA épinglée du labo (posée par le
+    // D24 (audit) : gateway en TLS — CA épinglée du hub (posée par le
     // bootstrap). Générée par gen_alloy.py (--loki-ca) quand le canal est
     // https (schéma loki.write Alloy v1.22 : tls_config / ca_file).
     tls_config {

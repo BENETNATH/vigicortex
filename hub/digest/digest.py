@@ -6,9 +6,9 @@ each a `.latest.json` file under <data_dir>/<host>/) and produces:
     plus the hub's own partitions under the top-level 'hub' key),
   - a diff vs the previous report (new/gone risks, state changes, hosts,
     disk alerts on threshold crossing — not every report),
-  - a human-readable summary (for the actor/Hermes to phrase alerts).
+  - a human-readable summary (for the agent to phrase alerts).
 
-The digest is a *capteur*: it produces facts. The actor (Hermes) interprets
+The digest is a *capteur*: it produces facts. The agent interprets
 and alerts. Pure stdlib — runs anywhere with python3.
 """
 from __future__ import annotations

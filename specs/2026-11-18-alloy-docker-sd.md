@@ -4,8 +4,8 @@ Date : 2026-11-18 — Statut : en attente de validation
 
 ## Contexte
 
-Accident réel (18/11, `serv-pi-diggy-p-01`) : les 7 sources docker approuvées
-(diggypaper-*) ne remontent aucun log dans Loki, alors que :
+Accident réel (18/11, `target-01`) : les 7 sources docker approuvées
+(7 conteneurs d'une même application) ne remontent aucun log dans Loki, alors que :
 - le HCL généré contient bien le bloc `loki.source.docker` (7 cibles `name = ...`) ;
 - les containers existent avec les noms exacts ;
 - le service alloy tourne root (accès `/var/run/docker.sock` OK) ;
@@ -206,8 +206,8 @@ sources docker :
    montrer les flux docker (labels `__meta_docker_container_name` /
    `__meta_docker_container_id`).
 
-Cibles concernées : `serv-pi-diggy-p-01` (7 diggypaper),
-`serv-ics-tools-p-01` (wordpress_temp-* — mêmes symptômes : aucun flux docker
+Cibles concernées : `target-01` (7 conteneurs d'application),
+`target-02` (conteneurs wordpress — mêmes symptômes : aucun flux docker
 dans Loki, donc le même no-op y est actif).
 
 ## §5 — e2e hub (option, tranché en revue)

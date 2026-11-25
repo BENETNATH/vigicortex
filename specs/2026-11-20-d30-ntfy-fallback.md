@@ -33,8 +33,8 @@ poll — le DPI n'intercepte pas le trafic ntfy.sh.
   configuré puis Matrix ; lève si aucun canal ne passe.
 - `notify.py` / `gate.py` / `disk_alert.py` — envoi via `channels.fallback_post`
   (l'audit porte `via="fallback"`).
-- `deploy/hub-deploy.sh` — sync `NTFY_URL`/`NTFY_TOPIC` depuis le `.env`
-  Hermes vers `alert.env` (600).
+- `deploy/hub-deploy.sh` — sync `NTFY_URL`/`NTFY_TOPIC` depuis l'env
+  opérateur (`VIGICORTEX_ENV_FILE`) vers `alert.env` (600).
 
 ## Tests
 
@@ -43,6 +43,6 @@ HTTP, chaine ntfy→Matrix, tous en échec → lève). Barre : 316 → 326.
 
 ## Déploiement
 
-1. Créer un topic ntfy.sh long/aléatoire, le mettre dans le `.env` Hermes
+1. Créer un topic ntfy.sh long/aléatoire, le mettre dans l'env opérateur (`VIGICORTEX_ENV_FILE`)
    (`NTFY_TOPIC=...`, optionnellement `NTFY_URL` pour un self-hosted).
 2. `git pull && deploy` (hub-deploy.sh sync les variables dans alert.env).

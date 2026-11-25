@@ -96,7 +96,7 @@ def test_second_commit_without_new_review_blocked(wired):
 def test_waiver_one_commit_then_gone(wired):
     (wired / "x.txt").write_text("x\n")
     git(wired, "add", "x.txt", check=True)
-    waiver = wired / ".git" / "hermes-review-waived"
+    waiver = wired / ".git" / "vigicortex-review-waived"
     subprocess.run(["sh", str(wired / "scripts" / "waive-review.sh")],
                    cwd=wired, check=True, capture_output=True)
     assert waiver.exists()

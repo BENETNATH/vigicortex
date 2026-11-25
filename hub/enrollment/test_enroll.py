@@ -25,7 +25,7 @@ def test_enroll_creates_pending():
     r = client.post(
         "/enroll",
         json={
-            "hostname": "lab-vm-01",
+            "hostname": "test-vm-01",
             "ip": "10.0.0.5",
             "os_info": {"name": "Debian GNU/Linux 12", "kernel": "6.1.0"},
             "services": ["nginx", "docker"],
@@ -40,13 +40,13 @@ def test_enroll_creates_pending():
     assert body["id"]
     p = client.get("/pending", headers=ADMIN).json()["pending"]
     assert len(p) == 1
-    assert p[0]["hostname"] == "lab-vm-01"
+    assert p[0]["hostname"] == "test-vm-01"
     assert p[0]["os_info"]["kernel"] == "6.1.0"
 
 
 def test_approve_issues_token_and_registers():
     client, _, _ = make_client()
-    eid = client.post("/enroll", json={"hostname": "lab-vm-02"}).json()["id"]
+    eid = client.post("/enroll", json={"hostname": "test-vm-02"}).json()["id"]
     r = client.post(f"/enroll/{eid}/approve", headers=ADMIN)
     assert r.status_code == 200
     assert r.json()["status"] == "approved"
@@ -54,7 +54,7 @@ def test_approve_issues_token_and_registers():
     assert token
     inv = client.get("/inventory", headers=ADMIN).json()["inventory"]
     assert len(inv) == 1
-    assert inv[0]["hostname"] == "lab-vm-02"
+    assert inv[0]["hostname"] == "test-vm-02"
     assert "token" not in inv[0]  # token not leaked in inventory
 
 
@@ -66,16 +66,16 @@ def test_report_requires_valid_token():
 
 def test_report_with_valid_token_accepted():
     client, _, _ = make_client()
-    token = _approve(client, "lab-vm-03")
+    token = _approve(client, "test-vm-03")
     r = client.post("/report", headers={"Authorization": f"Bearer {token}"})
     assert r.status_code == 200
-    assert r.json()["hostname"] == "lab-vm-03"
+    assert r.json()["hostname"] == "test-vm-03"
 
 
 def test_report_stores_payload_for_digestion():
     client, _, data_dir = make_client()
-    token = _approve(client, "lab-vm-06")
-    vuls = {"host": "lab-vm-06", "vulns": [{"id": "CVE-2026-119618", "cvss": 9.8}]}
+    token = _approve(client, "test-vm-06")
+    vuls = {"host": "test-vm-06", "vulns": [{"id": "CVE-2026-119618", "cvss": 9.8}]}
     r = client.post(
         "/report",
         json={"type": "vuls", "data": vuls},
@@ -83,7 +83,7 @@ def test_report_stores_payload_for_digestion():
     )
     assert r.status_code == 200
     # timestamped copy + a stable "latest" pointer, both under the host dir
-    host_dir = os.path.join(data_dir, "lab-vm-06")
+    host_dir = os.path.join(data_dir, "test-vm-06")
     assert os.path.isdir(host_dir)
     latest = os.path.join(host_dir, "vuls.latest.json")
     assert os.path.isfile(latest)
@@ -94,10 +94,10 @@ def test_report_stores_payload_for_digestion():
 
 def test_report_stores_raw_vuls_scan_normalized():
     client, _, data_dir = make_client()
-    token = _approve(client, "lab-vm-08")
+    token = _approve(client, "test-vm-08")
     raw_scan = {
         "jsonVersion": 4,
-        "serverName": "lab-vm-08",
+        "serverName": "test-vm-08",
         "family": "ubuntu",
         "release": "24.04",
         "packages": {"nginx": {"name": "nginx", "version": "1.18.0-2"}},
@@ -116,9 +116,9 @@ def test_report_stores_raw_vuls_scan_normalized():
         headers={"Authorization": f"Bearer {token}"},
     )
     assert r.status_code == 200
-    latest = json.load(open(os.path.join(data_dir, "lab-vm-08", "vuls.latest.json")))
+    latest = json.load(open(os.path.join(data_dir, "test-vm-08", "vuls.latest.json")))
     # schéma digest (plus le ScanResult brut)
-    assert latest["host"] == "lab-vm-08"
+    assert latest["host"] == "test-vm-08"
     assert latest["vulns"] == [
         {
             "id": "CVE-2026-4242",
@@ -198,7 +198,7 @@ def test_enroll_rejects_reserved_hostnames():
 
 def test_enroll_accepts_legit_hostname_formats():
     client, _, _ = make_client()
-    for good in ("lab-vm-01", "e2e-vm-01", "vm01", "a.b-c.d", "A1"):
+    for good in ("test-vm-01", "e2e-vm-01", "vm01", "a.b-c.d", "A1"):
         r = client.post("/enroll", json={"hostname": good})
         assert r.status_code == 202, f"{good!r} est légitime (got {r.status_code})"
 
@@ -242,7 +242,7 @@ def test_report_isolates_hosts():
 
 def test_reject():
     client, _, _ = make_client()
-    eid = client.post("/enroll", json={"hostname": "lab-vm-04"}).json()["id"]
+    eid = client.post("/enroll", json={"hostname": "test-vm-04"}).json()["id"]
     r = client.post(f"/enroll/{eid}/reject", headers=ADMIN)
     assert r.json()["status"] == "rejected"
     assert client.get("/inventory", headers=ADMIN).json()["inventory"] == []
@@ -251,7 +251,7 @@ def test_reject():
 
 def test_approve_twice_conflicts():
     client, _, _ = make_client()
-    eid = client.post("/enroll", json={"hostname": "lab-vm-05"}).json()["id"]
+    eid = client.post("/enroll", json={"hostname": "test-vm-05"}).json()["id"]
     client.post(f"/enroll/{eid}/approve", headers=ADMIN)
     r = client.post(f"/enroll/{eid}/approve", headers=ADMIN)
     assert r.status_code == 409
@@ -264,7 +264,7 @@ def test_unknown_enrollment_404():
 
 def test_status_reveals_token_only_after_approval():
     client, _, _ = make_client()
-    eid = client.post("/enroll", json={"hostname": "lab-vm-07"}).json()["id"]
+    eid = client.post("/enroll", json={"hostname": "test-vm-07"}).json()["id"]
     s = client.get(f"/enroll/{eid}/status", headers=ADMIN).json()
     assert s["status"] == "pending"
     assert "token" not in s
@@ -276,7 +276,7 @@ def test_status_reveals_token_only_after_approval():
 
 def test_revoke_approved_target_invalidates_token():
     client, _, _ = make_client()
-    eid = client.post("/enroll", json={"hostname": "lab-vm-07"}).json()["id"]
+    eid = client.post("/enroll", json={"hostname": "test-vm-07"}).json()["id"]
     r = client.post(f"/enroll/{eid}/approve", headers=ADMIN)
     assert r.status_code == 200
     token = r.json()["token"]
@@ -288,12 +288,12 @@ def test_revoke_approved_target_invalidates_token():
     assert client.post("/report", headers={"Authorization": f"Bearer {token}"}).status_code == 401
     # plus dans l'inventaire
     inv = client.get("/inventory", headers=ADMIN).json()["inventory"]
-    assert all(h["hostname"] != "lab-vm-07" for h in inv)
+    assert all(h["hostname"] != "test-vm-07" for h in inv)
 
 
 def test_revoke_pending_conflicts():
     client, _, _ = make_client()
-    eid = client.post("/enroll", json={"hostname": "lab-vm-08"}).json()["id"]
+    eid = client.post("/enroll", json={"hostname": "test-vm-08"}).json()["id"]
     assert client.post(f"/enroll/{eid}/revoke", headers=ADMIN).status_code == 409
 
 
@@ -309,23 +309,23 @@ def test_reenroll_approved_hostname_conflicts():
     approbation émettrait un second token vivant, et sa révocation casserait
     le client (bug 14/11 — le client poussait 401 avec un token révoqué)."""
     client, _, _ = make_client()
-    _approve(client, "lab-vm-10")
-    r = client.post("/enroll", json={"hostname": "lab-vm-10"})
+    _approve(client, "test-vm-10")
+    r = client.post("/enroll", json={"hostname": "test-vm-10"})
     assert r.status_code == 409
     assert "already enrolled" in r.json()["detail"]
     # la row approuvée est intacte et son token pousse toujours
     inv = client.get("/inventory", headers=ADMIN).json()["inventory"]
-    assert len([h for h in inv if h["hostname"] == "lab-vm-10"]) == 1
+    assert len([h for h in inv if h["hostname"] == "test-vm-10"]) == 1
 
 
 def test_reenroll_revoked_hostname_allowed():
     """Rotation volontaire : une fois l'ancienne row révoquée, le hostname
     peut se ré-enroller (le client récupère un nouveau token)."""
     client, _, _ = make_client()
-    eid = client.post("/enroll", json={"hostname": "lab-vm-11"}).json()["id"]
+    eid = client.post("/enroll", json={"hostname": "test-vm-11"}).json()["id"]
     client.post(f"/enroll/{eid}/approve", headers=ADMIN)
     client.post(f"/enroll/{eid}/revoke", headers=ADMIN)
-    r = client.post("/enroll", json={"hostname": "lab-vm-11"})
+    r = client.post("/enroll", json={"hostname": "test-vm-11"})
     assert r.status_code == 202
     r2 = client.post(f"/enroll/{r.json()['id']}/approve", headers=ADMIN)
     assert r2.status_code == 200
@@ -340,13 +340,13 @@ def test_approve_second_row_same_hostname_conflicts():
     """Filet : si une row pending existe déjà pour un hostname approuvé
     (créée avant le garde), son approbation est refusée."""
     client, db, _ = make_client()
-    _approve(client, "lab-vm-12")
+    _approve(client, "test-vm-12")
     # création directe de la row pending (contournement du garde /enroll)
     import sqlite3
     conn = sqlite3.connect(db)
     conn.execute(
         "INSERT INTO enrollments (id, hostname, status, created_at)"
-        " VALUES ('duprow000', 'lab-vm-12', 'pending', '2026-11-14T21:56:33')"
+        " VALUES ('duprow000', 'test-vm-12', 'pending', '2026-11-14T21:56:33')"
     )
     conn.commit(); conn.close()
     r = client.post("/enroll/duprow000/approve", headers=ADMIN)
@@ -358,13 +358,13 @@ def test_audit_traces_lifecycle():
     """Chaque action de cycle de vie laisse une trace dans la table audit
     (le probe silencieux du 14/11 aurait été attribuable en une requête)."""
     client, db, _ = make_client()
-    eid = client.post("/enroll", json={"hostname": "lab-vm-13"}).json()["id"]
+    eid = client.post("/enroll", json={"hostname": "test-vm-13"}).json()["id"]
     client.post(f"/enroll/{eid}/approve", headers=ADMIN)
     client.post(f"/enroll/{eid}/revoke", headers=ADMIN)
     import sqlite3
     conn = sqlite3.connect(db)
     actions = [r[0] for r in conn.execute(
-        "SELECT action FROM audit WHERE hostname='lab-vm-13' ORDER BY ts")]
+        "SELECT action FROM audit WHERE hostname='test-vm-13' ORDER BY ts")]
     conn.close()
     assert actions == ["enroll", "approve", "revoke"]
 
@@ -372,7 +372,7 @@ def test_audit_traces_lifecycle():
 # --- audit CRITIQUE-1 : routes admin protégées (secret header + loopback) ----
 # Les routes d'administration (pending/inventory/approve/reject/revoke/
 # status) étaient ouvertes sur 0.0.0.0:8790 : auto-approbation + exfiltration
-# de bearer depuis le labo. Contrat : header X-VigiCortex-Admin (secret 600
+# de bearer depuis le réseau. Contrat : header X-VigiCortex-Admin (secret 600
 # côté hub) ET origine loopback ; secret absent → 403 mais service debout ;
 # /health ouvert pour le preflight du bootstrap ; /poll côté cible (id =
 # capacité 128 bits) pour la livraison du token.
@@ -494,7 +494,7 @@ def test_enroll_rate_limited(monkeypatch):
     _e._rate_buckets.clear()  # état global partagé entre tests
     monkeypatch.setenv("VIGICORTEX_RATE_ENROLL_MAX", "3")
     client, _, _ = make_client()
-    codes = [client.post("/enroll", json={"hostname": f"lab-vm-2{i}"}).status_code
+    codes = [client.post("/enroll", json={"hostname": f"test-vm-2{i}"}).status_code
              for i in range(5)]
     assert codes[:3] == [202, 202, 202]
     assert codes[3] == 429 and codes[4] == 429
@@ -522,14 +522,14 @@ def test_report_writes_are_atomic(tmp_path, monkeypatch):
     monkeypatch.setattr(_e, "atomic_write_json",
                         lambda path, obj: (calls.append(path), real(path, obj))[1])
     client, _, data_dir = make_client()
-    token = _approve(client, "lab-vm-22")
+    token = _approve(client, "test-vm-22")
     r = client.post(
         "/report",
-        json={"type": "state", "data": {"host": "lab-vm-22", "services": []}},
+        json={"type": "state", "data": {"host": "test-vm-22", "services": []}},
         headers={"Authorization": f"Bearer {token}"},
     )
     assert r.status_code == 200
-    host_dir = os.path.join(data_dir, "lab-vm-22")
+    host_dir = os.path.join(data_dir, "test-vm-22")
     assert any(p.endswith("state.latest.json") for p in calls)
     assert any(os.path.basename(p).startswith("state-") and p.endswith(".json")
                for p in calls)
@@ -743,9 +743,9 @@ def test_report_history_is_change_only():
     une granularité d'une seconde et deux pushes dans la même seconde
     écriraient le même nom de fichier."""
     client, _, _ = make_client()
-    token = _approve(client, "lab-vm-20")
+    token = _approve(client, "test-vm-20")
     hdrs = {"Authorization": f"Bearer {token}"}
-    body = {"type": "state", "data": {"host": "lab-vm-20",
+    body = {"type": "state", "data": {"host": "test-vm-20",
                                       "services": [{"name": "ssh", "status": "up"}]}}
     r1 = client.post("/report", json=body, headers=hdrs).json()
     assert r1["path"] is not None        # premier push : historique écrit

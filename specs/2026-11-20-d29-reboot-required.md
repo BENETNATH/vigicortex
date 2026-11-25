@@ -69,9 +69,9 @@ Le payload metrics pousse déjà `reboot_required` (fichier Debian
 
 ## Vérification réelle (20/11, données prod)
 
-- `serv-ics-tools-p-01` : `reboot_required=True, pkgs=2` (kernel mis à
+- `target-02` : `reboot_required=True, pkgs=2` (kernel mis à
   jour, non rebooté) → dry-run `disk_alert.py run --dry-run` :
-  « [warn] serv-ics-tools-p-01 : reboot requis — 2 paquet(s) —
+  « [warn] target-02 : reboot requis — 2 paquet(s) —
   correctifs non actifs » stagié.
 - Bascules simulées sur copie temporaire des données prod :
   `True→False` → ligne `REBOOT …: effectué`, notable=False ;

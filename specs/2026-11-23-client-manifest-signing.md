@@ -12,7 +12,7 @@ env `VIGICORTEX_CLIENT_MANIFEST_KEY` (unité systemd correspondante).
 ## Contexte
 
 L'audit 2026-11-23 (cf. `specs/2026-11-23-audit-security-fixes.md`) a fermé
-le MITM labo sur le canal enrollment par du TLS épinglé (CA embarquée dans
+le MITM local sur le canal enrollment par du TLS épinglé (CA embarquée dans
 le bootstrap, vérifiée par sha256, jamais de `-k`). Reste un dernier trou,
 documenté dans l'audit comme périmètre volontaire : la chaîne de confiance
 du **sync client** (mise à jour auto du client, `GET /client/manifest` +
@@ -45,7 +45,7 @@ l'intégrité **manifeste → émetteur**.
   `$CONF_DIR/client-manifest.pub` (600) avec le CA.
 - **Deploy** : `hub-deploy.sh` génère la clé (idempotent), copie le
   publique dans `client/`, régénère le bootstrap (même mécanique
-  pull-safe que le CA labo : checkout avant pull, recâblage après).
+  pull-safe que le CA du hub : checkout avant pull, recâblage après).
 - **Rotation** : régénération de la clé + re-bootstrap des cibles
   (même contrat que le CA TLS — le sync ne converge PAS la clé,
   périmètre volontaire).

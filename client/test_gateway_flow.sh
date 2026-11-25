@@ -100,7 +100,7 @@ EOF
 # listen sur TOUTES les interfaces (pas seulement 127.0.0.1) : le cas 5 vient
 # du bridge docker (source 172.x) et doit JOINDRE le canal pour recevoir son
 # 403 ; pendant le test (quelques secondes), le port de test est exposé au
-# labo sans secret (401/403 uniquement).
+# réseau sans secret (401/403 uniquement).
 cat > "$CONF_T/nginx.conf" <<EOF
 events { worker_connections 256; }
 http {

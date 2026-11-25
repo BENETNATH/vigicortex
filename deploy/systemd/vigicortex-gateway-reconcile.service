@@ -1,7 +1,7 @@
 [Unit]
 Description=VigiCortex — reconcile gateway (allowlist IP + htpasswd par cible, reload nginx)
 # Spec 2026-11-23 gateway-log-hardening (option A) : depuis l'ensemble des
-# cibles approuvées (DB enrollment), résout les hostnames (DNS labo) → IP,
+# cibles approuvées (DB enrollment), résout les hostnames (DNS local) → IP,
 # régénère gateway/allowlist.conf + gateway/htpasswd_source (une entrée $6$
 # par cible + seed partagé) + l'état last-known-good, puis met à jour la
 # gateway (recopie des fichiers dans le conteneur + `nginx -s reload`).

@@ -111,10 +111,10 @@ def test_integration_real_st():
     """Compacte le VRAI ST (90 Mo) : le compact est nettement plus petit,
     porte le kernel bookworm, et un paquet typique. SKIP si pas de fichier local.
     """
-    real = "/data/hermes-home/cache/scratch/de.json"
-    if not os.path.exists(real):
-        import pytest
-        pytest.skip("ST local absent (test d'intégration local)")
+    import pytest
+    real = os.environ.get("VIGICORTEX_TEST_ST_FILE", "")
+    if not real or not os.path.exists(real):
+        pytest.skip("ST local absent (VIGICORTEX_TEST_ST_FILE — test d'intégration local)")
     with open(real) as f:
         raw = json.load(f)
 

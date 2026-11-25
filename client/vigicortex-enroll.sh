@@ -27,7 +27,7 @@ HOSTNAME_VAL="${VIGICORTEX_HOSTNAME:-$(hostname 2>/dev/null || uname -n)}"
 
 # D24 (audit) : canal loki en https — la CA épinglée (posée par le bootstrap
 # à $CONF_DIR/ca.crt, 600) vérifie le certificat de la gateway, signé par le
-# CA labo. Canal https sans CA = jamais de -k : le champ reste vide et la
+# CA du hub. Canal https sans CA = jamais de -k : le champ reste vide et la
 # génération Alloy ne porte pas de tls (le push échouera franchement côté
 # shipper, pas un TLS non vérifié).
 if [[ -z "$LOKI_CA" && "$LOKI_URL" == https://* && -f "$CONF_DIR/ca.crt" ]]; then
@@ -40,7 +40,7 @@ die()  { printf '\033[1;31m[vigicortex:error]\033[0m %s\n' "$*" >&2; exit 1; }
 
 command -v curl >/dev/null 2>&1 || die "curl is required"
 
-# Canal chiffré (audit HAUT-3) : le hub enrollment est en TLS ; le CA du labo
+# Canal chiffré (audit HAUT-3) : le hub enrollment est en TLS ; le CA du hub
 # est épinglé par le fichier posé par le bootstrap ($CONF_DIR/ca.crt, mode
 # 600). FAIL-CLOSED : un hub https sans CA épinglée = échec explicite —
 # jamais de TLS « -k » (non vérifié), jamais de repli http.

@@ -10,7 +10,7 @@ Revue de sécurité hub + cibles (2026-11-23) :
   (révocable), admin = secret + origine loopback, rate limit. Rien à refaire.
 - **8792 (push de logs, gateway nginx) est le point faible** : `0.0.0.0:8792`,
   HTTP (pas de TLS coordonné pour l'instant), basic auth **partagé**
-  `vuls:WATCHTOWER_LOKI_PASS`.
+  (seed `vuls`).
 - **Pas de firewall** sur le hub.
 
 Risques sur 8792 : (1) mot de passe en clair (basic auth sur HTTP) ; (2)
@@ -19,13 +19,12 @@ Risques sur 8792 : (1) mot de passe en clair (basic auth sur HTTP) ; (2)
 de firewall).
 
 **Tests prod (2026-11-23, agent sur le hub) :**
-- **(a) Pas d'interface WAN** : seule interface physique = `ens18` (labo
-  192.168.122.224) + bridges docker internes (172.x) ; default route via le
-  gateway labo (192.168.123.254). → **D-S3 résolu, rien à binder.**
-- **(b) Les IPs ne sont pas fiables** : `serv-pi-diggy-p-01` enregistré `.144`
-  mais résout `.53` ; `serv-ics-tools-p-01` `.240` ✓ ; hub `.224` ✓. → cibles en
-  **DHCP / IP variable, stables par le nom** (`*.igbmc.u-strasbg.fr`). Une
-  allowlist IP figée sur l'`ip` stockée **bloquerait** diggy.
+- **(a) Pas d'interface WAN** : seule interface physique = `ens18` (192.0.2.10) + bridges docker internes (172.x) ; default route via la
+  gateway locale (192.0.2.254). → **D-S3 résolu, rien à binder.**
+- **(b) Les IPs ne sont pas fiables** : `target-01` enregistré `.144`
+  mais résout `.53` ; `target-02` `.240` ✓ ; hub `.224` ✓. → cibles en
+  **DHCP / IP variable, stables par le nom** (`*.example.lan`). Une
+  allowlist IP figée sur l'`ip` stockée **bloquerait** une cible.
 
 **Contrainte user** : pas de firewall, pas de https coordonné pour l'instant →
 le durcissement tient **sans** rouler de TLS (le TLS D24 reste documenté dans
@@ -68,7 +67,7 @@ cours dans le worktree (ne pas toucher) ; les 4 fixes lot 1 + 9 du lot 2
   résolu, pas sur ce champ).
 - **V1 (D-S1, option A)** : l'allowlist est générée à partir des **IP résolues
   des hostnames approuvés** + l'IP du hub ; `deny all`. Résolution via le DNS
-  labo (`socket.gethostbyname`). **Sur échec de résolution → conserver
+  local (`socket.gethostbyname`). **Sur échec de résolution → conserver
   l'IP last-known-good** (fichier d'état) pour ne pas faire tomber une cible
   sur une coupure transitoire ; si jamais d'IP connue → log d'avertissement
   (optionnel : alerte opérateur). Ré-synchronisation : à l'approve/revoke
@@ -142,11 +141,11 @@ cours dans le worktree (ne pas toucher) ; les 4 fixes lot 1 + 9 du lot 2
 
 ## Risques & garde-fous
 
-- **Dépendance à la résolution** : le reconcile s'appuie sur le DNS labo qui
+- **Dépendance à la résolution** : le reconcile s'appuie sur le DNS local qui
   résout les hostnames approuvés. Échec → last-known-good (pas de drop
   silencieux) ; jamais d'IP connue → avertissement (optionnel : alerte). Documenté.
 - **Le reload est root** : `sudo docker exec vc-gateway nginx -s reload`.
-  L'user `hermes` n'a **pas** d'accès docker direct (vérifié : `permission
+  L'user de l'agent n'a **pas** d'accès docker direct (vérifié : `permission
   denied` sur le socket). Mécanisme : l'app (non-root) écrit un **trigger** à
   l'approve/revoke → un **path unit** root déclenche l'oneshot `reconcile` →
   reload ; + un **timer** root périodique (ex. 5 min) pour le drift d'IP.
@@ -155,8 +154,8 @@ cours dans le worktree (ne pas toucher) ; les 4 fixes lot 1 + 9 du lot 2
   (1 fois) ; les cibles re-pollent pour récupérer leur identité. **Le hub est sa
   propre cible** : son IP doit être dans l'allowlist (sinon son push log est bloqué).
 - **Confiance en l'hostname** : l'allowlist résout des hostnames approuvés via le
-  DNS labo ; un nom résolu vers l'IP d'un attaquant serait allowlisté — atténué
-  par l'approbation humaine du hostname (gate) + DNS labo de confiance. Risque
+  DNS local ; un nom résolu vers l'IP d'un attaquant serait allowlisté — atténué
+  par l'approbation humaine du hostname (gate) + DNS local de confiance. Risque
   résiduel documenté.
 - **Ne pas toucher** : le renommage vigicortex (worktree en cours), le canal 8790
   existant (construis dessus), S1–S4 (run séparé), README/docs (l'architecte).

@@ -376,7 +376,7 @@ def test_hub_section_vulns_data_stale(tmp_path):
 
 def test_is_target_dir():
     assert analyze.is_target_dir("vm-a") is True
-    assert analyze.is_target_dir("lab-01") is True
+    assert analyze.is_target_dir("target-01") is True
     assert analyze.is_target_dir("_cve") is False      # préfixe _ (caches hub)
     assert analyze.is_target_dir("analysis") is False
     assert analyze.is_target_dir("alerts") is False

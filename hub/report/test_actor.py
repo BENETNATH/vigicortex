@@ -1,6 +1,6 @@
 """Unit tests for the report actor — rapport croisé FR (digest + santé hub).
 
-L'acteur est l'interface de l'Hermes du hub : il lit le data-dir (mêmes
+L'acteur est l'interface de l'agent du hub : il lit le data-dir (mêmes
 fichiers que le digest) et la santé du hub depuis analysis/latest.json
 (D22 : remplace les métriques Kuma, retirées), et produit un rapport lisible
 en français, prêt pour l'email.
@@ -23,7 +23,7 @@ def _write(host_dir, name, data):
         json.dump(data, f)
 
 
-def _data_dir(tmp, host="lab-vm-09"):
+def _data_dir(tmp, host="test-vm-09"):
     dd = os.path.join(tmp, "data")
     os.makedirs(dd, exist_ok=True)
     hd = os.path.join(dd, host)
@@ -45,7 +45,7 @@ def _data_dir(tmp, host="lab-vm-09"):
 def test_fr_report_first_run(tmp_path):
     dd = _data_dir(str(tmp_path))
     text = actor.fr_report(dd)
-    assert "lab-vm-09" in text
+    assert "test-vm-09" in text
     assert "Ubuntu 24.04" in text
     assert "1 critical" in text and "1 high" in text
     assert "nginx" in text and "DOWN : nginx" in text
@@ -60,7 +60,7 @@ def test_fr_report_with_diff(tmp_path):
     import digest
     dd = _data_dir(str(tmp_path))
     # 1. baseline : sans la CVE-2026-0002
-    _write(os.path.join(dd, "lab-vm-09"), "vuls.latest.json", {"host": "lab-vm-09", "vulns": [
+    _write(os.path.join(dd, "test-vm-09"), "vuls.latest.json", {"host": "test-vm-09", "vulns": [
         {"id": "CVE-2026-0001", "cvss": 9.8, "severity": "critical", "package": "libcjson1",
          "installed": "2.13.1-1", "fixed": None, "fixedState": "unfixed"},
         {"id": "CVE-2026-0003", "cvss": 5.0, "severity": "medium", "package": "libcairo2",
@@ -70,7 +70,7 @@ def test_fr_report_with_diff(tmp_path):
     with open(os.path.join(dd, "_last_mail_report.json"), "w") as f:
         json.dump(digest.build_report(dd), f)
     # 2. le scan suivant ajoute CVE-2026-0002
-    _write(os.path.join(dd, "lab-vm-09"), "vuls.latest.json", {"host": "lab-vm-09", "vulns": [
+    _write(os.path.join(dd, "test-vm-09"), "vuls.latest.json", {"host": "test-vm-09", "vulns": [
         {"id": "CVE-2026-0001", "cvss": 9.8, "severity": "critical", "package": "libcjson1",
          "installed": "2.13.1-1", "fixed": None, "fixedState": "unfixed"},
         {"id": "CVE-2026-0002", "cvss": 7.5, "severity": "high", "package": "libpoppler134",
@@ -141,10 +141,10 @@ def test_fr_report_hub_section_ok(tmp_path, monkeypatch):
     monkeypatch.setattr(digest, "local_disks", lambda: [
         {"fs": "/dev/vda1", "mount": "/", "size_kb": 100000, "used_kb": 40000,
          "avail_kb": 60000, "use_pct": 40}])
-    monkeypatch.setenv("VIGICORTEX_HUB_NAME", "hub-labo")
+    monkeypatch.setenv("VIGICORTEX_HUB_NAME", "hub-01")
     dd = _data_dir(str(tmp_path))
     text = actor.fr_report(dd)
-    assert "Hub de supervision : hub-labo" in text
+    assert "Hub de supervision : hub-01" in text
     assert "disques  : OK" in text and "/ 40%" in text
 
 
@@ -162,18 +162,18 @@ def test_fr_report_disk_alert_diff(tmp_path, monkeypatch):
     import digest
     monkeypatch.setattr(digest, "local_disks", lambda: [])  # hub neutre : le test porte sur la cible
     dd = _data_dir(str(tmp_path))
-    _write(os.path.join(dd, "lab-vm-09"), "disk.latest.json",
-           {"host": "lab-vm-09", "disks": [
+    _write(os.path.join(dd, "test-vm-09"), "disk.latest.json",
+           {"host": "test-vm-09", "disks": [
                {"fs": "/dev/sdb1", "mount": "/data", "size_kb": 100000, "used_kb": 70000,
                 "avail_kb": 30000, "use_pct": 70}]})
     with open(os.path.join(dd, "_last_mail_report.json"), "w") as f:
         json.dump(digest.build_report(dd), f)
-    _write(os.path.join(dd, "lab-vm-09"), "disk.latest.json",
-           {"host": "lab-vm-09", "disks": [
+    _write(os.path.join(dd, "test-vm-09"), "disk.latest.json",
+           {"host": "test-vm-09", "disks": [
                {"fs": "/dev/sdb1", "mount": "/data", "size_kb": 100000, "used_kb": 91000,
                 "avail_kb": 9000, "use_pct": 91}]})
     text = actor.fr_report(dd)
-    assert "DISQUE [warn] lab-vm-09:/data à 91%" in text
+    assert "DISQUE [warn] test-vm-09:/data à 91%" in text
 
 
 def test_run_report_persists_hub_baseline(tmp_path, monkeypatch):
@@ -199,7 +199,7 @@ def test_cli_report(tmp_path):
         capture_output=True, text=True,
     )
     assert out.returncode == 0, out.stderr
-    assert "lab-vm-09" in out.stdout
+    assert "test-vm-09" in out.stdout
     # 2e run : baseline persistée → aucun changement
     out2 = subprocess.run(
         [sys.executable, str(Path(__file__).parent / "actor.py"), "report", "--data-dir", dd],
@@ -212,11 +212,11 @@ def test_cli_report(tmp_path):
 def test_host_lines_new_collects(tmp_path):
     """D24 : unités en échec, reboot-required et charge/mémoire rendues."""
     dd = _data_dir(str(tmp_path))
-    hd = os.path.join(dd, "lab-vm-09")
-    _write(hd, "state.latest.json", {"host": "lab-vm-09",
+    hd = os.path.join(dd, "test-vm-09")
+    _write(hd, "state.latest.json", {"host": "test-vm-09",
                                      "services": [{"name": "ssh", "status": "up"}],
                                      "failed_units": ["foo.service"]})
-    _write(hd, "metrics.latest.json", {"host": "lab-vm-09", "metrics": {
+    _write(hd, "metrics.latest.json", {"host": "test-vm-09", "metrics": {
         "load1": 1.5, "load5": 0.9, "load15": 0.5,
         "mem_total_kb": 1000, "mem_avail_kb": 250,
         "reboot_required": True, "reboot_required_pkgs": 3}})
@@ -229,8 +229,8 @@ def test_host_lines_new_collects(tmp_path):
 def test_host_lines_no_reboot_no_noise(tmp_path):
     """Système sain : pas de ligne noyau/charge bruitée sans données."""
     dd = _data_dir(str(tmp_path))
-    hd = os.path.join(dd, "lab-vm-09")
-    _write(hd, "state.latest.json", {"host": "lab-vm-09",
+    hd = os.path.join(dd, "test-vm-09")
+    _write(hd, "state.latest.json", {"host": "test-vm-09",
                                      "services": [{"name": "ssh", "status": "up"}],
                                      "failed_units": []})
     text = actor.fr_report(dd)
@@ -245,8 +245,8 @@ def test_top_risks_sorted_by_severity_without_cvss(tmp_path):
     medium). Avant le fix, le filtre `cvss is not None` vidait le top :
     le rapport ne listait AUCUN risque."""
     dd = _data_dir(str(tmp_path))
-    _write(os.path.join(dd, "lab-vm-09"), "vuls.latest.json",
-           {"host": "lab-vm-09", "vulns": [
+    _write(os.path.join(dd, "test-vm-09"), "vuls.latest.json",
+           {"host": "test-vm-09", "vulns": [
                {"id": "CVE-2026-7001", "cvss": None, "severity": "medium",
                 "package": "pkg-m", "installed": "1.0-1", "fixed": None,
                 "fixedState": "unfixed"},
@@ -282,13 +282,13 @@ def test_fr_report_diffs_against_mail_baseline(tmp_path):
     # du scan courant — _data_dir pose les 3 CVE, on ne l'écrase PAS : le diff
     # doit voir les nouveautés du scan réel) : le rapport mail doit la
     # IGNORE → « Premier rapport », pas un diff.
-    _write_baseline(dd, "_last_report.json", {"hosts": {"lab-vm-09": {
+    _write_baseline(dd, "_last_report.json", {"hosts": {"test-vm-09": {
         "vulns": [{"id": "CVE-2026-0001", "severity": "critical"}]}}})
     text = actor.fr_report(dd)
     assert "premier rapport" in text.lower() or "baseline" in text.lower()
     assert "Nouveaux risques" not in text
     # posée la baseline MAIL → le diff se fait contre elle
-    _write_baseline(dd, "_last_mail_report.json", {"hosts": {"lab-vm-09": {
+    _write_baseline(dd, "_last_mail_report.json", {"hosts": {"test-vm-09": {
         "vulns": [{"id": "CVE-2026-0001", "severity": "critical"}]}}})
     text2 = actor.fr_report(dd)
     assert "Nouveaux risques" in text2 and "CVE-2026-0002" in text2
@@ -302,7 +302,7 @@ def test_run_report_persists_mail_baseline_only(tmp_path, monkeypatch):
     dd = _data_dir(str(tmp_path))
     actor.run_report(dd)
     mail = json.load(open(os.path.join(dd, "_last_mail_report.json")))
-    assert "hosts" in mail and "lab-vm-09" in mail["hosts"]
+    assert "hosts" in mail and "test-vm-09" in mail["hosts"]
     assert not os.path.exists(os.path.join(dd, "_last_report.json"))
 
 
@@ -326,24 +326,24 @@ def test_fr_report_reboot_and_capacity_diff_lines(tmp_path, monkeypatch):
     import digest
     monkeypatch.setattr(digest, "local_disks", lambda: [])  # hub neutre
     monkeypatch.setattr(digest, "capacity_etas",
-                        lambda s: {"lab-vm-09|/data": {"warn_days": 2.0,
+                        lambda s: {"test-vm-09|/data": {"warn_days": 2.0,
                                                        "crit_days": 0.5,
                                                        "rate": 1.1}})
     dd = _data_dir(str(tmp_path))
-    _write(os.path.join(dd, "lab-vm-09"), "disk.latest.json",
-           {"host": "lab-vm-09", "disks": [
+    _write(os.path.join(dd, "test-vm-09"), "disk.latest.json",
+           {"host": "test-vm-09", "disks": [
                {"fs": "/dev/sdb1", "mount": "/data", "size_kb": 100000,
                 "used_kb": 70000, "avail_kb": 30000, "use_pct": 70}]})
-    _write(os.path.join(dd, "lab-vm-09"), "metrics.latest.json",
-           {"host": "lab-vm-09", "metrics": {"load1": 0.1,
+    _write(os.path.join(dd, "test-vm-09"), "metrics.latest.json",
+           {"host": "test-vm-09", "metrics": {"load1": 0.1,
                                              "reboot_required": False}})
     with open(os.path.join(dd, "_last_mail_report.json"), "w") as f:
         json.dump(digest.build_report(dd), f)
     # basculement : reboot requis + prévision sous le seuil d'alerte
-    _write(os.path.join(dd, "lab-vm-09"), "metrics.latest.json",
-           {"host": "lab-vm-09", "metrics": {"load1": 0.1,
+    _write(os.path.join(dd, "test-vm-09"), "metrics.latest.json",
+           {"host": "test-vm-09", "metrics": {"load1": 0.1,
                                              "reboot_required": True}})
     text = actor.fr_report(dd)
-    assert "REBOOT lab-vm-09: requis (correctifs non actifs)" in text
-    assert "CAPACITÉ lab-vm-09:/data → 85 % dans ~2 j" in text
+    assert "REBOOT test-vm-09: requis (correctifs non actifs)" in text
+    assert "CAPACITÉ test-vm-09:/data → 85 % dans ~2 j" in text
     assert "aucun changement depuis le dernier rapport" not in text

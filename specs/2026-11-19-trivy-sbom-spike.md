@@ -1,7 +1,7 @@
 # Spec : Spike Trivy — fidélité du matching SBOM vs baseline Vuls
 
 Date : 2026-11-19 — Statut : exécutée — verdict KO en moteur unique Debian
-(rapport : specs/e2e/2026-11-19-trivy-sbom-spike/report.md, commit a6ee0f8)
+(rapport : specs/e2e/2026-11-19-trivy-sbom-spike/report.md — retiré du tree public, artefact QA local)
 
 ## Contexte
 
@@ -14,8 +14,8 @@ généré par Trivy « peut donner une détection inexacte » (doc officielle). 
 répond sur données réelles AVANT tout build de production.
 
 Baseline de référence (scan du 2026-11-19 14:24, conteneur vc-vuls) :
-- serv-ics-tools-p-01 (Debian bookworm) : 2865 CVEs bruts
-- serv-pi-diggy-p-01 (Debian bookworm) : 759 CVEs bruts
+- target-02 (Debian bookworm) : 2865 CVEs bruts
+- target-01 (Debian bookworm) : 759 CVEs bruts
 - La CLASSEIFICATION (hub/analysis/classify_vuln sur vuls.latest.json) est la
   référence, pas le compteur brut : `update-available` est la seule catégorie
   actionnable.
@@ -108,9 +108,9 @@ Alors :
 ## Tests / Verdict
 
 - Pas de TDD (spike jetable) ; la preuve = les mesures du rapport.
-- Code du spike : scratch (`/data/hermes-home/cache/scratch/vc-trivy-spike/`),
+- Code du spike : scratch (dossier local de l'agent),
   JAMAIS commité dans le repo — pas de contamination de la suite CI.
-- Rapport : `specs/e2e/2026-11-19-trivy-sbom/report.md` (pattern des e2e existants) —
+- Rapport : `specs/e2e/<date>-trivy-sbom/report.md` (pattern des rapports e2e) —
   VALIDATED | PARTIAL | INVALIDATED par section, avec les compteurs, les exemples
   nommés, les temps. Commit dans le repo.
 - Décision go/no-go :

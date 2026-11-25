@@ -182,7 +182,7 @@ if command -v dpkg >/dev/null 2>&1; then
   # upgrade, purge, changement de kernel/OS). Empreinte SHA-256 du payload,
   # conservée locale ($CONF_DIR) et mise à jour UNIQUEMENT après un push
   # réussi (sinon le prochain run réessaie). C'est ça qui protège le réseau
-  # labo : ~25 Ko × cibles × 15 min deviennent quasi nul en régime stable.
+  # régime stable : ~25 Ko × cibles × 15 min deviennent quasi nuls.
   FP_FILE="$CONF_DIR/packages.fingerprint"
   fp="$("$PY" -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' <<<"$PKG_JSON")"
   if [[ -f "$FP_FILE" ]] && [[ "$(cat "$FP_FILE" 2>/dev/null)" == "$fp" ]]; then

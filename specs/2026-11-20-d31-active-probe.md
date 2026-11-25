@@ -10,7 +10,7 @@ soit en confiance.
 
 Probe ICMP depuis le hub (`ping -c1 -W2`, IP depuis la DB enrollments,
 lecture seule via le groupe `vigicortex`) dans le monitor de veille
-`/data/hermes-home/scripts/vigicortex-night-watch.sh` (agent-side, hors du
+le script `vigicortex-night-watch.sh` de l'agent (hors du
 repo) — ligne déterministe `probe:<host>=up|down|noip|unreachable`.
 
 **La probe ne trancha jamais seule** ; elle croise `push:<host>` :
@@ -22,7 +22,7 @@ repo) — ligne déterministe `probe:<host>=up|down|noip|unreachable`.
 | ok | down | ICMP filtré côté cible — **informationnel uniquement, jamais d'alerte** |
 | ok | up | tout va |
 
-Cas (c) réel : `serv-pi-diggy-p-01` pousse ses metrics normalement mais
+Cas (c) réel : `target-01` pousse ses metrics normalement mais
 filtre l'ICMP (firewall sous admin réseau, 20/11) — le premier réflexe
 (probe seule = down) aurait donné une fausse alerte permanente.
 

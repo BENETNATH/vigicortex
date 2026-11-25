@@ -10,7 +10,7 @@ embarqué du bootstrap (9 fichiers : enroll, collect×3, sync×3, alloy hcl,
 alloy unit). Il n'arrive que par le client-sync du hub (manifeste 13
 fichiers, timer 15 min).
 
-Incident réel (serv-pi-diggy-p-01, 2026-11-17) : pendant le bootstrap,
+Incident réel (target-01, 2026-11-17) : pendant le bootstrap,
 `python3: can't open file '/opt/vigicortex/client/alloy/gen_alloy.py'` → la
 redirection shell `> alloy.hcl` crée un fichier **vide** → le log
 « log-sources.conf + alloy.hcl générés » est un mensonge → le service
@@ -60,7 +60,7 @@ containers ».
 
 - Le contenu de `gen_alloy.py` lui-même (inchangé).
 - Le manifeste hub (il liste déjà le fichier ; rien à changer côté hub).
-- La réparation de diggy (vc-genlogs + restart — action user, déjà donnée).
+- La réparation de la cible (vc-genlogs + restart — action user, déjà donnée).
 - La validation du contenu du HCL généré au schéma (couvert par
   `test_alloy_hcl_parse.sh` sur le générateur seul).
 

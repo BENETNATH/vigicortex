@@ -1,7 +1,7 @@
 """Hub enrollment service.
 
 A target VM enrolls itself by POSTing its identity + inventory to /enroll.
-It stays 'pending' until an operator (via Hermes/bot) approves it, which
+It stays 'pending' until an operator (via the agent) approves it, which
 issues a bearer token. Only approved VMs (valid token) may push data to
 /report. The hub holds no credentials toward the targets (push model).
 
@@ -85,7 +85,7 @@ def _utcnow() -> str:
 
 # ------------------------------------------------- anti-abus (rate limit) ----
 # Garde-fou anti brute-force de token / d'enrollment spam. En mémoire (process
-# unique uvicorn — un restart vide les compteurs, acceptable pour du labo).
+# unique uvicorn — un restart vide les compteurs, acceptable pour un parc de cibles).
 # Les limites sont volontairement GENEREUSES : un collecteur pousse 4 types
 # × 96 runs/jour, une IP légitime n'approche jamais ces bornes.
 RATE_ENROLL_WINDOW_S = 3600
@@ -103,7 +103,7 @@ _rate_buckets: dict[str, list[float]] = defaultdict(list)
 #   2. origine loopback (127.0.0.1 / ::1) : l'approval est un acte
 #      d'opérateur fait SUR le hub. Même un secret fuité (history shell,
 #      log, capture d'écran) ne doit pas permettre l'auto-approbation
-#      depuis le labo. VIGICORTEX_ADMIN_LOOPBACK_ONLY=0 n'existe que pour
+#      depuis le réseau. VIGICORTEX_ADMIN_LOOPBACK_ONLY=0 n'existe que pour
 #      les tests unitaires (TestClient, origine « testclient ») — jamais prod.
 ADMIN_LOOPBACK_HOSTS = ("127.0.0.1", "::1")
 
@@ -600,7 +600,7 @@ def create_app(db_path: str, data_dir: str = "./data", client_dir: str | None = 
     def _ip_gate_ok(request: Request, hostname: str) -> bool:
         """V3 / D-S4 (spec 2026-11-23, optionnel — actif par défaut en prod) :
         les routes à token cible n'acceptent que l'IP COURANTE de la cible —
-        le hostname est résolu (DNS labo) avec repli last-known-good depuis
+        le hostname est résolu (DNS local) avec repli last-known-good depuis
         l'état du reconcile gateway (env VIGICORTEX_GATEWAY_STATE). Échec
         total → fail-closed. VIGICORTEX_TARGET_IP_GATING=0 le désactive
         (suite unitaire / tests ; la prod reste à 1)."""

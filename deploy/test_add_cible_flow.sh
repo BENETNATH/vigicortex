@@ -58,7 +58,7 @@ run_ssh_block() {
   # $BIN en tête du PATH : le ssh factice masque le vrai ssh, sans casser
   # la résolution de bash lui-même.
   ( export PATH="$BIN:$PATH" IP SSH_USER GW_PASS BOOT SSH_STDIN_LOG SSH_ARGS_LOG
-    IP="192.168.122.50"; SSH_USER="root"; GW_PASS="fake-gw-pass"
+    IP="192.0.2.50"; SSH_USER="root"; GW_PASS="fake-gw-pass"
     BOOT="$BOOT_FAKE"
     SSH_STDIN_LOG="$TMP/stdin.log"; SSH_ARGS_LOG="$TMP/args.log"
     bash -c 'set -euo pipefail; eval "$1"' _ "$BLOCK" </dev/null )
@@ -78,7 +78,7 @@ check "S2: le stdin distant contient le marqueur bootstrap" \
 remote="$(tail -n1 "$TMP/args.log" 2>/dev/null)"
 check "S2: commande distante = bash -s" 0 "$(printf '%s\n' "$remote" | grep -q "bash -s" && echo 0 || echo 1)"
 check "S2: VIGICORTEX_GW_PASS transmis en env distante" 0 "$(printf '%s\n' "$remote" | grep -q "VIGICORTEX_GW_PASS='fake-gw-pass'" && echo 0 || echo 1)"
-check "S2: cible root@IP dans les args ssh" 0 "$(grep -q '^root@192\.168\.122\.50$' "$TMP/args.log" 2>/dev/null && echo 0 || echo 1)"
+check "S2: cible root@IP dans les args ssh" 0 "$(grep -q '^root@192\.0\.2\.50$' "$TMP/args.log" 2>/dev/null && echo 0 || echo 1)"
 
 # ---- S3 : header aligné post-D25 (finding 9)
 head -n 25 "$SCRIPT" > "$TMP/head.txt"

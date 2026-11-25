@@ -17,7 +17,7 @@ PY=python3
 
 VENV="${VIGICORTEX_VENV:-}"
 if [[ -z "$VENV" ]]; then
-  for c in "$HUBDIR/.venv" /opt/vigicortex/hub/enrollment/.venv "$HOME/igbmc-vm/hub/enrollment/.venv"; do
+  for c in "$HUBDIR/.venv" /opt/vigicortex/hub/enrollment/.venv "$HOME/vigicortex/hub/enrollment/.venv"; do
     [[ -x "$c/bin/uvicorn" ]] && { VENV="$c"; break; }
   done
 fi
@@ -30,7 +30,7 @@ mkdir -p "$DATA" "$CONF"
 PORT=8796; HUB="https://127.0.0.1:$PORT"   # canal TLS réel (audit HAUT-3, V5)
 fail() { echo "FAIL: $1"; kill "$(cat "$WORK/hubpid")" 2>/dev/null; rm -rf "$WORK"; exit 1; }
 
-# --- canal TLS RÉEL : CA labo + certificat leaf SAN IP:127.0.0.1 ---
+# --- canal TLS RÉEL : CA du hub + certificat leaf SAN IP:127.0.0.1 ---
 openssl req -x509 -newkey rsa:2048 -nodes -days 3 \
   -keyout "$WORK/vc-ca.key" -out "$CA" \
   -subj '/CN=VigiCortex Test CA' >/dev/null 2>&1 || fail "openssl indisponible"
@@ -44,7 +44,7 @@ cp "$CA" "$CONF/ca.crt"
 
 cd "$HUBDIR"
 # VIGICORTEX_TARGET_IP_GATING=0 : le gate IP (V3, spec 2026-11-23) résout le
-# hostname via le DNS labo — le hostname factice du test ne résout pas
+# hostname via le DNS local — le hostname factice du test ne résout pas
 # (fail-closed 403). Le gate est couvert par la suite unitaire ; ici c'est
 # le flux collect → digest qui est testé.
 VIGICORTEX_DB="$DB" VIGICORTEX_DATA_DIR="$DATA" \

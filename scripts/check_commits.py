@@ -32,7 +32,7 @@ AI_PATTERNS = (
     "co-authored-by: gemini",
     "co-authored-by: copilot",
     "co-authored-by: opencode",
-    "co-authored-by: hermes",
+    "co-authored-by: agent",
     "co-authored-by: qwen",
     "\U0001F916",  # 🤖
 )

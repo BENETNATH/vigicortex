@@ -231,7 +231,7 @@ def query(data_dir: str, cve: str, fetch_osv_fn=None, fetch_epss_fn=None) -> dic
 
 
 def render_text(result: dict) -> str:
-    """Rendu FR lisible (pour Hermes / email)."""
+    """Rendu FR lisible (pour l'agent / email)."""
     cve = result.get("cve", "?")
     lines = [f"VIGICORTEX — {cve}", "━" * 32]
 

@@ -7,7 +7,7 @@ Date : 2026-11-23 · Statut : approuvée (consigne user, audit 4 points)
 Audit du tree vigicortex (branch `vigicortex`, renommage non commité) :
 2 critiques (API admin d'enrollment exposée 0.0.0.0:8790 sans auth ;
 path traversal via `EnrollRequest.hostname`), 1 haut (auto-mise-à-jour
-root via HTTP clair, MITM labo = RCE root), 1 moyen (injection HCL2 dans
+root via HTTP clair, MITM local = RCE root), 1 moyen (injection HCL2 dans
 gen_alloy.py). Chaque point : constat confirmé/refuté sur code,
 correction TDD (test rouge → fix → vert), suite complète en fin de run.
 
@@ -20,7 +20,7 @@ correction TDD (test rouge → fix → vert), suite complète en fin de run.
   `VIGICORTEX_ADMIN_SECRET`, fichier 600 `EnvironmentFile=-` côté hub)
   **ET** `request.client.host ∈ {127.0.0.1, ::1}` (défense en profondeur :
   l'approval est un acte d'opérateur fait SUR le hub ; un secret fuité ne
-  doit pas permettre l'auto-approbation depuis le labo. Rien de légitime
+  doit pas permettre l'auto-approbation depuis le réseau. Rien de légitime
   n'y touche : le preflight bootstrap passe sur `/health` ouvert, la cible
   tire sur les routes bearer + `/poll`).
 - AUCUNE valeur par défaut : secret absent → routes admin 403, le service
@@ -49,7 +49,7 @@ correction TDD (test rouge → fix → vert), suite complète en fin de run.
     (DB migrée/corrompue), même refus 400.
 - Noms réservés refusés : `alerts`, `analysis`, préfixe `_`
   (dossiers internes du data-dir).
-- Les hostnames légitimes (uname, `e2e-vm-01`, `lab-vm-01`,…) passent.
+- Les hostnames légitimes (uname, `e2e-vm-01`, `test-vm-01`,…) passent.
 
 ### HAUT-3 — canal enrollment chiffré (8790)
 - Choix : **TLS natif uvicorn** sur 8790 (plutôt qu'un front nginx) :
@@ -68,7 +68,7 @@ correction TDD (test rouge → fix → vert), suite complète en fin de run.
 - Le deploy copie le CA dans `client/vigicortex-ca.crt` et régénère le
   bootstrap sur le hub (le bootstrap collé aux cibles est celui du hub,
   comme déjà aujourd'hui). Le repo embarque un PLACEHOLDER de CA : tant
-  que le CA labo n'est pas câblé, tout TLS échoue clairement (fail-closed).
+  que le CA du hub n'est pas câblé, tout TLS échoue clairement (fail-closed).
 - Rotation de CA = re-déploiement + re-bootstrap des cibles (documenté) —
   le sync ne fait PAS converger le CA (périmètre volontaire).
 - TDD : flow tests sur le VRAI canal TLS (uvicorn `--ssl-*`, curl
@@ -97,7 +97,7 @@ correction TDD (test rouge → fix → vert), suite complète en fin de run.
 ### Hors périmètre (signalé, pas fait)
 - TLS de la gateway Loki 8792 (D24 optionnel, documenté dans nginx.conf).
 - Signature séparée du manifeste client (spec dédiée, ci-dessus).
-- Les `watchtower.db` résiduels (fichiers de données, gitignorés).
+- Les fichiers de base de données résiduels (gitignorés).
 - `hub/alert/test_notify.py::test_purge_state_corrupt_ts_no_crash` :
   échec préexistant INDÉPENDANT de l'audit (timestamp durci 16/11,
   TTL 7 j — le test est périmé le 23/11). Correction minimale :
@@ -129,8 +129,8 @@ correction TDD (test rouge → fix → vert), suite complète en fin de run.
 
 ## Risques & garde-fous
 
-- Le renommage watchtower→vigicortex du working tree est PRESERVÉ (aucun
-  revert, aucun re-fait — sauf si un fix audit l'exige).
+- Le tree vigicortex (post-rename) est le seul tree : aucun revert ni
+  re-fait, sauf si un fix audit l'exige.
 - Le placeholder de CA rend le bootstrap fail-closed sur un hub non
   déployé : message d'erreur explicite (« hub injoignable / CA »), pas
   d'installation à moitié.

@@ -5,13 +5,13 @@ Mécanique (portée de cardinal, ADR 0005 : les gates attrapent les erreurs
 d'un agent coopératif, pas les contournements) :
 
   review.py record   après review d'un diff, enregistre HEAD + fichiers staged
-                     dans .git/hermes-review.json (jamais dans l'arbre de
+                     dans .git/vigicortex-review.json (jamais dans l'arbre de
                      travail).
   review.py check    appelé par scripts/pre-commit : refuse (exit 2) si le
                      marqueur est absent, plus ancien que le dernier commit,
                      ou si un fichier staged n'y figure pas.
 
-Le waiver (.git/hermes-review-waived) est réservé à l'utilisateur
+Le waiver (.git/vigicortex-review-waived) est réservé à l'utilisateur
 (scripts/waive-review.sh), valable pour un commit, retiré par
 scripts/post-commit.
 """
@@ -22,8 +22,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-MARKER = "hermes-review.json"
-WAIVER = "hermes-review-waived"
+MARKER = "vigicortex-review.json"
+WAIVER = "vigicortex-review-waived"
 
 
 def sh(args, cwd=None):
@@ -63,7 +63,7 @@ def record(cwd):
     marker = {
         "head": h,
         "files": files,
-        "reviewer": os.environ.get("REVIEWER", "hermes"),
+        "reviewer": os.environ.get("REVIEWER", "agent"),
         "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
     (git_dir(cwd) / MARKER).write_text(json.dumps(marker, indent=2) + "\n")

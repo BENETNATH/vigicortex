@@ -48,7 +48,7 @@ echo "$hcl" | grep -q 'app = "myapp"' && ok "gen label app" || bad "gen label ap
 echo "$hcl" | grep -q 'loki.source.docker "containers"' && ok "gen docker" || bad "gen docker"
 # fix 2026-11-18 : les cibles docker viennent d'une discovery.docker
 # (labels __meta_docker_container_*) + un keep sur les noms — une cible par
-# simple { name = "…" } est un no-op silencieux (accident serv-pi-diggy-p-01)
+# simple { name = "…" } est un no-op silencieux (accident target-01)
 echo "$hcl" | grep -q 'discovery.docker "vigicortex"' && ok "gen docker (service discovery)" || bad "gen docker (service discovery)"
 echo "$hcl" | grep -q 'loki.write "hub"' && ok "gen loki.write" || bad "gen loki.write"
 echo "$hcl" | grep -q 'host = "testhost"' && ok "gen external host" || bad "gen external host"

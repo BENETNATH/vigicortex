@@ -11,7 +11,7 @@ Group=vigicortex
 UMask=027
 WorkingDirectory=/opt/vigicortex/hub
 # Secrets email (EMAIL_*) dans alert.env (600 vigicortex:vigicortex, hors
-# git) — synchronisé par hub-deploy.sh depuis l'.env Hermes.
+# git) — synchronisé par hub-deploy.sh depuis l'env opérateur (VIGICORTEX_ENV_FILE).
 EnvironmentFile=-/opt/vigicortex/hub/alert.env
 ExecStart=/opt/vigicortex/hub/enrollment/.venv/bin/python /opt/vigicortex/hub/alert/report_mail.py run --data-dir /opt/vigicortex/hub/data
 StandardOutput=journal

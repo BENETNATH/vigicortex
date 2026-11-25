@@ -272,13 +272,13 @@ def write_outputs(out_dir: str, allowlist_text: str, htpasswd_text: str,
 
 # ------------------------------------------------------------- résolution ----
 def resolve_hostname(hostname: str) -> str:
-    """Résolution de production : le DNS labo (socket.gethostbyname).
+    """Résolution de production : le DNS local (socket.gethostbyname).
 
     Le loopback (127.0.0.0/8) n'est JAMAIS l'IP courante d'une cible :
     /etc/hosts (cloud-init) mappe le propre nom de l'hôte vers 127.0.1.1 et
     nsswitch (files d'abord) sert cette entrée AVANT le DNS — sur le hub,
-    son propre nom ne « résout » donc qu'en 127.0.1.1, jamais l'IP labo, et
-    le gate D-S4 comparerait l'IP réelle de la cible (192.168.x) à
+    son propre nom ne « résout » donc qu'en 127.0.1.1, jamais l'IP réseau, et
+    le gate D-S4 comparerait l'IP réelle de la cible (192.0.2.x) à
     127.0.1.1 → 403 permanent. Résultat loopback = artefact local, levé en
     échec de résolution : l'appelant bascule sur le last-known-good (et
     reste fail-closed si l'état est vide)."""
@@ -382,7 +382,7 @@ def _read_seed(path: str) -> str:
 
 
 def _detect_hub_ip() -> str:
-    """L'IP du hub sur le réseau labo : l'adresse de la ROUTE PAR DÉFAUT (pas
+    """L'IP du hub sur le réseau local : l'adresse de la ROUTE PAR DÉFAUT (pas
     le bridge docker) — même logique que deploy/hub-deploy.sh.
 
     Audit (24/11) : parsing par JETON « src » (la valeur qui suit), plus

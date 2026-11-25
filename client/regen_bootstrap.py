@@ -39,8 +39,8 @@ EMBEDDED = [
     # tard via le sync, et vivait hors PATH) — embarqué comme les autres,
     # + wrapper /usr/local/bin/vc-genlogs (son en-tête documente `sudo vc-genlogs`).
     ("vc-genlogs", "{{GENLOGS_EMBED}}"),
-    # CA du labo (audit HAUT-3) : épinglée pour le canal enrollment TLS.
-    # Le repo embarque un PLACEHOLDER : tant que le CA labo n'est pas câblé
+    # CA du hub (audit HAUT-3) : épinglée pour le canal enrollment TLS.
+    # Le repo embarque un PLACEHOLDER : tant que le CA du hub n'est pas câblé
     # (deploy/hub-deploy.sh le copie ici + régénère ce bootstrap), tout TLS
     # échoue proprement côté cible (fail-closed).
     ("vigicortex-ca.crt", "{{CA_EMBED}}"),
@@ -70,7 +70,7 @@ TEMPLATE = r"""#!/usr/bin/env bash
 #   1. nano ~/vigicortex-bootstrap.sh  → coller tout ce contenu → Ctrl+O, Ctrl+X
 #   2. bash -n ~/vigicortex-bootstrap.sh          (contrôle syntaxe du paste)
 #   3. bash ~/vigicortex-bootstrap.sh
-#      → le script vérifie que le hub répond (8790, TLS — le CA du labo est
+#      → le script vérifie que le hub répond (8790, TLS — le CA du hub est
 #        épinglé, jamais de -k), DEMANDE le mot de passe Loki du hub (saisie
 #        MASQUÉE, jamais dans l'historique ni en argument de commande),
 #        vérifie que la gateway du hub l'accepte (HTTP 401 = refus, jusqu'à
@@ -97,7 +97,7 @@ warn() { printf '\033[1;33m[vc-bootstrap:warn]\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m[vc-bootstrap:error]\033[0m %s\n' "$*" >&2; exit 1; }
 
 # --------------------------- configuration (défauts) ------------------------
-HUB_IP="${VIGICORTEX_HUB_IP:-192.168.122.224}"
+HUB_IP="${VIGICORTEX_HUB_IP:-192.0.2.10}"
 ENROLL_PORT="${VIGICORTEX_ENROLL_PORT:-8790}"
 GW_PORT="${VIGICORTEX_GW_PORT:-8792}"
 GW_USER="${VIGICORTEX_GW_USER:-vuls}"
@@ -114,14 +114,14 @@ command -v curl >/dev/null 2>&1 || die "curl requis"
 command -v systemctl >/dev/null 2>&1 || die "systemctl requis"
 
 # ------------------- épinglage CA (audit HAUT-3, canal TLS) -----------------
-# Le CA du labo est EMBARQUÉ dans ce script (bloc vérifié par sha256, même
+# Le CA du hub est EMBARQUÉ dans ce script (bloc vérifié par sha256, même
 # contrat que les fichiers client). L'enrollment est en TLS (8790 https) et
 # la cible vérifie le hub CONTRE CE CA — jamais de -k. Le préflight (non
 # root) l'extrait d'abord dans un tmp ; le phase root le pose ensuite
 # /etc/vigicortex/ca.crt (600) + dans l'arbre client. FAIL-CLOSED : CA
 # altérée = échec explicite (le CA est le point d'ancrage de la confiance —
 # une altération ici ouvrirait le MITM). Le repo embarque un PLACEHOLDER de
-# CA : tant que le deploy du hub n'a pas câblé le CA labo, tout TLS échoue
+# CA : tant que le deploy du hub n'a pas câblé le CA du hub, tout TLS échoue
 # proprement (rotation CA = re-déploiement hub + re-bootstrap des cibles).
 CA_TMP="$(mktemp)"
 PUB_TMP="$(mktemp)"
@@ -159,7 +159,7 @@ pub_sha="$(sha256sum "${PUB_TMP}" | awk '{print $1}')"
 # approval » : le port enrollment (TLS) doit répondre avant tout le reste.
 if ! curl -fsS --max-time 5 --cacert "${CA_TMP}" \
     "https://${HUB_IP}:${ENROLL_PORT}/health" >/dev/null 2>&1; then
-  die "hub injoignable sur ${HUB_IP}:${ENROLL_PORT} (canal TLS, /health) — vérifier le réseau labo, que le hub est déployé, et que le CA embarqué est celui du hub (placeholder = non câblé : déployer d'abord le hub via deploy/hub-deploy.sh)"
+  die "hub injoignable sur ${HUB_IP}:${ENROLL_PORT} (canal TLS, /health) — vérifier le réseau local, que le hub est déployé, et que le CA embarqué est celui du hub (placeholder = non câblé : déployer d'abord le hub via deploy/hub-deploy.sh)"
 fi
 log "hub joignable (${HUB_IP}:${ENROLL_PORT}, TLS vérifié contre le CA embarqué)"
 
@@ -236,7 +236,7 @@ verify_gw_pass() {
     401)
       return 1 ;;
     unreachable)
-      die "gateway Loki injoignable en TLS sur ${HUB_IP}:${GW_PORT} — vérifier le réseau labo (port 8792) et le certificat (CA épinglée)" ;;
+      die "gateway Loki injoignable en TLS sur ${HUB_IP}:${GW_PORT} — vérifier le réseau local (port 8792) et le certificat (CA épinglée)" ;;
     *)
       warn "réponse inattendue « ${status} » à la pré-vérification gateway (${HUB_IP}:${GW_PORT})"
       return 1 ;;
@@ -402,7 +402,7 @@ export_enroll_interactivity
 
 # Canal enrollment en TLS (audit HAUT-3) : le CA épinglé est posé plus haut
 # (${CA_CONF_DIR}/ca.crt, 600). La gateway Loki est en TLS (D24 — audit) :
-# certificat signé par le CA labo, vérifié contre la MÊME CA épinglée
+# certificat signé par le CA du hub, vérifié contre la MÊME CA épinglée
 # (VIGICORTEX_LOKI_CA, portée à l'enrôlement et persistée dans agent.conf).
 export VIGICORTEX_HUB="https://${HUB_IP}:${ENROLL_PORT}"
 export VIGICORTEX_LOKI_URL="https://${HUB_IP}:${GW_PORT}/loki"

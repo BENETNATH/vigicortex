@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # VigiCortex — bootstrap one-shot d'une CIBLE (modèle push, sans scanner).
-# Revision client embarquée : fd22f65 (repo BENETNATH/vigicortex)
+# Revision client embarquée : ae1f175 (repo BENETNATH/vigicortex)
 #
 # AUCUN GitHub / AUCUN OAuth sur la cible : le script embarque les fichiers
 # client (enroll, collect, alloy) et ne télécharge que le binaire PUBLIC
@@ -14,7 +14,7 @@
 #   1. nano ~/vigicortex-bootstrap.sh  → coller tout ce contenu → Ctrl+O, Ctrl+X
 #   2. bash -n ~/vigicortex-bootstrap.sh          (contrôle syntaxe du paste)
 #   3. bash ~/vigicortex-bootstrap.sh
-#      → le script vérifie que le hub répond (8790, TLS — le CA du labo est
+#      → le script vérifie que le hub répond (8790, TLS — le CA du hub est
 #        épinglé, jamais de -k), DEMANDE le mot de passe Loki du hub (saisie
 #        MASQUÉE, jamais dans l'historique ni en argument de commande),
 #        vérifie que la gateway du hub l'accepte (HTTP 401 = refus, jusqu'à
@@ -41,7 +41,7 @@ warn() { printf '\033[1;33m[vc-bootstrap:warn]\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m[vc-bootstrap:error]\033[0m %s\n' "$*" >&2; exit 1; }
 
 # --------------------------- configuration (défauts) ------------------------
-HUB_IP="${VIGICORTEX_HUB_IP:-192.168.122.224}"
+HUB_IP="${VIGICORTEX_HUB_IP:-192.0.2.10}"
 ENROLL_PORT="${VIGICORTEX_ENROLL_PORT:-8790}"
 GW_PORT="${VIGICORTEX_GW_PORT:-8792}"
 GW_USER="${VIGICORTEX_GW_USER:-vuls}"
@@ -58,14 +58,14 @@ command -v curl >/dev/null 2>&1 || die "curl requis"
 command -v systemctl >/dev/null 2>&1 || die "systemctl requis"
 
 # ------------------- épinglage CA (audit HAUT-3, canal TLS) -----------------
-# Le CA du labo est EMBARQUÉ dans ce script (bloc vérifié par sha256, même
+# Le CA du hub est EMBARQUÉ dans ce script (bloc vérifié par sha256, même
 # contrat que les fichiers client). L'enrollment est en TLS (8790 https) et
 # la cible vérifie le hub CONTRE CE CA — jamais de -k. Le préflight (non
 # root) l'extrait d'abord dans un tmp ; le phase root le pose ensuite
 # /etc/vigicortex/ca.crt (600) + dans l'arbre client. FAIL-CLOSED : CA
 # altérée = échec explicite (le CA est le point d'ancrage de la confiance —
 # une altération ici ouvrirait le MITM). Le repo embarque un PLACEHOLDER de
-# CA : tant que le deploy du hub n'a pas câblé le CA labo, tout TLS échoue
+# CA : tant que le deploy du hub n'a pas câblé le CA du hub, tout TLS échoue
 # proprement (rotation CA = re-déploiement hub + re-bootstrap des cibles).
 CA_TMP="$(mktemp)"
 PUB_TMP="$(mktemp)"
@@ -128,7 +128,7 @@ cat > "${PUB_TMP}" <<'WTBOOT_PUB_EOF'
 # CLÉ ÉPHÉMÈRE : la paire a été générée pour ce fichier puis la
 # privée JETÉE (elle n'existe ni dans git ni sur la machine) — cette
 # clé n'est câblée à AUCUN hub : toute signature réelle est REFUSÉE
-# (fail-closed, même pattern que le CA labo « not wired to any hub »).
+# (fail-closed, même pattern que le CA du hub « not wired to any hub »).
 # deploy/hub-deploy.sh câble ici la vraie publique du hub (Ed25519,
 # privée : hub/tls/client-manifest.key — 600, HORS git) et régénère le
 # bootstrap. Rotation = régénération de la clé + re-bootstrap des cibles
@@ -139,7 +139,7 @@ MCowBQYDK2VwAyEAVJMcZdvzdbwy0nXoxGHzY8v6vQzTmiRBJotw8IA7lFQ=
 WTBOOT_PUB_EOF
 
 pub_sha="$(sha256sum "${PUB_TMP}" | awk '{print $1}')"
-[[ "${pub_sha}" == "e180aebd6fd8422d3ca842e4e53d0919f2df16e0f7aac1e83aa6c6306e3c9132" ]] \
+[[ "${pub_sha}" == "2b0348d7c49b09cf9eeb922e9215c579f211babb08b4935bdbacd5f3a1aaad1d" ]] \
   || die "clé publique du manifeste embarquée altérée (sha256 inattendu) — le script a mal été copié/collé : recopier tout le contenu"
 
 # ------------------------ préflight : hub joignable -------------------------
@@ -147,7 +147,7 @@ pub_sha="$(sha256sum "${PUB_TMP}" | awk '{print $1}')"
 # approval » : le port enrollment (TLS) doit répondre avant tout le reste.
 if ! curl -fsS --max-time 5 --cacert "${CA_TMP}" \
     "https://${HUB_IP}:${ENROLL_PORT}/health" >/dev/null 2>&1; then
-  die "hub injoignable sur ${HUB_IP}:${ENROLL_PORT} (canal TLS, /health) — vérifier le réseau labo, que le hub est déployé, et que le CA embarqué est celui du hub (placeholder = non câblé : déployer d'abord le hub via deploy/hub-deploy.sh)"
+  die "hub injoignable sur ${HUB_IP}:${ENROLL_PORT} (canal TLS, /health) — vérifier le réseau local, que le hub est déployé, et que le CA embarqué est celui du hub (placeholder = non câblé : déployer d'abord le hub via deploy/hub-deploy.sh)"
 fi
 log "hub joignable (${HUB_IP}:${ENROLL_PORT}, TLS vérifié contre le CA embarqué)"
 
@@ -224,7 +224,7 @@ verify_gw_pass() {
     401)
       return 1 ;;
     unreachable)
-      die "gateway Loki injoignable en TLS sur ${HUB_IP}:${GW_PORT} — vérifier le réseau labo (port 8792) et le certificat (CA épinglée)" ;;
+      die "gateway Loki injoignable en TLS sur ${HUB_IP}:${GW_PORT} — vérifier le réseau local (port 8792) et le certificat (CA épinglée)" ;;
     *)
       warn "réponse inattendue « ${status} » à la pré-vérification gateway (${HUB_IP}:${GW_PORT})"
       return 1 ;;
@@ -312,7 +312,7 @@ HOSTNAME_VAL="${VIGICORTEX_HOSTNAME:-$(hostname 2>/dev/null || uname -n)}"
 
 # D24 (audit) : canal loki en https — la CA épinglée (posée par le bootstrap
 # à $CONF_DIR/ca.crt, 600) vérifie le certificat de la gateway, signé par le
-# CA labo. Canal https sans CA = jamais de -k : le champ reste vide et la
+# CA du hub. Canal https sans CA = jamais de -k : le champ reste vide et la
 # génération Alloy ne porte pas de tls (le push échouera franchement côté
 # shipper, pas un TLS non vérifié).
 if [[ -z "$LOKI_CA" && "$LOKI_URL" == https://* && -f "$CONF_DIR/ca.crt" ]]; then
@@ -325,7 +325,7 @@ die()  { printf '\033[1;31m[vigicortex:error]\033[0m %s\n' "$*" >&2; exit 1; }
 
 command -v curl >/dev/null 2>&1 || die "curl is required"
 
-# Canal chiffré (audit HAUT-3) : le hub enrollment est en TLS ; le CA du labo
+# Canal chiffré (audit HAUT-3) : le hub enrollment est en TLS ; le CA du hub
 # est épinglé par le fichier posé par le bootstrap ($CONF_DIR/ca.crt, mode
 # 600). FAIL-CLOSED : un hub https sans CA épinglée = échec explicite —
 # jamais de TLS « -k » (non vérifié), jamais de repli http.
@@ -1119,7 +1119,7 @@ if command -v dpkg >/dev/null 2>&1; then
   # upgrade, purge, changement de kernel/OS). Empreinte SHA-256 du payload,
   # conservée locale ($CONF_DIR) et mise à jour UNIQUEMENT après un push
   # réussi (sinon le prochain run réessaie). C'est ça qui protège le réseau
-  # labo : ~25 Ko × cibles × 15 min deviennent quasi nul en régime stable.
+  # régime stable : ~25 Ko × cibles × 15 min deviennent quasi nuls.
   FP_FILE="$CONF_DIR/packages.fingerprint"
   fp="$("$PY" -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' <<<"$PKG_JSON")"
   if [[ -f "$FP_FILE" ]] && [[ "$(cat "$FP_FILE" 2>/dev/null)" == "$fp" ]]; then
@@ -1809,7 +1809,7 @@ loki.write "hub" {
       username = "{{LOKI_USER}}"
       password = "{{LOKI_PASS}}"
     }
-    // D24 (audit) : gateway en TLS — CA épinglée du labo (posée par le
+    // D24 (audit) : gateway en TLS — CA épinglée du hub (posée par le
     // bootstrap). Générée par gen_alloy.py (--loki-ca) quand le canal est
     // https (schéma loki.write Alloy v1.22 : tls_config / ca_file).
     tls_config {
@@ -2247,22 +2247,22 @@ log "publique du manifeste épinglée : ${CA_CONF_DIR}/client-manifest.pub (600)
 # inutilisables — vérifier les empreintes AVANT d'en faire quoi que ce soit.
 log "vérification d'intégrité des fichiers embarqués..."
 ( cd "${CLIENT_DIR}" && sha256sum --check --quiet - <<WTBOOT_CHECKSUMS
-4bf3ef96f13b2f194cf0e64d28357d4da74fa329a5dcbaacd4802a88a2d6fb2a  vigicortex-enroll.sh
-1ece8da1acb9caa30b6d50ab5192fe1ff4d71f255296efab7e0f67b2bd66ad32  vigicortex-collect.sh
+bbc55c3f54c8ce07d4dae4320622507ba0ace1de8594dc400ea1ab2e2c4354a3  vigicortex-enroll.sh
+5141fa5aac38ce867bb0b8573ddccde0b85cb4f1dcbbf90ddc06058031ad719c  vigicortex-collect.sh
 72e15091f0851c7052242129b4dd0039473f2524d9fb0c372a47de67fa1d0367  vigicortex-collect.service
 50553a5d0d4ef915b1bca5a1573febdfc4d65473a0d4f75cb5d5e51498012678  vigicortex-collect.timer
 bfc180ed76b22383fe6a947f22590b945b6e562acbb7b06f11264f30ab5e785b  vigicortex-sync.sh
 f0e36450ba469241490b264b5d0a32d0d2ef545e497342d01314c37718aa9931  vigicortex-sync.service
 24730bd173a8f697eb24d56821db088be95b020e5727eb6a2513adbdbc66ac73  vigicortex-sync.timer
-caa904b148b890b8fc73ace3ff5c65a426c8f5557dbd0259bafcafbc4bd0760c  alloy/vigicortex-alloy.hcl
+4c2aa7126f393f464a42e30185999ebc8a2c7dc3f74d0cd86bd71e37d3cdf611  alloy/vigicortex-alloy.hcl
 0dc4d94c5dac38460143e21c8011b2df58c8a0fe7620b30bc0e8928c78cf07f4  alloy/gen_alloy.py
 c20e67f9da1deffbe6c7d075411df18dbf81fda4039591fed09f9483b554a1cb  alloy/vigicortex-alloy.service
 6a6d7f4d3f839dec37c16ba640813b3b67b1ce2aaeb1c06df576c47552ddba1e  vc-genlogs
 3054e6319df40c75ac10162bfe17789d5e17be6b96be2f58ea1e2e619ce518e6  vigicortex-ca.crt
-e180aebd6fd8422d3ca842e4e53d0919f2df16e0f7aac1e83aa6c6306e3c9132  client-manifest.pub
+2b0348d7c49b09cf9eeb922e9215c579f211babb08b4935bdbacd5f3a1aaad1d  client-manifest.pub
 WTBOOT_CHECKSUMS
 ) || die "fichier(s) embarqué(s) altéré(s) — le script a mal été copié/collé : recopier tout le contenu (bash -n ne suffit pas à le détecter)"
-log "client déployé dans ${CLIENT_DIR} (rev fd22f65, intégrité OK)"
+log "client déployé dans ${CLIENT_DIR} (rev ae1f175, intégrité OK)"
 
 # ------------------ 2. enrollment -------------------------------------------
 if [[ "${INSTALL_ALLOY}" == "1" ]] && ! command -v python3 >/dev/null 2>&1; then
@@ -2292,7 +2292,7 @@ export_enroll_interactivity
 
 # Canal enrollment en TLS (audit HAUT-3) : le CA épinglé est posé plus haut
 # (${CA_CONF_DIR}/ca.crt, 600). La gateway Loki est en TLS (D24 — audit) :
-# certificat signé par le CA labo, vérifié contre la MÊME CA épinglée
+# certificat signé par le CA du hub, vérifié contre la MÊME CA épinglée
 # (VIGICORTEX_LOKI_CA, portée à l'enrôlement et persistée dans agent.conf).
 export VIGICORTEX_HUB="https://${HUB_IP}:${ENROLL_PORT}"
 export VIGICORTEX_LOKI_URL="https://${HUB_IP}:${GW_PORT}/loki"

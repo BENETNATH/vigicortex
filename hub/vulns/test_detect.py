@@ -461,9 +461,9 @@ def test_refresh_all_fresh_no_network(tmp_path):
 
 
 def test_main_env_vigicortex_names(monkeypatch, tmp_path):
-    """Cutover vigicortex : main lit les env VIGICORTEX_* fournies par les
-    unites, PAS les anciens WATCHTOWER_* — 24/11 le service prod tournait
-    sur lancien data-dir mort avec le mauvais moteur (echec permanent)."""
+    """main lit les env VIGICORTEX_* fournies par les unités systemd
+    (incident du cutover : le service tournait sur le data-dir mort avec
+    le mauvais moteur — échec permanent)."""
     calls = {}
 
     def fake_run(data_dir, vuls_url, timeout_s, engine='vuls'):
@@ -478,9 +478,6 @@ def test_main_env_vigicortex_names(monkeypatch, tmp_path):
     monkeypatch.setenv('VIGICORTEX_DATA_DIR', str(data))
     monkeypatch.setenv('VIGICORTEX_VULS_URL', 'http://127.0.0.1:9')
     monkeypatch.setenv('VIGICORTEX_CVE_ENGINE', 'native')
-    for old in ('WATCHTOWER_DATA_DIR', 'WATCHTOWER_VULS_URL',
-                'WATCHTOWER_CVE_ENGINE'):
-        monkeypatch.delenv(old, raising=False)
     rc = detect.main([])
     assert rc == 0
     assert calls['data_dir'] == str(data)
@@ -489,8 +486,8 @@ def test_main_env_vigicortex_names(monkeypatch, tmp_path):
 
 
 def test_main_defaults_vigicortex_tree(monkeypatch):
-    """Sans env, le data-dir par defaut est larbre vigicortex, pas
-    lancien chemin /opt/watchtower."""
+    """Sans env, le data-dir par défaut est l'arbre vigicortex
+    (/opt/vigicortex/hub/data)."""
     calls = {}
 
     def fake_run(data_dir, vuls_url, timeout_s, engine='vuls'):
@@ -499,8 +496,7 @@ def test_main_defaults_vigicortex_tree(monkeypatch):
 
     monkeypatch.setattr(detect, 'run', fake_run)
     for v in ('VIGICORTEX_DATA_DIR', 'VIGICORTEX_VULS_URL',
-              'VIGICORTEX_CVE_ENGINE', 'WATCHTOWER_DATA_DIR',
-              'WATCHTOWER_VULS_URL', 'WATCHTOWER_CVE_ENGINE'):
+              'VIGICORTEX_CVE_ENGINE'):
         monkeypatch.delenv(v, raising=False)
     detect.main([])
     assert calls['data_dir'] == '/opt/vigicortex/hub/data'

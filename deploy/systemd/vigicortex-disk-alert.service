@@ -13,7 +13,7 @@ UMask=027
 WorkingDirectory=/opt/vigicortex/hub
 # Secrets email (EMAIL_*) + repli Matrix (MATRIX_*) dans alert.env (600
 # vigicortex:vigicortex, hors git) — synchronisé par hub-deploy.sh depuis
-# l'.env Hermes. Le fichier est facultatif (signe -) : sans lui, les alertes
+# l'env opérateur (VIGICORTEX_ENV_FILE). Le fichier est facultatif (signe -) : sans lui, les alertes
 # restent en pending (retry au run suivant), jamais bloquantes.
 EnvironmentFile=-/opt/vigicortex/hub/alert.env
 ExecStart=/opt/vigicortex/hub/enrollment/.venv/bin/python /opt/vigicortex/hub/alert/disk_alert.py run --data-dir /opt/vigicortex/hub/data

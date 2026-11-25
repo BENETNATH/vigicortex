@@ -19,7 +19,7 @@
 #   puis POST /enroll/<id>/approve (même header).
 #
 # Options (env) : VIGICORTEX_INSTALL_ALLOY=0,
-# VIGICORTEX_HUB_IP (si le hub n'est pas sur 192.168.122.224).
+# VIGICORTEX_HUB_IP (si le hub n'est pas sur 192.0.2.10).
 set -euo pipefail
 
 IP="${1:?usage: add-cible.sh <ip-cible> [user]}"

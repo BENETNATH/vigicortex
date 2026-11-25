@@ -7,8 +7,8 @@ channels.deliver_parallel() — EN PARALLÈLE de l'email (D33) : les deux
 partent toujours, un serveur mail peut accepter (250) sans livrer, sans
 bounce — une chaine de repli ne se déclencherait jamais.
 
-Variables d'env (alert.env, synchronisées par hub-deploy.sh depuis l'.env
-Hermes) :
+Variables d'env (alert.env, synchronisées par hub-deploy.sh depuis l'env
+opérateur, VIGICORTEX_ENV_FILE) :
   NTFY_URL    serveur, défaut https://ntfy.sh (serveur public)
   NTFY_TOPIC  requis : l'adresse du topic (long, aléatoire, non devinable) —
               le topic EST la credential d'accès (pas d'auth séparée).

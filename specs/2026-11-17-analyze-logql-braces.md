@@ -22,9 +22,9 @@ jamais envoyé à un vrai Loki.
 
 Vérifié en condition réelle (hub, sondes directes sur Loki v3.4 local) :
 - `count_over_time({job="loki.source.journal.journal"}[3600s])` → **OK**
-  (séries host=serv-ics-tools-p-01 / serv-pi-diggy-p-01).
+  (séries host=target-02 / target-01).
 - `count_over_time(host="…", job="…")[3600s])` (forme actuelle) → **400**.
-- `{host="serv-pi-diggy-p-01"}` seul → OK, 171 lignes/h (le label `host`
+- `{host="target-01"}` seul → OK, 171 lignes/h (le label `host`
   existe, posé par Alloy).
 
 Le sélecteur valide pour chaque signal est :
@@ -81,7 +81,7 @@ Le sélecteur valide pour chaque signal est :
   push, puis après).
 - Condition réelle (sur le hub, avant commit) : `analyze.py run
   --data-dir /opt/vigicortex/hub/data --out-dir /tmp/vc-analysis2` →
-  `logs.status == "ok"` pour serv-ics-tools-p-01 ET serv-pi-diggy-p-01, avec
+  `logs.status == "ok"` pour target-02 ET target-01, avec
   les 6 entrées de signaux présentes (verdicts calculés, counts ≥ 0) au lieu
   de `status: error`.
 - CI : suite complète verte au push (le flow nouveau SKIP sur le runner).

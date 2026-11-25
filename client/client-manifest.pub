@@ -3,7 +3,7 @@
 # CLÉ ÉPHÉMÈRE : la paire a été générée pour ce fichier puis la
 # privée JETÉE (elle n'existe ni dans git ni sur la machine) — cette
 # clé n'est câblée à AUCUN hub : toute signature réelle est REFUSÉE
-# (fail-closed, même pattern que le CA labo « not wired to any hub »).
+# (fail-closed, même pattern que le CA du hub « not wired to any hub »).
 # deploy/hub-deploy.sh câble ici la vraie publique du hub (Ed25519,
 # privée : hub/tls/client-manifest.key — 600, HORS git) et régénère le
 # bootstrap. Rotation = régénération de la clé + re-bootstrap des cibles

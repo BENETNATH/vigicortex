@@ -44,7 +44,7 @@ from collections import Counter
 from datetime import datetime, timezone
 
 DEFAULT_LOKI = "http://127.0.0.1:8794"
-DEFAULT_ENROLL = "https://127.0.0.1:8790"  # audit HAUT-3 : canal TLS (CA labo)
+DEFAULT_ENROLL = "https://127.0.0.1:8790"  # audit HAUT-3 : canal TLS (CA du hub)
 
 SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "unknown": 9}
 VERDICT_ORDER = {"aucun": 0, "bruit": 1, "attention": 2, "alerte": 3, "info": 4}
@@ -407,7 +407,7 @@ def hub_section(probe, parse_df, disk_alerts, data_dir, now) -> dict:
 
 
 def _default_probe(url: str):
-    # Canal enrollment en TLS (audit HAUT-3) : https exige le CA du labo
+    # Canal enrollment en TLS (audit HAUT-3) : https exige le CA du hub
     # (VIGICORTEX_TLS_CA, défaut /opt/vigicortex/hub/tls/vc-ca.crt — généré
     # par deploy/hub-deploy.sh). Jamais d'insecure context.
     ctx = None
@@ -567,7 +567,7 @@ def main(argv=None) -> int:
 
     def probe(key, url_path):
         # D24 (audit) : la gateway est en TLS — le probe https est vérifié
-        # contre le CA labo (contexte de _default_probe).
+        # contre le CA du hub (contexte de _default_probe).
         base = {"loki": args.loki_url,
                 "enrollment": args.enroll_url,
                 "gateway": os.environ.get("VIGICORTEX_GATEWAY_URL",

@@ -120,7 +120,7 @@ DEFAULT_TIMEOUT_S = 900  # un 1er run sur grand inventaire peut être long
 
 # os-release ID (puis ID_LIKE) → famille Vuls. Volontairement conservateur :
 # une famille inconnue ⇒ la cible est SANS vulns (status 'unsupported-os'),
-# on ne devine jamais. Couvre debian/ubuntu (labo) + familles courantes.
+# on ne devine jamais. Couvre debian/ubuntu (parc cible) + familles courantes.
 FAMILY_BY_ID = {
     "debian": "debian",
     "ubuntu": "ubuntu",

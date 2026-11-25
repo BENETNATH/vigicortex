@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Acteur rapport VigiCortex — l'interface de l'Hermes du hub.
+"""Acteur rapport VigiCortex — l'interface de l'agent du hub.
 
 Croise le digest (inventaire + vulns + état, data-dir) avec la santé du hub
 (analyse 15 min, data/analysis/latest.json — D22 : remplace les moniteurs
@@ -8,7 +8,7 @@ envoyé tel quel par email.
 
 Le rapport ne JUGE pas : il liste les faits (nouveaux risques, services
 down, disques, top risques par hôte) + une ligne bande passante seulement
-si une cible a saturé le seuil. L'interprétation revient à Hermes.
+si une cible a saturé le seuil. L'interprétation revient à l'agent.
 
 Usage :
   actor.py report --data-dir <dir>

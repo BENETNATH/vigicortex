@@ -174,7 +174,7 @@ def _audit_id(item: dict, path: str) -> str:
 
 
 # Contrat de mode du data-dir d'alertes : 2770 (rwxr-s---). Le groupe
-# vigicortex DOIT écrire — l'agent (user hermes, via `sg vigicortex`)
+# vigicortex DOIT écrire — l'agent (user de l'opérateur, via `sg vigicortex`)
 # écrit le heartbeat et les items pending, les timers tournent en
 # vigicortex. Un dossier créé à la volée par `makedirs` sans mode, sous
 # UMask=027 des unités, atterrit en 750 : le heartbeat est bloqué et le
