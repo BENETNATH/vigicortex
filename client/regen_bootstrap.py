@@ -122,7 +122,8 @@ command -v systemctl >/dev/null 2>&1 || die "systemctl requis"
 # altérée = échec explicite (le CA est le point d'ancrage de la confiance —
 # une altération ici ouvrirait le MITM). Le repo embarque un PLACEHOLDER de
 # CA : tant que le deploy du hub n'a pas câblé le CA du hub, tout TLS échoue
-# proprement (rotation CA = re-déploiement hub + re-bootstrap des cibles).
+# proprement (rotation CA : re-déploiement hub, CA ré-embarqué au bootstrap
+# régénéré + recâblage des cibles déployées — deploy/cable-ca.sh).
 CA_TMP="$(mktemp)"
 PUB_TMP="$(mktemp)"
 trap 'rm -f "$CA_TMP" "$PUB_TMP"' EXIT
