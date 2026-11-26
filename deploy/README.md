@@ -149,34 +149,43 @@ par l'acteur.
 
 ## Ajouter une cible (enrollment)
 
-**Mode principal : `deploy/client-deploy.sh` (sur le hub, en root).** Une
-seule commande interactive : il demande la cible (IP/nom) + l'utilisateur ssh,
-vérifie la connectivité (1 connexion ssh, réutilisée ensuite — 1 mot de passe),
-copie + lance le bootstrap (pty : le seed et le choix des sources se saisissent
-au terminal), puis **découvre et approuve seul** la demande d'enrôlement (secret
-admin + loopback) — plus de 2e connexion au hub.
+**Chemin principal : `deploy/vc-add-target` (sur le hub, en root).**
+Interactif, pas à pas avec horodatage : il lit l'inventaire + les demandes
+pendantes (lecture seule), propose la cible (par IP ou par nom — un `hostname`
+local vérifie l'IP si c'est une IP qui est donnée), pousse le bootstrap servi
+par `scp` et le lance en `ssh -t` (pty : le seed et le choix des sources se
+saisissent au terminal ; `VIGICORTEX_HUB_IP` passe **dans la commande
+distante** — une env posée côté hub n'est pas transmise). **L'approbation et le
+rejet sont toujours manuels, sur un input explicite de l'opérateur — jamais
+d'auto-approbation.** Le secret admin reste dans un fichier 0600, jamais échoé,
+jamais dans un argv.
 
 ```bash
 # sur le hub (root) :
-bash /opt/vigicortex/deploy/client-deploy.sh
+bash /opt/vigicortex/deploy/vc-add-target
 ```
 
-**Variante manuelle (sans le script)** — le bootstrap one-shot : l'utilisateur
-normal copie/colle le contenu de `client/vigicortex-bootstrap.sh` sur la cible
-(nano → coller → `bash -n` → lancer), **un seul `sudo` demandé**, aucun repo ni
-OAuth sur la cible. Le script embarque les fichiers client (contrôle sha256),
-fait l'enrollment, installe Alloy (logs) et le timer du collecteur, puis pousse
-le premier état (l'approbation se fait ensuite côté hub, routes admin ci-dessous).
+Alternative one-shot avec auto-approbation (cibles de confiance) :
+`deploy/client-deploy.sh` — même boucle, mais il approuve seul (test :
+`deploy/test_client_deploy.sh`).
+
+**Variante manuelle (sans le script)** — le bootstrap one-shot. Ne jamais pipé
+le script dans ssh sans pty (`ssh user@cible 'bash -s' < bootstrap.sh`) : sans
+pty, le stdin pipé saute les prompts interactifs (seed, choix des sources).
+Depuis le hub : `scp` + `ssh -t`, `VIGICORTEX_HUB_IP` dans la commande distante :
 
 ```bash
-# sur la cible (utilisateur normal, un seul sudo demandé) :
-nano ~/vigicortex-bootstrap.sh   # coller tout le contenu du fichier
-bash -n ~/vigicortex-bootstrap.sh
-VIGICORTEX_GW_PASS='<secrets VIGICORTEX_LOKI_PASS>' bash ~/vigicortex-bootstrap.sh
+# sur le hub :
+scp /opt/vigicortex/client/vigicortex-bootstrap.sh <user>@<cible>:~/vigicortex-bootstrap.sh
+ssh -t <user>@<cible> \
+  "VIGICORTEX_HUB_IP='<IP du hub>' VIGICORTEX_GW_PASS='<secrets VIGICORTEX_LOKI_PASS>' bash ~/vigicortex-bootstrap.sh"
 ```
 
-Variante sans rien copier (depuis le hub) :
-`ssh <user>@<cible> 'bash -s' < /opt/vigicortex/client/vigicortex-bootstrap.sh`
+(ou depuis la cible elle-même : nano → coller tout le contenu du fichier →
+`bash -n` → lancer ; **un seul `sudo` demandé**, aucun repo ni OAuth sur la
+cible.) Le script embarque les fichiers client (contrôle sha256), fait
+l'enrollment, installe Alloy (logs) et le timer du collecteur, puis pousse le
+premier état — l'approbation se fait ensuite côté hub, routes admin ci-dessous.
 
 Sur le **hub** (routes admin : header requis, TLS natif 8790, secret 600
 généré par hub-deploy.sh — jamais échoé en clair) :

@@ -1,0 +1,408 @@
+#!/usr/bin/env bash
+# VigiCortex — vc-add-target : orchestrateur d'enrôlement interactif (SUR LE HUB, en root).
+# spec 2026-11-26-interactive-enrollment. Sans argument, sans flag, sans config.
+#
+# Remplace la séquence manuelle du runbook (scp + ssh + curl d'approbation) :
+# [0] gardes → [1] identification → [2] câble hub + accès ssh → [3] vérifs cible
+# → [4] bootstrap en session pty → [5] approbation (saisie explicite)
+# → [6] vérification bout-en-bout.
+#
+# Secrets :
+#  - le secret admin est lu de $VIGICORTEX_TREE/hub/admin-secret.env (600) —
+#    jamais échoé, jamais en argv (le header passe via curl -H @fichier 0600),
+#    jamais dans la sortie ;
+#  - le seed gateway n'est PAS passé par ce script : le bootstrap l'interroge
+#    en saisie masquée sur /dev/tty (= le terminal de l'opérateur, grâce au pty).
+#
+# Leçons incident (26/11 serv-pi-form) — codées ici :
+#  1. le défaut du bootstrap = placeholder RFC 5737 (192.0.2.10) : un bootstrap
+#     non câblé doit être DÉTECTÉ et NANNÉ — ce script câble l'IP lab du hub
+#     lui-même (VIGICORTEX_HUB_IP, confirmée/corrigée par l'opérateur) ;
+#  2. `ssh user@host 'bash -s' < bootstrap` sans pty = dégradation silencieuse
+#     (prompts sautés, /dev/tty mort, seed forcé en env) — ici : copie préalable
+#     (scp → ~/) puis `ssh -t` avec un vrai pty, les questions interactives
+#     (seed, Alloy, sources) sont posées normalement sur le terminal opérateur ;
+#  3. une variable posée côté client ssh n'est PAS transmise — le câble passe
+#     DANS la commande distante (VIGICORTEX_HUB_IP=<ip> bash ~/...) ;
+#  4. approbation/révocation = actions sensibles : saisie explicite UNIQUEMENT,
+#     jamais auto, jamais un timer par défaut ;
+#  5. un run mort laisse au plus une row pending (révocable) — le trap EXIT
+#     ferme le canal ssh (-O exit), purge le socket, supprime le tmp.
+#
+# Ordre des mutations : [1] et [3] lecture seule (aucune écriture hub),
+# rien d'écrit (approve/revoke) avant la phase [4], rien de distant avant [2]
+# (sauf le `hostname` de la cible, phase [2] avancée par la spec si l'opérateur
+# donne une IP au lieu d'un nom).
+#
+# Exit : 0 = enrôlé+approuvé+vérifié OU rejet/garde explicite choisi par
+#   l'opérateur ; 1 = stop dur (DNS, ssh, 409, space impossible, bootstrap
+#   mort avant enrôlement), cause affichée.
+set -euo pipefail
+
+# = défaut WT_ALLOY_MIN_FREE_KB de client/vigicortex-bootstrap.sh — synchroniser les deux
+WT_ALLOY_MIN_FREE_KB=1200000  # ≈ 1.2 Go
+
+TREE="${VIGICORTEX_TREE:-/opt/vigicortex}"
+SECRET_FILE="$TREE/hub/admin-secret.env"
+BOOT="$TREE/client/vigicortex-bootstrap.sh"
+CA="$TREE/hub/tls/vc-ca.crt"
+ENROLL="https://127.0.0.1:8790"
+LOKI="http://127.0.0.1:8794"
+POLL_TIMEOUT="${VIGICORTEX_POLL_TIMEOUT:-3600}"  # fenêtre pending (1 h)
+POLL_INTERVAL=5
+
+RUN_TMP="$(mktemp -d "${TMPDIR:-/tmp}/vc-add-target.XXXXXX")"
+SSHSOCK="$RUN_TMP/ssh.sock"
+HDR="$RUN_TMP/admin-header.txt"
+SSH_MASTER=""          # user@host, posé à l'ouverture du canal
+SSH_USER=""
+HUB_IP=""
+PENDING_ID=""
+
+log() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }
+die() { printf '[%s] ERREUR : %s\n' "$(date +%H:%M:%S)" "$*" >&2; exit 1; }
+
+cleanup() {
+  # trap au exit : canal fermé, socket purgé, tmp supprimé (leçon 5)
+  if [[ -n "$SSH_MASTER" ]]; then
+    ssh -o ControlPath="$SSHSOCK" -O exit "$SSH_MASTER" 2>/dev/null || true
+  fi
+  rm -f "$SSHSOCK" "$HDR" 2>/dev/null || true
+  rm -rf "$RUN_TMP" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+# ask <prompt> [default] → REPLY (Entrée = default)
+ask() {
+  local def="${2:-}" ans=""
+  if [[ -n "$def" ]]; then printf '%s [%s] ' "$1" "$def"; else printf '%s ' "$1"; fi
+  IFS= read -r ans
+  printf '\n'
+  if [[ -z "$ans" && -n "$def" ]]; then ans="$def"; fi
+  REPLY="$ans"
+}
+
+api() { # api <GET|POST> <path> → body sur stdout ; échec réseau/HTTP → non-zéro
+  local m="$1" p="$2"
+  if [[ "$m" == "POST" ]]; then
+    curl -fsS --cacert "$CA" -X POST -H "@$HDR" "$ENROLL$p"
+  else
+    curl -fsS --cacert "$CA" -H "@$HDR" "$ENROLL$p"
+  fi
+}
+
+# row_id_by_hostname <body-GET-/pending> <hostname> → id de la row (vide si absente)
+# La forme réelle de l'API est {"pending": [...]} — pas un tableau nu
+# (enroll.py, GET /pending ; réf. parse : deploy/client-deploy.sh).
+row_id_by_hostname() {
+  printf '%s' "$1" | python3 -c 'import sys, json
+try:
+    rows = json.load(sys.stdin).get("pending", [])
+except Exception:
+    sys.exit(0)
+for r in rows:
+    if r.get("hostname") == sys.argv[1]:
+        print(r.get("id", ""))
+        break' "$2" 2>/dev/null || true
+}
+
+# approved_hostname <json-inventory> <hostname> → 0 si row approuvée
+approved_hostname() {
+  printf '%s' "$1" | python3 -c 'import sys, json
+try:
+    rows = json.load(sys.stdin).get("inventory", [])
+except Exception:
+    rows = []
+sys.exit(0 if any(r.get("hostname") == sys.argv[1] for r in rows) else 1)' "$2"
+}
+
+# ip_collision <json-inventory> <ip> <hostname> → 0 si ip d'UNE AUTRE row approuvée
+ip_collision() {
+  printf '%s' "$1" | python3 -c 'import sys, json
+try:
+    rows = json.load(sys.stdin).get("inventory", [])
+except Exception:
+    rows = []
+sys.exit(0 if any(r.get("ip") == sys.argv[1] and r.get("hostname") != sys.argv[2] for r in rows) else 1)' "$2" "$3"
+}
+
+open_channel() { # open_channel <host> — idempotent
+  [[ -n "$SSH_MASTER" ]] && return 0
+  local userhost="$SSH_USER@$1"
+  # piège cutover : un socket résiduel d'un run mort est purgé AVANT l'ouverture
+  rm -f "$SSHSOCK"
+  log "test ssh $userhost (mot de passe : saisi par l'opérateur sur ce terminal)"
+  ssh -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new \
+      -o ControlMaster=auto -o ControlPath="$SSHSOCK" -o ControlPersist=600 \
+      "$userhost" true \
+    || die "cible injoignable par ssh ($userhost) — accès ssh, mot de passe, ports. Rien n'a été créé (aucune mutation avant la phase [4])."
+  SSH_MASTER="$userhost"
+}
+
+remote_cmd() { # remote_cmd <cmd...> — via le canal ControlMaster
+  ssh -o ControlPath="$SSHSOCK" "$SSH_MASTER" "$@"
+}
+
+# ================================ [0] gardes ==============================
+log "[0] gardes"
+[[ "$(id -u)" == "0" ]] || die "doit tourner en root sur le hub (id -u != 0)"
+[[ -f "$SECRET_FILE" && -r "$SECRET_FILE" ]] || die "fichier secret admin manquant ou illisible : $SECRET_FILE (mode 600, généré par deploy/hub-deploy.sh)"
+ADMIN_SECRET="$(sed -n 's/^VIGICORTEX_ADMIN_SECRET=//p' "$SECRET_FILE" | head -n1)"
+[[ -n "$ADMIN_SECRET" ]] || die "VIGICORTEX_ADMIN_SECRET absent de $SECRET_FILE"
+[[ -f "$BOOT" ]] || die "bootstrap servi absent de l'arbre : $BOOT (git pull + deploy/hub-deploy.sh sur le hub)"
+[[ -f "$CA" ]] || die "CA du hub absente : $CA"
+for c in ssh curl python3; do
+  command -v "$c" >/dev/null 2>&1 || die "outil requis absent du hub : $c"
+done
+# le header admin dans un fichier 0600 : le secret n'entre jamais dans un argv
+printf 'X-VigiCortex-Admin: %s\n' "$ADMIN_SECRET" > "$HDR"
+chmod 600 "$HDR"
+log "[0] gardes OK"
+
+# ============================ [1] identification ==========================
+log "[1] identification cible"
+ask "nom d'hôte ou IP de la cible"
+TARGET_INPUT="$REPLY"
+[[ -n "$TARGET_INPUT" ]] || die "aucune cible fournie"
+if [[ "$TARGET_INPUT" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+  # IP fournie : user ssh + canal d'abord (phase [2] avancée par la spec),
+  # puis le vrai nom est lu DE LA CIBLE — la vérif DNS porte sur ce nom
+  ask "user ssh de la cible" "petitdadm"
+  SSH_USER="$REPLY"
+  open_channel "$TARGET_INPUT"
+  TARGET_NAME="$(remote_cmd hostname)" || die "canal ssh mort (hostname non lu de la cible)"
+  [[ -n "$TARGET_NAME" ]] || die "hostname vide lu de la cible — canal ssh douteux"
+else
+  TARGET_NAME="$TARGET_INPUT"
+fi
+# l'allowlist gateway se règle par résolution du hostname : rien ne poussera
+# sans DNS lab
+TARGET_IP="$(getent hosts "$TARGET_NAME" | awk '{print $1}' | head -n1 || true)"
+[[ -n "$TARGET_IP" ]] || die "« $TARGET_NAME » ne se résout pas (getent hosts vide) — l'allowlist gateway se règle par résolution du hostname : rien ne poussera sans DNS lab. Ajouter le nom au DNS lab (ou /etc/hosts du hub) et relancer."
+log "cible : $TARGET_NAME → $TARGET_IP"
+
+# disponibilité (lecture seule — AUCUNE mutation avant la phase [4])
+INV="$(api GET /inventory || die "API enrollment injoignable (GET /inventory) — service hub (8790) down ?")"
+if approved_hostname "$INV" "$TARGET_NAME"; then
+  die "409 — « $TARGET_NAME » est déjà approuvée : la cible existe déjà. Pour la réparer : vc-install-shipper sur la cible (pas un ré-enrôlement)."
+fi
+PEND="$(api GET /pending || die "API enrollment injoignable (GET /pending) — service hub (8790) down ?")"
+PEND_ID="$(row_id_by_hostname "$PEND" "$TARGET_NAME")"
+if [[ -n "$PEND_ID" ]]; then
+  log "demande pending existante pour « $TARGET_NAME » (id $PEND_ID)"
+  ask "approuver la demande existante au lieu de ré-enrôler ?" "N"
+  if [[ "$REPLY" =~ ^[oO] ]]; then
+    PENDING_ID="$PEND_ID"
+  else
+    die "stop : ré-enrôler un hostname ayant déjà une row pending = cycle reject/refaire — traiter la row pending (approuver/rejeter) d'abord, puis relancer."
+  fi
+fi
+if ip_collision "$INV" "$TARGET_IP" "$TARGET_NAME"; then
+  log "ATTENTION : l'IP $TARGET_IP figure déjà comme ip d'UNE AUTRE row approuvée"
+  ask "collision d'IP : continuer ?" "N"
+  [[ "$REPLY" =~ ^[oO] ]] || die "stop : collision d'IP refusée par l'opérateur"
+fi
+
+# Sauf si l'opérateur a choisi de traiter la row pending existante [1] :
+# saut direct au [5] (aucune commande distante, aucun bootstrap).
+if [[ -n "$PENDING_ID" ]]; then
+  log "saut au [5] : demande pending existante (id $PENDING_ID) — rien de distant, rien d'écrit"
+else
+# ========================= [2] câble hub + accès ssh ======================
+log "[2] câble hub + accès ssh"
+hub_ip="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+ask "IP lab du hub" "$hub_ip"
+HUB_IP="$REPLY"
+[[ -n "$HUB_IP" ]] || die "IP lab du hub vide — la cible ne pourra jamais joindre le hub"
+if [[ -z "$SSH_USER" ]]; then
+  ask "user ssh de la cible" "petitdadm"
+  SSH_USER="$REPLY"
+fi
+open_channel "$TARGET_INPUT"
+log "canal ssh ouvert (ControlMaster — socket purgé au exit par le trap)"
+
+# ====================== [3] vérifications cible (space) ===================
+log "[3] vérifications cible (space + outils)"
+DF_OUT="$(remote_cmd df -k --output=target,avail /tmp /var/tmp /var / /usr /usr/local/bin)" \
+  || die "df impossible sur la cible — canal ssh mort ?"
+log "space cible (KB disponibles) :"
+printf '%s\n' "$DF_OUT" | sed 's/^/    /'
+declare -A AVAIL=()
+while read -r dpath dkb; do
+  [[ -n "${dpath:-}" && -n "${dkb:-}" && "$dkb" =~ ^[0-9]+$ ]] && AVAIL["$dpath"]="$dkb"
+done < <(printf '%s\n' "$DF_OUT" | awk 'NR > 1')
+extraction=""
+for cand in /tmp /var/tmp; do
+  if [[ "${AVAIL[$cand]:-0}" -ge "$WT_ALLOY_MIN_FREE_KB" ]]; then extraction="$cand"; break; fi
+done
+if [[ -n "$extraction" ]]; then
+  log "extraction Alloy OK sur $extraction (${AVAIL[$extraction]} KB ≥ $WT_ALLOY_MIN_FREE_KB KB)"
+else
+  best=""; best_kb=0
+  for k in "${!AVAIL[@]}"; do
+    if [[ "${AVAIL[$k]}" -ge "$WT_ALLOY_MIN_FREE_KB" && "${AVAIL[$k]}" -gt "$best_kb" ]]; then
+      best="$k"; best_kb="${AVAIL[$k]}"
+    fi
+  done
+  [[ -n "$best" ]] || die "space impossible : aucun emplacement ≥ ${WT_ALLOY_MIN_FREE_KB} KB sur la cible (seuil d'extraction Alloy) — libérer du space puis relancer"
+  log "le bootstrap demandera un emplacement : le plus grand candidat éligible est $best (libre ${best_kb} KB) — le prompt interactif (D34) reste la voie contractuelle, le script n'impose rien"
+fi
+remote_cmd sh -c 'command -v python3 >/dev/null && command -v curl >/dev/null' \
+  || die "python3 ou curl manquant sur la cible (exigés par le bootstrap)"
+log "scp du bootstrap servi → ~/vigicortex-bootstrap.sh (fichier transitoire, écrasé si présent — jamais un repo sur la cible)"
+scp -o ControlPath="$SSHSOCK" "$BOOT" "$SSH_MASTER:~/vigicortex-bootstrap.sh" \
+  || die "scp du bootstrap échoué — canal ssh mort ?"
+
+# ====================== [4] bootstrap (session pty) =======================
+log "[4] bootstrap — session pty (seed/Alloy/sources : saisis sur CE terminal, jamais en argument)"
+boot_rc=0
+# Le câble passe DANS la commande distante : une env posée côté hub ne
+# traverse PAS ssh (leçon 3). Le seed n'est PAS passé : le bootstrap
+# l'interroge en saisie masquée sur /dev/tty (= le terminal opérateur via le pty).
+ssh -t -o ControlPath="$SSHSOCK" "$SSH_MASTER" \
+    "VIGICORTEX_HUB_IP='$HUB_IP' bash ~/vigicortex-bootstrap.sh" 2>&1 \
+  | tee "$RUN_TMP/bootstrap.log" || boot_rc=$?
+if grep -q "Approved" "$RUN_TMP/bootstrap.log" 2>/dev/null; then
+  log "bootstrap : approval confirmée dans la session (canary 204 + round-trip)"
+else
+  log "bootstrap : session finie sans approval confirmée (rc=$boot_rc) — demande peut-être en attente"
+fi
+
+fi
+# ========================== [5] approbation ===============================
+log "[5] approbation — saisie explicite UNIQUEMENT (jamais auto, jamais un timer)"
+APPROVED_BY_BOOT=0
+grep -q "Approved" "$RUN_TMP/bootstrap.log" 2>/dev/null && APPROVED_BY_BOOT=1
+if [[ "$APPROVED_BY_BOOT" -eq 0 ]]; then
+  if [[ -z "$PENDING_ID" ]]; then
+    deadline=$(( $(date +%s) + POLL_TIMEOUT ))
+    while [[ -z "$PENDING_ID" ]]; do
+      remain=$(( deadline - $(date +%s) ))
+      if [[ "$remain" -le 0 ]]; then
+        die "fenêtre pending expirée (${POLL_TIMEOUT} s) : aucune row pour « $TARGET_NAME » dans GET /pending — le bootstrap est mort avant l'enrôlement (relire la session [4] ci-dessus)."
+      fi
+      PEND="$(api GET /pending || die "API enrollment injoignable (GET /pending)")"
+      PENDING_ID="$(row_id_by_hostname "$PEND" "$TARGET_NAME")"
+      [[ -n "$PENDING_ID" ]] && break
+      log "row pas encore visible — polling (fenêtre : ~$(( remain / 60 )) min restantes)"
+      sleep "$POLL_INTERVAL"
+    done
+  fi
+  printf '%s' "$PEND" | python3 -c 'import sys, json
+try:
+    rows = json.load(sys.stdin).get("pending", [])
+except Exception:
+    rows = []
+row = next((r for r in rows if r.get("id") == sys.argv[1]), {})
+print("    demande : hostname=" + str(row.get("hostname")) + " ip=" + str(row.get("ip")) + " os=" + str(row.get("os_info")))' "$PENDING_ID" || true
+  ask "approuver la demande ?" "N"
+  if [[ "$REPLY" =~ ^[oO] ]]; then
+    api POST "/enroll/$PENDING_ID/approve" >/dev/null \
+      || die "approve a échoué — la row n'est plus pending ? trancher par GET /enroll/<id>/status"
+    log "approuvé : identité log vc-$TARGET_NAME générée ; reconcile gateway déclenché"
+  else
+    ask "rejeter la demande (reject) ?" "N"
+    if [[ "$REPLY" =~ ^[oO] ]]; then
+      # Symétrique du chemin approve : /reject porte sur une row PENDING
+      # seulement (revoke = row approved, réservé au throwaway [6]).
+      # 409 si la row n'est plus pending → message tranchant par GET /status ;
+      # tout le reste (réseau, 401/403/500…) = stop dur : jamais « rejetée »
+      # annoncée sur autre chose que 2xx (la row est probablement pending)
+      rc=0
+      resp="$(curl -s -w '\n%{http_code}' --cacert "$CA" -X POST -H "@$HDR" "$ENROLL/enroll/$PENDING_ID/reject" || rc=$?)"
+      http="${resp##*$'\n'}"
+      if [[ "$http" == "409" ]]; then
+        # Le corps de /status embarque le token + log_user + log_pass d'une
+        # row approved (enroll.py) : on n'affiche QUE l'id raccourci + le
+        # status — le secret ne traverse jamais la sortie (comme le chemin
+        # approve, qui supprime déjà le body : >/dev/null).
+        st="$(api GET "/enroll/$PENDING_ID/status" 2>/dev/null || true)"
+        brief="$(printf '%s' "$st" | python3 -c 'import sys, json
+try:
+    b = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+sid = str(b.get("id", ""))
+if len(sid) > 8:
+    sid = sid[:8] + "…"
+print("id=" + sid + " status=" + str(b.get("status")))' 2>/dev/null || true)"
+        if [[ -n "$brief" ]]; then
+          log "la row n'est plus pending (reject → 409) — état tranchant : $brief"
+        else
+          log "la row n'est plus pending (reject → 409) — état illisible (reconsulter GET /enroll/$PENDING_ID/status)"
+        fi
+        exit 0
+      fi
+      if [[ "$rc" -ne 0 || ! "$http" =~ ^2[0-9][0-9]$ ]]; then
+        die "reject a échoué (HTTP ${http:-réseau}) — trancher par GET /enroll/$PENDING_ID/status (la row est probablement encore pending)"
+      fi
+      log "demande rejetée (row pending rejetée) — exit 0, état explicite"
+      exit 0
+    fi
+    log "demande conservée (pending) : le bootstrap cible continue de poller — exit 0, état explicite"
+    exit 0
+  fi
+else
+  log "la session bootstrap a confirmé « Approved » — approbation déjà posée, passage à la vérification"
+fi
+
+# ================== [6] vérification bout-en-bout =========================
+log "[6] vérification bout-en-bout (côté hub)"
+host_seen=0
+for i in $(seq 1 10); do
+  hosts="$(curl -fsS "$LOKI/loki/api/v1/label/host/values" || true)"
+  if printf '%s' "$hosts" | python3 -c 'import sys, json
+try:
+    vals = [v.get("value") for v in json.load(sys.stdin).get("data", {}).get("values", [])]
+except Exception:
+    sys.exit(1)
+sys.exit(0 if sys.argv[1] in vals else 1)' "$TARGET_NAME" 2>/dev/null; then
+    host_seen=1; break
+  fi
+  log "flux logs « $TARGET_NAME » pas encore ingéré (tentative $i/10)"
+  sleep 3
+done
+[[ "$host_seen" -eq 1 ]] || die "le hostname n'apparaît pas dans Loki (label host) après 10 tentatives — les logs ne sont PAS vérifiés (un 204 de push ne suffit pas) : journalctl -u vigicortex-alloy sur la cible"
+rt_ok=0
+for i in $(seq 1 10); do
+  res="$(curl -fsS -G "$LOKI/loki/api/v1/query" \
+    --data-urlencode "query=count_over_time({host=\"$TARGET_NAME\"}[5m])" || true)"
+  if printf '%s' "$res" | python3 -c 'import sys, json
+try:
+    r = json.load(sys.stdin).get("data", {}).get("result", [])
+except Exception:
+    sys.exit(1)
+v = float(r[0]["value"][1]) if r else 0.0
+sys.exit(0 if v > 0 else 1)' 2>/dev/null; then
+    rt_ok=1; break
+  fi
+  log "round-trip count_over_time({host=...}[5m]) nul (tentative $i/10)"
+  sleep 3
+done
+[[ "$rt_ok" -eq 1 ]] || die "round-trip KO : count_over_time({host=\"$TARGET_NAME\"}[5m]) = 0 après 10 tentatives — le 204 est un faux rassurant (leçon 24/11) : vérifier le push et la gateway (8792) côté cible"
+log "premier push metrics/état : attendu dans ≤ 15 min (timer cible) — NON BLOQUANT. Vérifier : ls data/$TARGET_NAME/ + ligne push: de la veille"
+log "===== bilan ====="
+log "  cible           : $TARGET_NAME ($TARGET_IP)"
+if [[ -n "$HUB_IP" ]]; then
+  log "  IP hub câblée   : $HUB_IP (VIGICORTEX_HUB_IP dans la commande distante)"
+else
+  log "  IP hub câblée   : — (saut [1]→[5] : pas de nouvel enrôlement)"
+fi
+log "  identité log    : vc-$TARGET_NAME"
+log "  flux logs       : vérifié (label host + round-trip count_over_time > 0)"
+log "  premier push    : ≤ 15 min (ls data/$TARGET_NAME/)"
+log "  révocation      : throwaway → POST /enroll/$PENDING_ID/revoke + ssh -t $SSH_MASTER rm ~/vigicortex-bootstrap.sh"
+log "================="
+if [[ -n "$PENDING_ID" ]]; then
+  ask "révoquer cette cible maintenant (throwaway) ?" "N"
+  if [[ "$REPLY" =~ ^[oO] ]]; then
+    api POST "/enroll/$PENDING_ID/revoke" >/dev/null || die "revoke (throwaway) a échoué"
+    if [[ -n "$SSH_MASTER" ]]; then
+      remote_cmd rm -f ~/vigicortex-bootstrap.sh || true
+    else
+      log "  (canal ssh non ouvert — supprimer à la main : rm ~/vigicortex-bootstrap.sh)"
+    fi
+    log "cible révoquée (throwaway) — row approuvée détruite, bootstrap transitoire retiré"
+  fi
+fi
+log "vc-add-target : terminé (exit 0)"
