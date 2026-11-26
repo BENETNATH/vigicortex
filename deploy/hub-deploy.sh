@@ -638,16 +638,19 @@ $(printf '━%.0s' $(seq 1 60))
 
  Prochaines étapes :
    1. Récupérer les secrets :  cat $SECRETS_FILE
-   2. Sur chaque cible — bootstrap interactif (PTY : -t). Le seed et le
-      choix des sources se saisissent au terminal ; le hub ne sert pas
-      le bootstrap en https, d'où le scp :
+   2. Sur chaque cible — enrôlement INTERACTIF depuis le hub (1 connexion ssh,
+      auto-approbation, pas de 2e connexion au hub) :
+        deploy/client-deploy.sh
+      (demande la cible + l'user ssh, vérifie la connectivité, copie + lance le
+       bootstrap en pty — le seed + le choix des sources au terminal — puis
+       découvre + approuve la row pending sur 127.0.0.1 ; fallback manuel ci-dessous)
+      Fallback manuel — le hub ne sert pas le bootstrap en https, d'où le scp :
         scp client/vigicortex-bootstrap.sh <user>@<cible>:~/vigicortex-bootstrap.sh
         ssh -t <user>@<cible> 'VIGICORTEX_HUB_IP=$HUB_IP bash ~/vigicortex-bootstrap.sh'
-      → approval côté hub (sur le hub, avec le secret 600) :
-         export VIGICORTEX_ADMIN_SECRET="\$(sed -n 's/^VIGICORTEX_ADMIN_SECRET=//p' $ADMIN_ENV | head -n1)"
-         curl -fsS -H "X-VigiCortex-Admin: \$VIGICORTEX_ADMIN_SECRET" \
-              https://127.0.0.1:8790/pending
-         puis POST /enroll/<id>/approve (même header)
+      → approval côté hub (secret 600, loopback) :
+        source $ADMIN_ENV
+        curl -fsS -H "X-VigiCortex-Admin: \$VIGICORTEX_ADMIN_SECRET" https://127.0.0.1:8790/pending
+        puis POST /enroll/<id>/approve (même header)
    3. L'acteur (agent) :
         hub/enrollment/.venv/bin/python hub/report/actor.py report 
           --data-dir hub/data
