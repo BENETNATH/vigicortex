@@ -87,7 +87,7 @@ Phases (sortie datée par phase) :
       l'opérateur « approuver la demande existante au lieu de
       ré-enrôler [o/N] » ; oui → sauter au [5] avec cet id ; non →
       **stop** (ré-enrôler un hostname avec une row pending = cycle
-      revoke/refaire, message explicite, exit 1) ;
+      reject/refaire, message explicite, exit 1) ;
     - l'IP ne figure pas comme `ip` d'une AUTRE row approuvée (collision,
       warning + confirmation explicite pour continuer).
 - **[2] câble hub + accès ssh** — le script calcule l'IP lab du hub
@@ -132,9 +132,11 @@ Phases (sortie datée par phase) :
   - **oui** → `POST /enroll/<id>/approve` (le secret est dans le header,
     jamais dans la sortie) → « approuvé : identité log vc-<hostname>
     générée ; reconcile gateway déclenché » ;
-  - **non** → proposer `rejeter la demande [o/N]` (`POST /enroll/<id>/revoke`
-    pour une row pending — sémantique : 409 si la row n'est plus pending,
-    message tranchant par `GET /enroll/<id>/status`) ; garder ou rejeter,
+  - **non** → proposer `rejeter la demande [o/N]` (`POST /enroll/<id>/reject`
+    sur une row pending — sémantique API : 2xx = row rejetée ; 409 si la
+    row n'est plus pending, message tranchant par
+    `GET /enroll/<id>/status` ; un échec de l'appel — réseau, autre code —
+    est un stop dur, jamais un « rejetée » annoncé) ; garder ou rejeter,
     les deux aboutissent à un exit 0 avec état explicite.
   Aucune approbation ne part SANS saisie explicite de l'opérateur.
 - **[6] vérification bout-en-bout (côté hub)** — après approbation :
@@ -149,9 +151,9 @@ Phases (sortie datée par phase) :
     veille ».
   - **bilan final** affiché : hostname, IP, identité log, flux logs
     vérifié, état du premier push, rappel du chemin de révocation
-    (throwaway : `POST /enroll/<id>/revoke` + `ssh -t ... rm
-    ~/vigicortex-bootstrap.sh` — proposé en dernier, confirmation
-    explicite, jamais automatique).
+    (throwaway : `POST /enroll/<id>/revoke` + `rm ~/vigicortex-bootstrap.sh`
+     via le canal ssh ControlMaster — proposé en dernier, confirmation
+     explicite, jamais automatique).
 
 ## Contrats
 
@@ -159,7 +161,7 @@ Phases (sortie datée par phase) :
   en arg de processus ni dans la sortie ; le seed gateway n'est jamais passé
   par le script (saisie opérateur sur la pty cible) ; aucun secret dans
   l'argv du canal ssh (le stub de test enregistre les argv : assert).
-- **Ordre des mutations** : aucune écriture hub (approve/revoke) avant la
+- **Ordre des mutations** : aucune écriture hub (approve/reject) avant la
   phase [4] ; aucune commande distante avant la phase [2] ; les phases [1]
   et [3] sont strictement lecture seule.
 - **Idempotence des lectures** : relancer le script sur un hostname
@@ -187,7 +189,7 @@ qui câble l'IP lui-même). » Un seul message, pas de refactor.
 
 Le flux stubbe : `ssh`/`scp` (shim PATH qui rejoue une cible : sortie `df`,
 `hostname`, loggue argv+env), l'API enrollment (faux serveur local ou shim
-`curl` : `/inventory`, `/pending`, `/approve`, `/revoke`, `/status`), et
+`curl` : `/inventory`, `/pending`, `/approve`, `/reject`, `/status`), et
 l'API Loki (shim). L'interactif est piloté par un pty (Python `pty` ou
 `script -qec`) avec saisies scriptées.
 
@@ -199,11 +201,15 @@ l'API Loki (shim). L'interactif est piloté par un pty (Python `pty` ou
 | S4 | row pending pour le hostname | proposition « approuver la demande existante » ; oui → POST /approve appelé avec LE BON id ; exit 0 |
 | S5 | ssh injoignable (stub refuse) | stop au [2], avant scp ; exit 1 |
 | S6 | /tmp et /var/tmp sous seuil, /var OK | tableau df affiché ; ligne « le bootstrap demandera un emplacement : … /var » ; flux continue |
-| S7 | opérateur refuse l'approbation puis choisit « garder » | ni /approve ni /revoke appelés ; état explicite ; exit 0 |
+| S7 | opérateur refuse l'approbation puis choisit « garder » | ni /approve ni /reject appelés ; état explicite ; exit 0 |
 | S8 | IP donnée (pas nom) | `hostname` lu via le stub ssh ; la vérif DNS porte sur le nom lu ; nom non résolu → stop dur |
 | S9 | hygiène secrets | la capture pty brute ne contient NI le secret admin NI le seed ; l'argv logué du stub ssh ne contient aucun secret ; `VIGICORTEX_HUB_IP` EST présent dans l'env du bootstrap stub |
 | S10 | re-run sur hostname approuvé | chemin S3 ; exit 1 ; aucune mutation |
 | S11 | bootstrap stub mort avant enrôlement (exit non nul sans « Approved ») | le script va au [5], trouve la row pending, propose approve/reject ; pas de panique, exit selon choix |
+| S12 | opérateur refuse l'approbation puis rejette, et l'appel reject échoue (réseau ou code ≠ 2xx/409) | exit NON-zéro, die explicite avec tranchement /status conseillé ; jamais « rejetée » annoncé |
+| S13 | opérateur refuse l'approbation puis rejette, et la row n'est plus pending (reject → 409) | tranchement GET /status affiché, état explicite, exit 0 |
+| S14 | hostname avec row pending existante, opérateur refuse d'approuver la demande existante | garde [1] déclenchée, exit 1, die « cycle reject/refaire », zéro mutation (seuls des GET) |
+| S15 | throwaway après vérification [6] (row approuvée temporaire) | POST /revoke sur la row approved + `rm ~/vigicortex-bootstrap.sh` via le canal ssh ; état explicite, exit 0 |
 
 Règles du flux : `set -euo pipefail` ; aucun réseau réel (garde SKIP
 propre si lancé hors hub — pattern des flux hub-only) ; les stubs reçoivent
@@ -213,7 +219,7 @@ dans la sortie en batch (un « N/N PASS » hors hub n'est AUCUNE preuve).
 ## Livraison
 
 - Barre locale (après le run) : `deploy/test_vc_add_target_flow.sh` vert +
-  `deploy/test_add_cible_flow.sh` toujours vert (le flux existant n'est pas
+  `deploy/test_client_deploy.sh` toujours vert (le flux existant n'est pas
   cassé) + `bash client/test_bootstrap_embed.sh` 15/15 (le message
   bootstrap a changé → si la ligne est EMBARQUÉE, la régénération suit la
   convention du commit séparé, par Hermes, depuis le commit pushé).
