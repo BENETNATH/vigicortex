@@ -149,12 +149,24 @@ par l'acteur.
 
 ## Ajouter une cible (enrollment)
 
-Le mode principal est le **bootstrap one-shot** : l'utilisateur normal copie/
-colle le contenu de `client/vigicortex-bootstrap.sh` sur la cible (nano →
-coller → `bash -n` → lancer), **un seul `sudo` demandé**, aucun repo ni
-OAuth sur la cible. Le script embarque les fichiers client (contrôle
-sha256), fait l'enrollment non-interactif, installe Alloy (logs) et le
-timer du collecteur, puis pousse le premier état.
+**Mode principal : `deploy/client-deploy.sh` (sur le hub, en root).** Une
+seule commande interactive : il demande la cible (IP/nom) + l'utilisateur ssh,
+vérifie la connectivité (1 connexion ssh, réutilisée ensuite — 1 mot de passe),
+copie + lance le bootstrap (pty : le seed et le choix des sources se saisissent
+au terminal), puis **découvre et approuve seul** la demande d'enrôlement (secret
+admin + loopback) — plus de 2e connexion au hub.
+
+```bash
+# sur le hub (root) :
+bash /opt/vigicortex/deploy/client-deploy.sh
+```
+
+**Variante manuelle (sans le script)** — le bootstrap one-shot : l'utilisateur
+normal copie/colle le contenu de `client/vigicortex-bootstrap.sh` sur la cible
+(nano → coller → `bash -n` → lancer), **un seul `sudo` demandé**, aucun repo ni
+OAuth sur la cible. Le script embarque les fichiers client (contrôle sha256),
+fait l'enrollment, installe Alloy (logs) et le timer du collecteur, puis pousse
+le premier état (l'approbation se fait ensuite côté hub, routes admin ci-dessous).
 
 ```bash
 # sur la cible (utilisateur normal, un seul sudo demandé) :

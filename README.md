@@ -767,7 +767,7 @@ vigicortex/
 ├── deploy/
 │   ├── README.md              ← runbook ops (déploiement, cibles, sécurité)
 │   ├── hub-deploy.sh          ← déploiement idempotent du hub
-│   ├── add-cible.sh           ← ajout de cible one-shot (enrollment + bootstrap)
+│   ├── client-deploy.sh       ← enrôlement cible interactif + auto-approbation
 │   ├── test_prereqs.sh
 │   └── systemd/               ← 20 unités hub (10 paires service/timer +
 │                                 path reconcile : enrollment,
