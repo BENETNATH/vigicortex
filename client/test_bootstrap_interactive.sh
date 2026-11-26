@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 # VigiCortex — tests du flux INTERACTIF du bootstrap (token Loki demandé à la main)
 #
-# Couvre les 5 garanties du bootstrap « solide » :
+# Couvre les 6 garanties du bootstrap « solide » :
 #   A. mauvais mot de passe → HTTP 401 → 2e essai → accepté (prompt)
 #   B. 3 mauvais mots de passe → abandon (die, 3 essais max)
 #   C. VIGICORTEX_GW_PASS en env → sans prompt, même vérification
 #   D. ni env ni terminal → die explicite (pas de blocage silencieux)
 #   E. cible déjà enregistrée + réponse « n » → annulation propre
+#   F. gateway 422 (la requête a atteint Loki) = credentials acceptés → le flux continue
 #
-# Méthode : un hub faux (Python, threaded) écoute 127.0.0.1:18790 (/inventory)
-# et 127.0.0.1:18792 (/loki → 204 si le bon mdp, 401 sinon). Le bootstrap est
-# testé TRONQUÉ juste avant le re-exec sudo (rien n'est installé, pas de
+# Méthode : un hub faux (Python, threaded) écoute 127.0.0.1:18790 (/inventory),
+# 127.0.0.1:18792 (/loki → 204 si le bon mdp, 401 sinon) et 127.0.0.1:18793
+# (/loki → 422 si le bon mdp, 401 sinon : le corps vide atteint l'upstream). Le
+# bootstrap est testé TRONQUÉ juste avant le re-exec sudo (rien n'est installé,
+# pas de
 # système touché) : une ligne d'injection prouve que le mot de passe a été
 # vérifié. La saisie « interactive » est simulée par VIGICORTEX_TTY pointant
 # vers un fichier (une ligne par essai) — hook de testabilité du bootstrap,
@@ -65,12 +68,23 @@ class H(http.server.BaseHTTPRequestHandler):
         else:
             self._send(404)
 
+class H422(H):
+    # 18793 : l'auth passe (bon seed) → le corps vide {} est rejeté par
+    # l'upstream comme Loki en prod (incident 26/11) : 422.
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
+        if self.path.startswith("/loki/"):
+            self._send(422 if self.headers.get("Authorization") == GOOD else 401,
+                       b"at least one valid stream is required for ingestion")
+        else:
+            self._send(404)
+
 class Thrd(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-for port in (18790, 18792):
-    srv = Thrd(("127.0.0.1", port), H)
+for port, cls in ((18790, H), (18792, H), (18793, H422)):
+    srv = Thrd(("127.0.0.1", port), cls)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
 import time
 print("ready", flush=True)
@@ -84,7 +98,9 @@ ok=""
 for _ in $(seq 1 40); do
   if curl -fsS --max-time 1 "http://127.0.0.1:$ENROLL_PORT/inventory" >/dev/null 2>&1 \
      && curl -s -o /dev/null -w '%{http_code}' --max-time 1 \
-          -X POST "http://127.0.0.1:$GW_PORT/loki/loki/api/v1/push" 2>/dev/null | grep -q 401; then
+          -X POST "http://127.0.0.1:$GW_PORT/loki/loki/api/v1/push" 2>/dev/null | grep -q 401 \
+     && curl -s -o /dev/null -w '%{http_code}' --max-time 1 \
+          -X POST "http://127.0.0.1:18793/loki/loki/api/v1/push" 2>/dev/null | grep -q 401; then
     ok=1; break
   fi
   sleep 0.25
@@ -181,10 +197,22 @@ check        "E: annulé par l'utilisateur"       "$outE" "annulé par l'utilisa
 check_absent "E: pas de prompt mdp"              "$outE" "Mot de passe Loki"
 (( rcE != 0 )) || { echo "KO   - E: exit 0 malgré l'annulation"; FAIL=1; }
 
+# ---------------- F. 422 : la requête a atteint Loki = accepté ------------------
+# Port 18793 : auth ok, l'upstream rejette le corps vide (422, comme Loki en
+# prod — incident 26/11) : credentials acceptés, le flux continue.
+outF="$(env VIGICORTEX_CONF="$TMP/agent-absent.conf" \
+  VIGICORTEX_HUB_IP=127.0.0.1 VIGICORTEX_ENROLL_PORT=$ENROLL_PORT \
+  VIGICORTEX_GW_PORT=18793 VIGICORTEX_GW_PASS="$PASS" VIGICORTEX_TTY=/nonexistent \
+  bash "$TESTCOPY" 2>&1)"; rcF=$?
+check        "F: validation OK malgré 422"  "$outF" "TEST: password verified OK"
+check_absent "F: pas de nouvel essai"       "$outF" "nouvel essai"
+check_absent "F: pas d'abandon (3 essais)"  "$outF" "après 3 essais"
+(( rcF == 0 )) || { echo "KO   - F: exit code $rcF"; FAIL=1; }
+
 # ------------------------------- rapport ---------------------------------------
 echo "==============================="
 if [[ "$FAIL" == "0" ]]; then
-  echo "test_bootstrap_interactive: TOUS PASSÉS (5 scénarios)"
+  echo "test_bootstrap_interactive: TOUS PASSÉS (6 scénarios)"
 else
   echo "test_bootstrap_interactive: ÉCHEC(s)"
 fi

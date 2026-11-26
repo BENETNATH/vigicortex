@@ -159,7 +159,7 @@ pub_sha="$(sha256sum "${PUB_TMP}" | awk '{print $1}')"
 # approval » : le port enrollment (TLS) doit répondre avant tout le reste.
 if ! curl -fsS --max-time 5 --cacert "${CA_TMP}" \
     "https://${HUB_IP}:${ENROLL_PORT}/health" >/dev/null 2>&1; then
-  die "hub injoignable sur ${HUB_IP}:${ENROLL_PORT} (canal TLS, /health) — vérifier le réseau local, que le hub est déployé, et que le CA embarqué est celui du hub (placeholder = non câblé : déployer d'abord le hub via deploy/hub-deploy.sh)"
+  die "hub injoignable sur ${HUB_IP}:${ENROLL_PORT} (canal TLS, /health) — vérifier le réseau local, que le hub est déployé, et que le CA embarqué est celui du hub (placeholder RFC 5737 = l'IP du hub n'est pas câblée dans ce fichier — relancer avec VIGICORTEX_HUB_IP=<IP du hub>, ou via deploy/vc-add-target qui câble l'IP lui-même)"
 fi
 log "hub joignable (${HUB_IP}:${ENROLL_PORT}, TLS vérifié contre le CA embarqué)"
 
@@ -238,8 +238,11 @@ verify_gw_pass() {
     unreachable)
       die "gateway Loki injoignable en TLS sur ${HUB_IP}:${GW_PORT} — vérifier le réseau local (port 8792) et le certificat (CA épinglée)" ;;
     *)
-      warn "réponse inattendue « ${status} » à la pré-vérification gateway (${HUB_IP}:${GW_PORT})"
-      return 1 ;;
+      # 401/403/000/2xx déjà traités ci-dessus : tout autre code (ex. le 422
+      # de Loki sur le corps vide) = l'allowlist ET l'auth nginx ont passé →
+      # credentials acceptés (contrat documenté au-dessus d'ask_gw_pass).
+      log "pré-vérification gateway (${HUB_IP}:${GW_PORT}) : code « ${status#error:} » reçu — la requête a atteint l'upstream/Loki, credentials acceptés"
+      return 0 ;;
   esac
 }
 
