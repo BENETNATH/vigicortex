@@ -37,7 +37,9 @@ for r in json.loads(sys.argv[1]).get("inventory", []):
 #   1) CA → /tmp de l'user (pas de sudo, stdin = le CA, pas de TTY requis) ;
 #   2) sudo install 600 + restart + vérif fp, EN TTY (-t) : si le sudo demande
 #      un mot de passe, il se tape au clavier (le CA est déjà posé dans ${tmp}).
-# Renvoie la sortie (fp + RESTART_OK) que main() compare au fp du hub.
+# Renvoie le code de retour ; la sortie (prompt sudo si requis + fp +
+# RESTART_OK) va au terminal — main() juge sur le code de retour, car
+# la CAPTURER (out=$(...)) masquerait le prompt sudo.
 cable_one() {
   local target="$1" ca="$2" user="$3"
   local tmp="/tmp/.vc-ca.$$.in"
@@ -76,15 +78,15 @@ main() {
   fi
   [[ ${#targets[@]} -gt 0 ]] || die "aucune cible (inventaire vide ? donne les IP en argument)"
 
-  local ok=0 ko=0 t out
+  log "NOTE : si le sudo d'une cible demande un mot de passe, tape-le au prompt (1 par cible à sudo protégé)."
+  local ok=0 ko=0 t
   for t in "${targets[@]}"; do
-    log "→ $t : recâblage CA + restart shipper…"
-    out="$(cable_one "$t" "$CA" "$SSH_USER")"
-    if [[ "$out" == *"CA_FP=$hub_fp"* && "$out" == *RESTART_OK* ]]; then
-      log "   OK : CA recâblée (fp match) + shipper redémarré"
+    log "→ $t : recâblage CA + restart shipper (fp + RESTART_OK s'affichent au terminal)…"
+    if cable_one "$t" "$CA" "$SSH_USER"; then
+      log "   OK : CA recâblée + shipper redémarré"
       ok=$((ok+1))
     else
-      log "   KO : $(printf '%s' "$out" | tail -n2)"
+      log "   KO : recâblage en échec (voir la sortie ci-dessus)"
       ko=$((ko+1))
     fi
   done
