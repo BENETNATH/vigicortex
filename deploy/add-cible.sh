@@ -37,14 +37,22 @@ if [[ "$GW_PASS" == *'"'* || "$GW_PASS" == *'\'* ]]; then
   exit 1
 fi
 
-echo "[$0] bootstrap → ${SSH_USER}@${IP} (hub=$(hostname -I | awk '{print $1}'))"
+# IP du hub à câbler dans le bootstrap (le fichier servi est un placeholder
+# RFC 5737, 192.0.2.10). Override : VIGICORTEX_HUB_IP. Sinon auto = première
+# adresse ni link-local (169.254/16) ni loopback ni pont docker (172.17-31/12).
+# shortcut : si l'auto est ambigu (plusieurs interfaces réelles), poser
+# VIGICORTEX_HUB_IP explicitement.
+HUB_IP="${VIGICORTEX_HUB_IP:-$(hostname -I | awk '{for(i=1;i<=NF;i++) if($i !~ /^169\.254\./ && $i !~ /^127\./ && $i !~ /^172\.(1[7-9]|2[0-9])\./) {print $i; exit}}')}"
+[[ -n "$HUB_IP" ]] || { echo "[$0] IP du hub non détectée — poser VIGICORTEX_HUB_IP=<ip>" >&2; exit 1; }
+
+echo "[$0] bootstrap → ${SSH_USER}@${IP} (hub=${HUB_IP})"
 # Env prefix côté distant : le mot de passe reste dans le canal ssh chiffré,
 # jamais dans l'historique du hub (non affiché, non logué).
 # Le bootstrap est PIPÉ dans la commande ssh (stdin) : `bash -s` côté cible
 # lit le script sur le canal ssh chiffré — rien n'est copié ni écrit
 # nulle part (ni dans /tmp de la cible, ni dans l'historique du hub).
 if ssh -o BatchMode=yes -o ConnectTimeout=10 "${SSH_USER}@${IP}" \
-    "VIGICORTEX_GW_PASS='${GW_PASS}' bash -s" < "$BOOT"; then
+    "VIGICORTEX_HUB_IP='${HUB_IP}' VIGICORTEX_GW_PASS='***' bash -s" < "$BOOT"; then
   echo "[$0] OK — ${IP} opérationnelle (collecteur 15 min + premiers reports)"
 else
   rc=$?
