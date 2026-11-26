@@ -151,6 +151,72 @@ choose() {  # choose '<label>' ; reads newline list on stdin -> prints selected
   fi
 }
 
+# Leçons :
+#   1. sélection et ajout sont deux étapes distinctes — choose() sélectionne
+#      (liste détectée), choose_logs() ajoute en plus (grammaire log-sources.conf) ;
+#   2. le non-interactif reste byte-identique (tout, pas d'ajout) : c'est le
+#      contrat que les flux et l'automatisation comptent ;
+#   3. set -u + tableau vide : jamais de `printf '%s\n' "${arr[@]}"` nu quand
+#      arr peut être vide — le piège latent de choose(), non répliqué ici.
+# Prompts opérateur sur le terminal (VIGICORTEX_TTY, défaut /dev/tty — même
+# mécanisme fd 3 que alloy_pick_tmpdir) : stdin transporte la liste détectée
+# (mapfile y bloque sans EOF si c'est un tty — d'où ce canal séparé).
+choose_logs() {  # reads newline list of detected log sources on stdin
+                 # -> prints selected + custom on stdout, one per line
+  local items=()
+  mapfile -t items
+  local n=${#items[@]}
+  (( n == 0 )) && return 0
+  local tty="${VIGICORTEX_TTY:-/dev/tty}"
+  if [[ "$NONINTERACTIVE" == "1" || ! -r "$tty" ]]; then
+    printf '%s\n' "${items[@]}"
+    return 0
+  fi
+  exec 3<"$tty" || { warn "ouverture du terminal impossible ($tty) — sources détectées conservées";
+                     printf '%s\n' "${items[@]}"; return 0; }
+  log "Found $n log sources:"
+  local i
+  for i in "${!items[@]}"; do printf '  %2d) %s\n' "$((i + 1))" "${items[$i]}" >&2; done
+  local read
+  printf '  report all [a], none [n], or numbers (e.g. 1,3)? [a] ' >&2
+  IFS= read -r read <&3 || read=""
+  read="${read:-a}"
+  local sel=()
+  if [[ "$read" == "a" || -z "$read" ]]; then
+    sel=("${items[@]}")
+  elif [[ "$read" != "n" ]]; then
+    local IFS=','
+    local pick
+    for pick in $read; do
+      local idx=$((pick - 1))
+      if (( idx >= 0 && idx < n )); then sel+=("${items[$idx]}"); fi
+    done
+  fi
+  local add
+  printf '  add custom log sources [/chemin (GLOB ok), <nom>:/chemin, docker:<conteneur>, journal — séparés par virgules, vide = aucun]: ' >&2
+  IFS= read -r add <&3 || add=""
+  exec 3>&-
+  local out=()
+  (( ${#sel[@]} > 0 )) && out=("${sel[@]}")
+  local parts=()
+  IFS=', ' read -ra parts <<<"$add"
+  local entry dup s
+  for entry in "${parts[@]}"; do
+    [[ -n "$entry" ]] || continue
+    dup=0
+    if (( ${#out[@]} > 0 )); then
+      for s in "${out[@]}"; do
+        if [[ "$s" == "$entry" ]]; then dup=1; break; fi
+      done
+    fi
+    (( dup == 0 )) && out+=("$entry")
+  done
+  if (( ${#out[@]} > 0 )); then
+    printf '%s\n' "${out[@]}"
+  fi
+  return 0
+}
+
 # ---------- enrollment flow ----------
 enroll() {
   local payload="$1"
@@ -563,7 +629,7 @@ main() {
   local sel_services sel_containers sel_logs
   sel_services="$(choose "services" < <(printf '%s\n' "${services[@]}"))"
   sel_containers="$(choose "containers" < <(printf '%s\n' "${containers[@]}"))"
-  sel_logs="$(choose "log sources" < <(printf '%s\n' "${logs[@]}"))"
+  sel_logs="$(choose_logs < <(printf '%s\n' "${logs[@]}"))"
 
   local arr_services arr_containers arr_logs
   arr_services="$(to_json_array <<<"$sel_services")"
