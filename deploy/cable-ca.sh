@@ -31,16 +31,27 @@ for r in json.loads(sys.argv[1]).get("inventory", []):
 ' "$1" 2>/dev/null || true
 }
 
-# Recâbler UNE cible : 1 ssh (CA pipée en stdin) + install 600 + restart + vérif fp.
-# Renvoie la sortie du bloc distant (fp + RESTART_OK) que main() compare au fp hub.
+# Recâbler UNE cible : 2 ssh DÉCOUPLÉS — le CA voyage sur le stdin, le mot de
+# passe sudo sur le TTY ; les deux ne peuvent pas partager un même canal (un
+# `ssh -t` unique ferait du stdin le TTY, et le CA ne passerait plus).
+#   1) CA → /tmp de l'user (pas de sudo, stdin = le CA, pas de TTY requis) ;
+#   2) sudo install 600 + restart + vérif fp, EN TTY (-t) : si le sudo demande
+#      un mot de passe, il se tape au clavier (le CA est déjà posé dans ${tmp}).
+# Renvoie la sortie (fp + RESTART_OK) que main() compare au fp du hub.
 cable_one() {
   local target="$1" ca="$2" user="$3"
-  ssh -o BatchMode=no -o ConnectTimeout=15 "${user}@${target}" \
-    'sudo install -m 600 /dev/stdin /etc/vigicortex/ca.crt \
+  local tmp="/tmp/.vc-ca.$$.in"
+  local opts="-o BatchMode=no -o ConnectTimeout=15"
+  if ! ssh $opts "${user}@${target}" "umask 077; cat > ${tmp}" < "$ca"; then
+    echo "SSH_FAIL (${target})"
+    return 1
+  fi
+  ssh -t $opts "${user}@${target}" \
+    "sudo install -m 600 ${tmp} /etc/vigicortex/ca.crt \
      && sudo systemctl restart vigicortex-alloy \
-     && FP="$(sudo openssl x509 -in /etc/vigicortex/ca.crt -noout -fingerprint -sha256 | cut -d= -f2)" \
-     && echo "CA_FP=$FP RESTART_OK"' \
-    < "$ca" 2>&1
+     && FP=\$(sudo openssl x509 -in /etc/vigicortex/ca.crt -noout -fingerprint -sha256 | cut -d= -f2) \
+     && rm -f ${tmp} \
+     && echo \"CA_FP=\$FP RESTART_OK\"" 2>&1
 }
 
 main() {

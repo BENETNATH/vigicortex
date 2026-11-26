@@ -33,6 +33,8 @@ grep -q '/etc/vigicortex/ca.crt' "$SCRIPT" && ok "recâblage dans /etc/vigicorte
 grep -q 'install -m 600' "$SCRIPT" && ok "install 600 (mode CA cible)" || ko "install 600 absent"
 grep -q 'systemctl restart vigicortex-alloy' "$SCRIPT" && ok "restart du shipper" || ko "restart shipper absent"
 grep -q 'fingerprint -sha256' "$SCRIPT" && ok "vérif fingerprint CA" || ko "vérif fp absent"
+grep -q 'umask 077' "$SCRIPT" && ok "CA délivrée en /tmp (découplée du sudo)" || ko "délivrance CA en /tmp absente"
+grep -q -- 'ssh -t ' "$SCRIPT" && ok "TTY (-t) pour le mot de passe sudo" || ko "-t absent (sudo sans TTY = KO)"
 
 # --- syntaxe ---
 bash -n "$SCRIPT" && ok "syntaxe (bash -n)" || ko "syntaxe (bash -n) cassée"
