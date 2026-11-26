@@ -638,11 +638,11 @@ $(printf '━%.0s' $(seq 1 60))
 
  Prochaines étapes :
    1. Récupérer les secrets :  cat $SECRETS_FILE
-   2. Sur chaque cible — mode principal, bootstrap one-shot
-      (copier/coller sur la cible, un seul sudo) :
-        bash client/vigicortex-bootstrap.sh
-      ou variante hub→cible :
-        ssh <user>@<cible> 'bash -s' < client/vigicortex-bootstrap.sh
+   2. Sur chaque cible — bootstrap interactif (PTY : -t). Le seed et le
+      choix des sources se saisissent au terminal ; le hub ne sert pas
+      le bootstrap en https, d'où le scp :
+        scp client/vigicortex-bootstrap.sh <user>@<cible>:~/vigicortex-bootstrap.sh
+        ssh -t <user>@<cible> 'VIGICORTEX_HUB_IP=$HUB_IP bash ~/vigicortex-bootstrap.sh'
       → approval côté hub (sur le hub, avec le secret 600) :
          export VIGICORTEX_ADMIN_SECRET="\$(sed -n 's/^VIGICORTEX_ADMIN_SECRET=//p' $ADMIN_ENV | head -n1)"
          curl -fsS -H "X-VigiCortex-Admin: \$VIGICORTEX_ADMIN_SECRET" \
