@@ -223,7 +223,7 @@ printf -- '-u "%s:%s"\n' "$LOKI_USER" "$LOKI_PASS" > "$KFILE"
 # timestamp est le NUMBER de ts (un timestamp number dans le champ de log
 # = rejection).
 NS="$(date +%s)000000000"
-BODY="{\"streams\":[{\"stream\":{\"host\":\"vc-healthcheck\",\"job\":\"$JOB\"},\"values\":[[\"$NS\",\"canary $JOB $(hostname)\"]]}]}"
+BODY="{\"streams\":[{\"stream\":{\"host\":\"$(hostname)\",\"job\":\"$JOB\"},\"values\":[[\"$NS\",\"canary $JOB $(hostname)\"]]}]}"
 CODE="$(curl -s "${CA_ARGS[@]}" -K "$KFILE" -X POST "$PUSH_URL" \
   -H 'Content-Type: application/json' --data-binary "$BODY" \
   -o "$KFILE.body" -w '%{http_code}' 2>/dev/null)"
