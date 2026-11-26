@@ -175,6 +175,27 @@ if [[ "$run_rc" != "124" ]]; then
   exit 1
 fi
 
+# ROOTLESS DOCKER (spec 2026-11-26) : --docker-host remplace le socket rootful
+# dans les DEUX blocs (discovery.docker + loki.source.docker) ; le défaut
+# (sans flag) reste /var/run/docker.sock (byte-identique). Le socket est une
+# valeur de chaîne (échappement _hcl_str, comparaison -F = octets exacts) ;
+# le hostname (labels / external_labels) est DISTINCT du socket.
+rsock="unix:///run/user/21533/docker.sock"
+python3 "$CLIENT_DIR/alloy/gen_alloy.py" generate "$conf" \
+  --host parse-check --loki-url "http://127.0.0.1:8792" \
+  --loki-user u --loki-pass p --docker-host "$rsock" > "$WORK/rootless.hcl" 2> "$WORK/rootless.err" \
+  || { echo "FAIL: gen_alloy.py --docker-host a échoué"; cat "$WORK/rootless.err"; exit 1; }
+[[ "$(grep -cF "host = \"$rsock\"" "$WORK/rootless.hcl")" == "2" ]] \
+  || { echo "FAIL: --docker-host — le socket rootless n'est pas dans les DEUX blocs docker (discovery + source)"; exit 1; }
+grep -qF 'host = "unix:///var/run/docker.sock"' "$WORK/rootless.hcl" \
+  && { echo "FAIL: --docker-host — le socket rootful par défaut persiste malgré --docker-host"; exit 1; }
+grep -qF "labels = { host = \"parse-check\" }" "$WORK/rootless.hcl" \
+  && grep -qF 'external_labels = { host = "parse-check" }' "$WORK/rootless.hcl" \
+  || { echo "FAIL: --docker-host — le hostname (labels/external) a été remplacé par le socket"; exit 1; }
+# défaut (sans flag) : /var/run/docker.sock dans les 2 blocs (inchangé)
+[[ "$(grep -cF 'host = "unix:///var/run/docker.sock"' "$WORK/gen.hcl")" == "2" ]] \
+  || { echo "FAIL: défaut — le socket rootful n'est pas dans les 2 blocs docker (sans --docker-host)"; exit 1; }
+
 # MOYEN-4 (audit 2026-11-23) : fixtures hostiles — guillemet + backslash dans
 # path/host/loki-user/loki-pass : le HCL généré doit rester parsable ET
 # validé par le VRAI Alloy (sans échappement, \" ou \x cassent le parse de

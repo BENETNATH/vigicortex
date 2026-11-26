@@ -104,16 +104,36 @@ detect_services() {
   systemctl list-units --type=service --state=running --no-legend --no-pager 2>/dev/null \
     | awk '{print $1}' | sed 's/\.service$//' || true
 }
+# Socket docker : rootless (DOCKER_HOST, ou un socket /run/user/*/docker.sock)
+# ou rootful (défaut). L'enrôlement tourne en root (install du service) → pas
+# de DOCKER_HOST dans l'env root → le scan /run/user/*/docker.sock couvre le cas
+# rootless (l'alloy root atteint ce socket — vérifié 26/11).
+detect_docker_sock() {
+  local base="${VIGICORTEX_RUN_USER_DIR:-/run/user}"
+  if [[ -n "${DOCKER_HOST:-}" ]]; then
+    printf '%s\n' "$DOCKER_HOST"
+    return 0
+  fi
+  local s
+  for s in "$base"/*/docker.sock; do
+    if [[ -S "$s" ]]; then printf 'unix://%s\n' "$s"; return 0; fi
+  done
+  printf 'unix:///var/run/docker.sock\n'
+}
 detect_containers() {
   command -v docker >/dev/null 2>&1 || return 0
-  docker ps --format '{{.Names}}' 2>/dev/null || true
+  local sock
+  sock="$(detect_docker_sock)"
+  docker -H "$sock" ps --format '{{.Names}}' 2>/dev/null || true
 }
 detect_log_sources() {
+  local sock
   {
     printf 'journal\n'
     ls -1 /var/log/*.log 2>/dev/null || true
     if command -v docker >/dev/null 2>&1; then
-      docker ps --format '{{.Names}}' 2>/dev/null | sed 's|^|docker:|; s|$|\.log|' || true
+      sock="$(detect_docker_sock)"
+      docker -H "$sock" ps --format '{{.Names}}' 2>/dev/null | sed 's|^|docker:|; s|$|\.log|' || true
     fi
   } | sort -u
 }
@@ -459,8 +479,9 @@ install_alloy() {
   # Formats : journal | /chemin (GLOB ok) | app:/chemin | docker:<conteneur>
   # C'est le fichier à éditer pour ajouter des répertoires de logs ; le module
   # gen_alloy.py (même dossier que ce script) en régénère alloy.hcl.
-  local src_dir
+  local src_dir dock_sock
   src_dir="$(dirname "$(readlink -f "$0")")"
+  dock_sock="$(detect_docker_sock)"
   mkdir -p "$CONF_DIR"
   {
     echo "# VigiCortex — sources de logs à surveiller (une par ligne ; # = commentaire)"
@@ -490,6 +511,7 @@ install_alloy() {
   # Génère alloy.hcl depuis l'instruction (module gen_alloy.py)
   if ! python3 "$src_dir/alloy/gen_alloy.py" generate "$CONF_DIR/log-sources.conf" \
     --host "$HOSTNAME_VAL" --loki-url "$LOKI_URL" --loki-user "$LOKI_USER" --loki-pass "$LOKI_PASS" \
+    --docker-host "$dock_sock" \
     ${LOKI_CA:+--loki-ca "$LOKI_CA"} \
     > "$CONF_DIR/alloy.hcl"; then
     rm -f "$CONF_DIR/alloy.hcl"
@@ -532,14 +554,16 @@ install_alloy() {
 # shipper n'est pas installé (pas d'alloy.hcl) : il garde le seed partagé.
 install_alloy_identity() {
   [[ -n "$LOKI_USER" && -n "$LOKI_PASS" && -f "$CONF_DIR/alloy.hcl" ]] || return 0
-  local src_dir
+  local src_dir dock_sock
   src_dir="$(dirname "$(readlink -f "$0")")"
+  dock_sock="$(detect_docker_sock)"
   if [[ ! -f "$src_dir/alloy/gen_alloy.py" || ! -f "$CONF_DIR/log-sources.conf" ]]; then
     warn "identité log reçue mais régénération de alloy.hcl impossible (générateur ou log-sources.conf absent) — le shipper garde les credentials actuelles"
     return 1
   fi
   if ! python3 "$src_dir/alloy/gen_alloy.py" generate "$CONF_DIR/log-sources.conf" \
     --host "$HOSTNAME_VAL" --loki-url "$LOKI_URL" --loki-user "$LOKI_USER" --loki-pass "$LOKI_PASS" \
+    --docker-host "$dock_sock" \
     ${LOKI_CA:+--loki-ca "$LOKI_CA"} \
     > "$CONF_DIR/alloy.hcl.new"; then
     rm -f "$CONF_DIR/alloy.hcl.new"

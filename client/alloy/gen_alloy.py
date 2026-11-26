@@ -135,7 +135,7 @@ def _file_block(name, paths, app):
 
 
 def generate_alloy(sources, host, loki_url, loki_user, loki_pass,
-                   loki_ca=None):
+                   loki_ca=None, docker_host='unix:///var/run/docker.sock'):
     """Génère la config Alloy HCL : journal + fichiers (par app) + docker
     (discovery + keep) + write.
 
@@ -201,9 +201,12 @@ def generate_alloy(sources, host, loki_url, loki_user, loki_pass,
         # container, qui survit (vérifié en prod : filename/app/host/job
         # survivent, __meta_* non).
         names = '|'.join(_hcl_regex_escape(s['name']) for s in docker)
+        # socket docker : rootless (unix:///run/user/<uid>/docker.sock) ou
+        # rootful — fourni par --docker-host (défaut rootful), échappé HCL2.
+        sock = _hcl_str(docker_host)
         blocks.append(
             'discovery.docker "vigicortex" {\n'
-            '  host = "unix:///var/run/docker.sock"\n'
+            '  host = "%s"\n'
             '}\n'
             'loki.relabel "vigicortex" {\n'
             '  forward_to = []\n'
@@ -221,12 +224,12 @@ def generate_alloy(sources, host, loki_url, loki_user, loki_pass,
             '  }\n'
             '}\n'
             'loki.source.docker "containers" {\n'
-            '  host = "unix:///var/run/docker.sock"\n'
+            '  host = "%s"\n'
             '  labels = { host = "%s" }\n'
             '  targets = discovery.docker.vigicortex.targets\n'
             '  relabel_rules = loki.relabel.vigicortex.rules\n'
             '  forward_to = [loki.write.hub.receiver]\n'
-            '}\n' % (names, _hcl_str(host))
+            '}\n' % (sock, names, sock, _hcl_str(host))
         )
 
     tls_block = ''
@@ -274,6 +277,8 @@ def main():
     p_gen.add_argument('--loki-ca', default=None,
                        help='chemin du certificat racine du hub '
                             '(gateway https — D24)')
+    p_gen.add_argument('--docker-host', default='unix:///var/run/docker.sock',
+                       help='socket docker (rootless ou rootful)')
 
     args = parser.parse_args()
     with open(args.conf, encoding='utf-8') as f:
@@ -288,7 +293,8 @@ def main():
     else:
         print(generate_alloy(sources, args.host, args.loki_url,
                              args.loki_user, args.loki_pass,
-                             loki_ca=args.loki_ca))
+                             loki_ca=args.loki_ca,
+                             docker_host=args.docker_host))
 
 
 if __name__ == '__main__':
