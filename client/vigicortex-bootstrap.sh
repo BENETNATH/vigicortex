@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # VigiCortex — bootstrap one-shot d'une CIBLE (modèle push, sans scanner).
-# Revision client embarquée : edb7a7c (repo BENETNATH/vigicortex)
+# Revision client embarquée : 8013361 (repo BENETNATH/vigicortex)
 #
 # AUCUN GitHub / AUCUN OAuth sur la cible : le script embarque les fichiers
 # client (enroll, collect, alloy) et ne télécharge que le binaire PUBLIC
@@ -66,7 +66,8 @@ command -v systemctl >/dev/null 2>&1 || die "systemctl requis"
 # altérée = échec explicite (le CA est le point d'ancrage de la confiance —
 # une altération ici ouvrirait le MITM). Le repo embarque un PLACEHOLDER de
 # CA : tant que le deploy du hub n'a pas câblé le CA du hub, tout TLS échoue
-# proprement (rotation CA = re-déploiement hub + re-bootstrap des cibles).
+# proprement (rotation CA : re-déploiement hub, CA ré-embarqué au bootstrap
+# régénéré + recâblage des cibles déployées — deploy/cable-ca.sh).
 CA_TMP="$(mktemp)"
 PUB_TMP="$(mktemp)"
 trap 'rm -f "$CA_TMP" "$PUB_TMP"' EXIT
@@ -147,7 +148,7 @@ pub_sha="$(sha256sum "${PUB_TMP}" | awk '{print $1}')"
 # approval » : le port enrollment (TLS) doit répondre avant tout le reste.
 if ! curl -fsS --max-time 5 --cacert "${CA_TMP}" \
     "https://${HUB_IP}:${ENROLL_PORT}/health" >/dev/null 2>&1; then
-  die "hub injoignable sur ${HUB_IP}:${ENROLL_PORT} (canal TLS, /health) — vérifier le réseau local, que le hub est déployé, et que le CA embarqué est celui du hub (placeholder = non câblé : déployer d'abord le hub via deploy/hub-deploy.sh)"
+  die "hub injoignable sur ${HUB_IP}:${ENROLL_PORT} (canal TLS, /health) — vérifier le réseau local, que le hub est déployé, et que le CA embarqué est celui du hub (placeholder RFC 5737 = l'IP du hub n'est pas câblée dans ce fichier — relancer avec VIGICORTEX_HUB_IP=<IP du hub>, ou via deploy/vc-add-target qui câble l'IP lui-même)"
 fi
 log "hub joignable (${HUB_IP}:${ENROLL_PORT}, TLS vérifié contre le CA embarqué)"
 
@@ -226,8 +227,11 @@ verify_gw_pass() {
     unreachable)
       die "gateway Loki injoignable en TLS sur ${HUB_IP}:${GW_PORT} — vérifier le réseau local (port 8792) et le certificat (CA épinglée)" ;;
     *)
-      warn "réponse inattendue « ${status} » à la pré-vérification gateway (${HUB_IP}:${GW_PORT})"
-      return 1 ;;
+      # 401/403/000/2xx déjà traités ci-dessus : tout autre code (ex. le 422
+      # de Loki sur le corps vide) = l'allowlist ET l'auth nginx ont passé →
+      # credentials acceptés (contrat documenté au-dessus d'ask_gw_pass).
+      log "pré-vérification gateway (${HUB_IP}:${GW_PORT}) : code « ${status#error:} » reçu — la requête a atteint l'upstream/Loki, credentials acceptés"
+      return 0 ;;
   esac
 }
 
@@ -389,16 +393,36 @@ detect_services() {
   systemctl list-units --type=service --state=running --no-legend --no-pager 2>/dev/null \
     | awk '{print $1}' | sed 's/\.service$//' || true
 }
+# Socket docker : rootless (DOCKER_HOST, ou un socket /run/user/*/docker.sock)
+# ou rootful (défaut). L'enrôlement tourne en root (install du service) → pas
+# de DOCKER_HOST dans l'env root → le scan /run/user/*/docker.sock couvre le cas
+# rootless (l'alloy root atteint ce socket — vérifié 26/11).
+detect_docker_sock() {
+  local base="${VIGICORTEX_RUN_USER_DIR:-/run/user}"
+  if [[ -n "${DOCKER_HOST:-}" ]]; then
+    printf '%s\n' "$DOCKER_HOST"
+    return 0
+  fi
+  local s
+  for s in "$base"/*/docker.sock; do
+    if [[ -S "$s" ]]; then printf 'unix://%s\n' "$s"; return 0; fi
+  done
+  printf 'unix:///var/run/docker.sock\n'
+}
 detect_containers() {
   command -v docker >/dev/null 2>&1 || return 0
-  docker ps --format '{{.Names}}' 2>/dev/null || true
+  local sock
+  sock="$(detect_docker_sock)"
+  docker -H "$sock" ps --format '{{.Names}}' 2>/dev/null || true
 }
 detect_log_sources() {
+  local sock
   {
     printf 'journal\n'
     ls -1 /var/log/*.log 2>/dev/null || true
     if command -v docker >/dev/null 2>&1; then
-      docker ps --format '{{.Names}}' 2>/dev/null | sed 's|^|docker:|; s|$|\.log|' || true
+      sock="$(detect_docker_sock)"
+      docker -H "$sock" ps --format '{{.Names}}' 2>/dev/null | sed 's|^|docker:|; s|$|\.log|' || true
     fi
   } | sort -u
 }
@@ -744,8 +768,9 @@ install_alloy() {
   # Formats : journal | /chemin (GLOB ok) | app:/chemin | docker:<conteneur>
   # C'est le fichier à éditer pour ajouter des répertoires de logs ; le module
   # gen_alloy.py (même dossier que ce script) en régénère alloy.hcl.
-  local src_dir
+  local src_dir dock_sock
   src_dir="$(dirname "$(readlink -f "$0")")"
+  dock_sock="$(detect_docker_sock)"
   mkdir -p "$CONF_DIR"
   {
     echo "# VigiCortex — sources de logs à surveiller (une par ligne ; # = commentaire)"
@@ -775,6 +800,7 @@ install_alloy() {
   # Génère alloy.hcl depuis l'instruction (module gen_alloy.py)
   if ! python3 "$src_dir/alloy/gen_alloy.py" generate "$CONF_DIR/log-sources.conf" \
     --host "$HOSTNAME_VAL" --loki-url "$LOKI_URL" --loki-user "$LOKI_USER" --loki-pass "$LOKI_PASS" \
+    --docker-host "$dock_sock" \
     ${LOKI_CA:+--loki-ca "$LOKI_CA"} \
     > "$CONF_DIR/alloy.hcl"; then
     rm -f "$CONF_DIR/alloy.hcl"
@@ -817,14 +843,16 @@ install_alloy() {
 # shipper n'est pas installé (pas d'alloy.hcl) : il garde le seed partagé.
 install_alloy_identity() {
   [[ -n "$LOKI_USER" && -n "$LOKI_PASS" && -f "$CONF_DIR/alloy.hcl" ]] || return 0
-  local src_dir
+  local src_dir dock_sock
   src_dir="$(dirname "$(readlink -f "$0")")"
+  dock_sock="$(detect_docker_sock)"
   if [[ ! -f "$src_dir/alloy/gen_alloy.py" || ! -f "$CONF_DIR/log-sources.conf" ]]; then
     warn "identité log reçue mais régénération de alloy.hcl impossible (générateur ou log-sources.conf absent) — le shipper garde les credentials actuelles"
     return 1
   fi
   if ! python3 "$src_dir/alloy/gen_alloy.py" generate "$CONF_DIR/log-sources.conf" \
     --host "$HOSTNAME_VAL" --loki-url "$LOKI_URL" --loki-user "$LOKI_USER" --loki-pass "$LOKI_PASS" \
+    --docker-host "$dock_sock" \
     ${LOKI_CA:+--loki-ca "$LOKI_CA"} \
     > "$CONF_DIR/alloy.hcl.new"; then
     rm -f "$CONF_DIR/alloy.hcl.new"
@@ -2024,7 +2052,7 @@ def _file_block(name, paths, app):
 
 
 def generate_alloy(sources, host, loki_url, loki_user, loki_pass,
-                   loki_ca=None):
+                   loki_ca=None, docker_host='unix:///var/run/docker.sock'):
     """Génère la config Alloy HCL : journal + fichiers (par app) + docker
     (discovery + keep) + write.
 
@@ -2090,9 +2118,12 @@ def generate_alloy(sources, host, loki_url, loki_user, loki_pass,
         # container, qui survit (vérifié en prod : filename/app/host/job
         # survivent, __meta_* non).
         names = '|'.join(_hcl_regex_escape(s['name']) for s in docker)
+        # socket docker : rootless (unix:///run/user/<uid>/docker.sock) ou
+        # rootful — fourni par --docker-host (défaut rootful), échappé HCL2.
+        sock = _hcl_str(docker_host)
         blocks.append(
             'discovery.docker "vigicortex" {\n'
-            '  host = "unix:///var/run/docker.sock"\n'
+            '  host = "%s"\n'
             '}\n'
             'loki.relabel "vigicortex" {\n'
             '  forward_to = []\n'
@@ -2110,12 +2141,12 @@ def generate_alloy(sources, host, loki_url, loki_user, loki_pass,
             '  }\n'
             '}\n'
             'loki.source.docker "containers" {\n'
-            '  host = "unix:///var/run/docker.sock"\n'
+            '  host = "%s"\n'
             '  labels = { host = "%s" }\n'
             '  targets = discovery.docker.vigicortex.targets\n'
             '  relabel_rules = loki.relabel.vigicortex.rules\n'
             '  forward_to = [loki.write.hub.receiver]\n'
-            '}\n' % (names, _hcl_str(host))
+            '}\n' % (sock, names, sock, _hcl_str(host))
         )
 
     tls_block = ''
@@ -2163,6 +2194,8 @@ def main():
     p_gen.add_argument('--loki-ca', default=None,
                        help='chemin du certificat racine du hub '
                             '(gateway https — D24)')
+    p_gen.add_argument('--docker-host', default='unix:///var/run/docker.sock',
+                       help='socket docker (rootless ou rootful)')
 
     args = parser.parse_args()
     with open(args.conf, encoding='utf-8') as f:
@@ -2177,7 +2210,8 @@ def main():
     else:
         print(generate_alloy(sources, args.host, args.loki_url,
                              args.loki_user, args.loki_pass,
-                             loki_ca=args.loki_ca))
+                             loki_ca=args.loki_ca,
+                             docker_host=args.docker_host))
 
 
 if __name__ == '__main__':
@@ -2313,7 +2347,7 @@ log "publique du manifeste épinglée : ${CA_CONF_DIR}/client-manifest.pub (600)
 # inutilisables — vérifier les empreintes AVANT d'en faire quoi que ce soit.
 log "vérification d'intégrité des fichiers embarqués..."
 ( cd "${CLIENT_DIR}" && sha256sum --check --quiet - <<WTBOOT_CHECKSUMS
-182d431bc3cc53c0111e1dd0f34b004441dacf55816d907b3e81b4f528a5d80e  vigicortex-enroll.sh
+e38086048b69c7a3277c332dc6b2a2b5dcbc9488a67a8d57b3182bb0073fe2fb  vigicortex-enroll.sh
 5141fa5aac38ce867bb0b8573ddccde0b85cb4f1dcbbf90ddc06058031ad719c  vigicortex-collect.sh
 72e15091f0851c7052242129b4dd0039473f2524d9fb0c372a47de67fa1d0367  vigicortex-collect.service
 50553a5d0d4ef915b1bca5a1573febdfc4d65473a0d4f75cb5d5e51498012678  vigicortex-collect.timer
@@ -2321,14 +2355,14 @@ bfc180ed76b22383fe6a947f22590b945b6e562acbb7b06f11264f30ab5e785b  vigicortex-syn
 f0e36450ba469241490b264b5d0a32d0d2ef545e497342d01314c37718aa9931  vigicortex-sync.service
 24730bd173a8f697eb24d56821db088be95b020e5727eb6a2513adbdbc66ac73  vigicortex-sync.timer
 4c2aa7126f393f464a42e30185999ebc8a2c7dc3f74d0cd86bd71e37d3cdf611  alloy/vigicortex-alloy.hcl
-0dc4d94c5dac38460143e21c8011b2df58c8a0fe7620b30bc0e8928c78cf07f4  alloy/gen_alloy.py
+2faedf99976df11ac9cfaa1b9fd05bc6149d689b8600363b1091b97e9461e855  alloy/gen_alloy.py
 c20e67f9da1deffbe6c7d075411df18dbf81fda4039591fed09f9483b554a1cb  alloy/vigicortex-alloy.service
 6a6d7f4d3f839dec37c16ba640813b3b67b1ce2aaeb1c06df576c47552ddba1e  vc-genlogs
 3054e6319df40c75ac10162bfe17789d5e17be6b96be2f58ea1e2e619ce518e6  vigicortex-ca.crt
 2b0348d7c49b09cf9eeb922e9215c579f211babb08b4935bdbacd5f3a1aaad1d  client-manifest.pub
 WTBOOT_CHECKSUMS
 ) || die "fichier(s) embarqué(s) altéré(s) — le script a mal été copié/collé : recopier tout le contenu (bash -n ne suffit pas à le détecter)"
-log "client déployé dans ${CLIENT_DIR} (rev edb7a7c, intégrité OK)"
+log "client déployé dans ${CLIENT_DIR} (rev 8013361, intégrité OK)"
 
 # ------------------ 2. enrollment -------------------------------------------
 if [[ "${INSTALL_ALLOY}" == "1" ]] && ! command -v python3 >/dev/null 2>&1; then
