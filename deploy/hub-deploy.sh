@@ -211,6 +211,11 @@ HUB_HOST="$(hostname)"
 cert_sans_ok() { # un SAN par ligne dans le -text : on ancre en fin de ligne
   openssl x509 -in "$TLS_DIR/vc-hub.crt" -noout -text 2>/dev/null | grep -q "$1[[:space:]]*$"
 }
+# fingerprint de la CA AVANT toute régénération (détecter une rotation ci-dessous).
+OLD_CA_FP=""
+if [[ -f "$TLS_DIR/vc-ca.crt" ]]; then
+  OLD_CA_FP="$(openssl x509 -in "$TLS_DIR/vc-ca.crt" -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2)"
+fi
 if [[ ! -f "$TLS_DIR/vc-ca.key" || ! -f "$TLS_DIR/vc-hub.key" ]] \
    || ! cert_sans_ok "IP Address:$HUB_IP" \
    || ! cert_sans_ok "DNS:$HUB_HOST" \
@@ -233,6 +238,18 @@ if [[ ! -f "$TLS_DIR/vc-ca.key" || ! -f "$TLS_DIR/vc-hub.key" ]] \
 fi
 chmod 600 "$TLS_DIR/vc-ca.key" "$TLS_DIR/vc-hub.key"
 chmod 644 "$TLS_DIR/vc-ca.crt" "$TLS_DIR/vc-hub.crt"
+# Rotation CA détectée : les cibles existantes pinent l'ancienne CA (échec TLS
+# silencieux — le shipper ne peut plus vérifier le cert du hub). Recâblage
+# automatique de la nouvelle CA sur les cibles approuvées + redémarrage du
+# shipper (cable-ca.sh) — pas besoin de re-bootstrap (l'identité log est basic-auth).
+NEW_CA_FP="$(openssl x509 -in "$TLS_DIR/vc-ca.crt" -noout -fingerprint -sha256 | cut -d= -f2)"
+if [[ -n "$OLD_CA_FP" && "$OLD_CA_FP" != "$NEW_CA_FP" ]]; then
+  log "AVERTISSEMENT : ROTATION CA détectée (fp ${OLD_CA_FP} → ${NEW_CA_FP}) — les cibles existantes pinent l'ancienne CA (échec TLS)."
+  log "Recâblage automatique de la nouvelle CA sur les cibles approuvées (deploy/cable-ca.sh)…"
+  bash "$WT_HOME/deploy/cable-ca.sh" || log "WARN: cable-ca.sh en échec — recâbler les cibles manuellement"
+else
+  log "CA stable (aucune rotation détectée)"
+fi
 # D24 (audit) : la gateway nginx (8792) est en TLS — certificat signé par le
 # CA du hub (SAN = IP du hub + hostname + 127.0.0.1 : les cibles poussent à
 # l'IP réseau, le shipper hub-as-client à 127.0.0.1). Il vit dans

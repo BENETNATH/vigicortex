@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# deploy/cable-ca.sh — recâbler le CA du hub sur les cibles après une rotation CA.
+#
+# Le CA est épinglé côté cible en /etc/vigicortex/ca.crt (600) ; l'identité log est
+# basic-auth (user/pass, pas de cert signé par le CA) → recâbler le CA + redémarrer
+# le shipper suffit, SANS re-bootstrap.
+#
+# Usage (sur le hub, root) :
+#   deploy/cable-ca.sh            # toutes les cibles approuvées (GET /inventory)
+#   deploy/cable-ca.sh IP [...]   # les cibles données (IP ou nom)
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CA="$ROOT/hub/tls/vc-ca.crt"
+ADMIN_ENV="$ROOT/hub/admin-secret.env"
+ENROLL="https://127.0.0.1:8790"
+SSH_USER="${SSH_USER:-petitdadm}"
+
+log() { printf '[cable-ca] %s\n' "$*"; }
+die() { printf '[cable-ca] FAIL: %s\n' "$*"; exit 1; }
+
+# Logique pure : les IP des cibles approuvées (JSON de GET /inventory), une par
+# ligne. Séparable pour le test (aucune I/O réseau).
+list_target_ips() {
+  python3 -c '
+import json, sys
+for r in json.loads(sys.argv[1]).get("inventory", []):
+    ip = r.get("ip") or ""
+    if ip:
+        print(ip)
+' "$1" 2>/dev/null || true
+}
+
+# Recâbler UNE cible : 1 ssh (CA pipée en stdin) + install 600 + restart + vérif fp.
+# Renvoie la sortie du bloc distant (fp + RESTART_OK) que main() compare au fp hub.
+cable_one() {
+  local target="$1" ca="$2" user="$3"
+  ssh -o BatchMode=no -o ConnectTimeout=15 "${user}@${target}" \
+    'sudo install -m 600 /dev/stdin /etc/vigicortex/ca.crt \
+     && sudo systemctl restart vigicortex-alloy \
+     && FP="$(sudo openssl x509 -in /etc/vigicortex/ca.crt -noout -fingerprint -sha256 | cut -d= -f2)" \
+     && echo "CA_FP=$FP RESTART_OK"' \
+    < "$ca" 2>&1
+}
+
+main() {
+  [[ "${EUID}" -eq 0 ]] || die "root requis (ce script tourne sur le hub)"
+  [[ -f "$CA" ]] || die "CA du hub absente : $CA"
+  [[ -f "$ADMIN_ENV" ]] || die "secret admin absent : $ADMIN_ENV"
+  command -v ssh openssl curl python3 >/dev/null 2>&1 || die "ssh/openssl/curl/python3 requis"
+  source "$ADMIN_ENV" 2>/dev/null || true
+  [[ -n "${VIGICORTEX_ADMIN_SECRET:-}" ]] || die "secret admin vide (source $ADMIN_ENV)"
+
+  local hub_fp
+  hub_fp="$(openssl x509 -in "$CA" -noout -fingerprint -sha256 | cut -d= -f2)"
+  [[ -n "$hub_fp" ]] || die "fingerprint CA illisible"
+  log "CA du hub fp=$hub_fp"
+
+  local targets=("$@")
+  if [[ ${#targets[@]} -eq 0 ]]; then
+    local inv
+    inv="$(curl -fsS --cacert "$CA" -H "X-VigiCortex-Admin: $VIGICORTEX_ADMIN_SECRET" "$ENROLL/inventory" 2>/dev/null || true)"
+    mapfile -t targets < <(list_target_ips "$inv")
+    log "cibles (inventaire) : ${targets[*]:-aucune}"
+  fi
+  [[ ${#targets[@]} -gt 0 ]] || die "aucune cible (inventaire vide ? donne les IP en argument)"
+
+  local ok=0 ko=0 t out
+  for t in "${targets[@]}"; do
+    log "→ $t : recâblage CA + restart shipper…"
+    out="$(cable_one "$t" "$CA" "$SSH_USER")"
+    if [[ "$out" == *"CA_FP=$hub_fp"* && "$out" == *RESTART_OK* ]]; then
+      log "   OK : CA recâblée (fp match) + shipper redémarré"
+      ok=$((ok+1))
+    else
+      log "   KO : $(printf '%s' "$out" | tail -n2)"
+      ko=$((ko+1))
+    fi
+  done
+  log "résumé : $ok OK / $ko KO"
+  [[ $ko -eq 0 ]] || exit 1
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+  main "$@"
+fi

@@ -768,7 +768,9 @@ vigicortex/
 │   ├── README.md              ← runbook ops (déploiement, cibles, sécurité)
 │   ├── hub-deploy.sh          ← déploiement idempotent du hub
 │   ├── client-deploy.sh       ← enrôlement cible interactif + auto-approbation
+│   ├── cable-ca.sh            ← recâblage CA des cibles (rotation CA, auto)
 │   ├── test_prereqs.sh
+│   ├── test_cable_ca.sh
 │   └── systemd/               ← 20 unités hub (10 paires service/timer +
 │                                 path reconcile : enrollment,
 │                                 gateway-reconcile, digest, analyse, alert,

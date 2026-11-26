@@ -202,6 +202,23 @@ curl -s -H "X-VigiCortex-Admin: $VIGICORTEX_ADMIN_SECRET" -X POST \
 Le token est détruit (le push renvoie 401, l'hôte sort de l'inventaire).
 Pour la retrouver, la cible doit se ré-enregistrer (nouveau token).
 
+## Rotation CA du hub (recâblage des cibles)
+
+Quand le CA du hub est régénéré (SAN manquant, ou `hub/tls/` supprimée),
+**les cibles existantes pinent l'ancienne CA** (`/etc/vigicortex/ca.crt`, 600) →
+leur shipper ne peut plus vérifier le certificat du hub : **échec TLS silencieux**,
+les cibles tombent. `hub-deploy.sh` **détecte automatiquement** la rotation
+(fingerprint CA avant / après) et lance `deploy/cable-ca.sh` pour recâbler la
+nouvelle CA sur les cibles approuvées + redémarrer leur shipper. Aucun
+re-bootstrap nécessaire — l'identité log est basic-auth, pas un certificat signé
+par le CA.
+
+```bash
+# sur le hub (root) — recâblage manuel (sinon : automatique par hub-deploy.sh) :
+bash /opt/vigicortex/deploy/cable-ca.sh            # toutes les cibles approuvées
+bash /opt/vigicortex/deploy/cable-ca.sh 1.2.3.4    # une cible précise
+```
+
 Après approbation, la cible reçoit son token, écrit `/etc/vigicortex/agent.conf`
 (mode 600) et pousse son inventaire OS. Le collecteur (timer systemd sur la
 cible, 15 min) pousse ensuite **état + inventaire de paquets dpkg** ;
