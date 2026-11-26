@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# test_vc_add_target_flow.sh — flux d'acceptation S1..S15 (spec
+# test_vc_add_target_flow.sh — flux d'acceptation S1..S16 (spec
 # 2026-11-26-interactive-enrollment) pour deploy/vc-add-target.
 #
 # Zéro réseau réel : ssh/scp/curl (API enrollment + Loki), getent, hostname
@@ -17,7 +17,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRIPT="$HERE/vc-add-target"
 [[ -f "$SCRIPT" ]] || { echo "KO - $SCRIPT absent"; exit 1; }
 
-NSCEN=15
+NSCEN=16
 pass=0; fail=0; skip=0
 summary() {
   echo "==== test_vc_add_target_flow: $pass passed, $fail failed, $skip skipped ===="
@@ -210,6 +210,16 @@ if [[ "${1:-}" == "-I" ]]; then printf '10.66.0.2 10.66.0.3\n'; exit 0; fi
 exec /usr/bin/hostname "$@" 2>/dev/null || exit 1
 HOSTNAME
 chmod +x "$BIN/hostname"
+
+# ip : la ligne « route get 1 » → src routé (le défaut IP hub, pattern
+# house — S16). Le 1er IP du shim hostname (10.66.0.2) doit rester
+# incriminable : il n'est pas celui de la route.
+cat > "$BIN/ip" <<'IP'
+#!/usr/bin/env bash
+for a in "$@"; do [[ "$a" == "route" ]] && { printf 'default via 10.99.0.1 dev eth0 src 10.66.0.9\n'; exit 0; }; done
+exec /usr/bin/ip "$@" 2>/dev/null || exit 1
+IP
+chmod +x "$BIN/ip"
 
 # id : le sandbox est « root sur le hub » (garde id -u du script).
 cat > "$BIN/id" <<'ID'
@@ -679,5 +689,24 @@ contains "S15: POST /revoke sur la row approved" "POST /enroll/pend-from-sim/rev
 contains "S15: bootstrap transitoire retiré de la cible" "rm -f.*vigicortex-bootstrap" "$T/s15/ssh_argv.log"
 contains "S15: confirmation throwaway" "cible révoquée (throwaway)" "$T/s15/pty.out"
 assert_cacert "S15: tout appel 8790 porte --cacert <CA hub>" "$T/s15"
+
+# --------- S16 : défaut IP hub = source de la route (S1, Entrée) ---------
+state_init "$T/s16"
+cat > "$T/in_s16.json" <<'IN'
+[
+ ["nom d'hôte ou IP", "cible-test\n"],
+ ["IP lab du hub", "\n"],
+ ["user ssh de la cible", "\n"],
+ ["seed gateway", "seed-TEST-xyz\n"],
+ ["Installer Alloy", "o\n"],
+ ["sources de logs", "n\n"],
+ ["approuver la demande", "o\n"],
+ ["révoquer cette cible maintenant", "n\n"]
+]
+IN
+run 16 "$T/in_s16.json"
+check "S16: exit 0" "0" "$RC_S"
+contains "S16: le défaut câblé = le src routé (shim ip)" "VIGICORTEX_HUB_IP=10.66.0.9" "$T/s16/remote_env.log"
+not_contains "S16: le défaut cassé (1er IP hostname -I) n'est pas câblé" "VIGICORTEX_HUB_IP=10.66.0.2" "$T/s16/remote_env.log"
 
 summary

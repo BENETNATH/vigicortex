@@ -210,7 +210,10 @@ if [[ -n "$PENDING_ID" ]]; then
 else
 # ========================= [2] câble hub + accès ssh ======================
 log "[2] câble hub + accès ssh"
-hub_ip="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+# pattern house (client-deploy.sh) : le src de la ROUTE par défaut — le 1er
+# IP de hostname -I peut être link-local (169.254.x) sur hub multi-interfaces
+hub_ip="$(ip -4 -o route get 1 2>/dev/null | awk '{print $7; exit}' || true)"
+[[ -n "$hub_ip" ]] || hub_ip="$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -vE '^127\.|^169\.254\.' | head -n1 || true)"
 ask "IP lab du hub" "$hub_ip"
 HUB_IP="$REPLY"
 [[ -n "$HUB_IP" ]] || die "IP lab du hub vide — la cible ne pourra jamais joindre le hub"

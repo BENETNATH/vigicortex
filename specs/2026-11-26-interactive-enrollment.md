@@ -91,8 +91,11 @@ Phases (sortie datée par phase) :
     - l'IP ne figure pas comme `ip` d'une AUTRE row approuvée (collision,
       warning + confirmation explicite pour continuer).
 - **[2] câble hub + accès ssh** — le script calcule l'IP lab du hub
-  (`hostname -I`, première adresse de la plage lab ; l'opérateur peut la
-  corriger avant de valider — affichage + `Entrée = OK`), puis demande
+  (source de la route par défaut `ip -4 -o route get 1` — pattern house
+  client-deploy.sh ; repli `hostname -I` filtré 127./169.254. ; jamais le
+  1er IP brut de `hostname -I` — link-local sur hub multi-interfaces, S16 ;
+  l'opérateur peut la corriger avant de valider — affichage + `Entrée = OK`),
+  puis demande
   l'user ssh (défaut `petitdadm`, `Entrée = OK`). Test de connexion
   `ssh -o ConnectTimeout=10 <user>@<cible> true` : le mot de passe est saisi
   PAR L'OPÉRATEUR sur son terminal (interactif, jamais en arg). Échec →
@@ -210,6 +213,7 @@ l'API Loki (shim). L'interactif est piloté par un pty (Python `pty` ou
 | S13 | opérateur refuse l'approbation puis rejette, et la row n'est plus pending (reject → 409) | tranchement GET /status affiché, état explicite, exit 0 |
 | S14 | hostname avec row pending existante, opérateur refuse d'approuver la demande existante | garde [1] déclenchée, exit 1, die « cycle reject/refaire », zéro mutation (seuls des GET) |
 | S15 | throwaway après vérification [6] (row approuvée temporaire) | POST /revoke sur la row approved + `rm ~/vigicortex-bootstrap.sh` via le canal ssh ; état explicite, exit 0 |
+| S16 | opérateur accepte le défaut de l'IP hub (Entrée) | défaut = source de la route, jamais le 1er IP de `hostname -I` (hub multi-interfaces) ; `VIGICORTEX_HUB_IP=<src routé>` dans la commande pty |
 
 Règles du flux : `set -euo pipefail` ; aucun réseau réel (garde SKIP
 propre si lancé hors hub — pattern des flux hub-only) ; les stubs reçoivent
