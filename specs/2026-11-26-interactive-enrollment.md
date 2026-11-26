@@ -122,25 +122,36 @@ Phases (sortie datée par phase) :
   `VIGICORTEX_HUB_IP=<IP hub>` — **le seed n'est PAS passé** : le bootstrap
   l'interroge en saisie masquée sur `/dev/tty` (= le terminal de
   l'opérateur grâce au pty), et ses deux questions (Alloy, sources) y sont
-  posées normalement. Le script attend la fin de la session ssh et relaie
-  l'exit code : le bootstrap doit afficher son canary 204 + round-trip ;
-  si la session meurt avant l'approbation (timeout d'enrôlement) → aller au
-  [5] avec l'état « demande peut-être en attente ».
-- **[5] approbation (dans le script)** — tant que le bootstrap n'a pas
-  confirmé « Approved » (ou pendant un délai court après la fin de session) :
-  `GET /pending` en boucle (~5 s) jusqu'à la row du hostname, avec
-  compte à rebours de la fenêtre (1 h, `VIGICORTEX_POLL_TIMEOUT`) affiché.
-  Row trouvée → résumé de la demande (hostname, ip, os) → demande
-  explicite `approuver ? [o/N]` :
+  posées normalement. La session tourne **en arrière-plan** : le bootstrap
+  cible attend l'approbation en pollant `/poll` (fenêtre ~1 h) — l'approbation
+  [5] doit lui PARVENIR pendant la session ; après sa fin, le token ne sera
+  pas persisté (row orpheline — leçon prod 26/11 : row 12:50 approuvée à
+  17:43, token jamais persisté sur la cible).
+- **[5] approbation (dans le script, CONCURRENT avec la session [4])** —
+  `GET /pending` en boucle (~5 s) jusqu'à l'apparition de la row du hostname
+  (la row apparaît quand le bootstrap a fini sa partie interactive), avec
+  compte à rebours de la fenêtre (1 h, `VIGICORTEX_POLL_TIMEOUT`) affiché ;
+  fenêtre expirée sans row → stop dur (le bootstrap est mort avant
+  l'enrôlement). Row trouvée → résumé de la demande (hostname, ip, os) →
+  demande explicite `approuver ? [o/N]` :
   - **oui** → `POST /enroll/<id>/approve` (le secret est dans le header,
     jamais dans la sortie) → « approuvé : identité log vc-<hostname>
-    générée ; reconcile gateway déclenché » ;
+    générée ; reconcile gateway déclenché ». Puis le script attend la fin
+    de la session [4] et **exige la confirmation « Approved » dans sa
+    sortie** (token persisté sur la cible) : sans elle, la row est approuvée
+    mais le token ne partira jamais (row orpheline) → stop dur explicite
+    (trancher par `GET /enroll/<id>/status` — révoquer, puis relancer).
+    Jamais une approbation annoncée comme un succès sans parvenance à la
+    session.
   - **non** → proposer `rejeter la demande [o/N]` (`POST /enroll/<id>/reject`
-    sur une row pending — sémantique API : 2xx = row rejetée ; 409 si la
-    row n'est plus pending, message tranchant par
-    `GET /enroll/<id>/status` ; un échec de l'appel — réseau, autre code —
-    est un stop dur, jamais un « rejetée » annoncé) ; garder ou rejeter,
-    les deux aboutissent à un exit 0 avec état explicite.
+    sur une row pending — sémantique API : 2xx = row rejetée, la session la
+    reçoit à son prochain `/poll` ; 409 si la row n'est plus pending,
+    message tranchant par `GET /enroll/<id>/status` ; un échec de
+    l'appel — réseau, autre code — est un stop dur, jamais un « rejetée »
+    annoncé) ; garder ou rejeter, les deux aboutissent à un exit 0 avec
+    état explicite — en gardant, la session pty est fermée au exit : pour
+    approuver plus tard, relancer le bootstrap sur la cible, puis
+    `vc-add-target` (sinon token orphelin).
   Aucune approbation ne part SANS saisie explicite de l'opérateur.
 - **[6] vérification bout-en-bout (côté hub)** — après approbation :
   - `GET /loki/api/v1/label/host/values` (8794 local) : le hostname apparaît
@@ -169,9 +180,11 @@ Phases (sortie datée par phase) :
   et [3] sont strictement lecture seule.
 - **Idempotence des lectures** : relancer le script sur un hostname
   approuvé aboutit au stop [1] (S10), sans effet de bord.
-- **Exit codes** : 0 = enrôlé+approuvé+vérifié OU rejet/garde explicite
-  choisi par l'opérateur ; 1 = stop dur (DNS, ssh, 409, space impossible,
-  bootstrap mort avant enrôlement) avec cause affichée.
+- **Exit codes** : 0 = enrôlé+approuvé+vérifié (confirmation « Approved »
+  reçue de la session) OU rejet/garde explicite choisi par l'opérateur ;
+  1 = stop dur (DNS, ssh, 409, space impossible, bootstrap mort avant
+  enrôlement, session terminée sans « Approved » = row orpheline approuvée)
+  avec cause affichée.
 - **Nettoyage** : trap au exit — canal ssh fermé (`-O exit`), socket purge,
   tmp supprimé. Un run mort ne laisse pas de canal ouvert (piège cutover).
 - **Jamais** : approbation auto, révocation auto, `docker` ou `systemctl`
@@ -192,7 +205,8 @@ qui câble l'IP lui-même). » Un seul message, pas de refactor.
 
 Le flux stubbe : `ssh`/`scp` (shim PATH qui rejoue une cible : sortie `df`,
 `hostname`, loggue argv+env), l'API enrollment (faux serveur local ou shim
-`curl` : `/inventory`, `/pending`, `/approve`, `/reject`, `/status`), et
+`curl` : `/inventory`, `/pending`, `/approve`, `/reject`, `/revoke`,
+`/status`, `/poll`), et
 l'API Loki (shim). L'interactif est piloté par un pty (Python `pty` ou
 `script -qec`) avec saisies scriptées.
 
@@ -201,19 +215,21 @@ l'API Loki (shim). L'interactif est piloté par un pty (Python `pty` ou
 | S1 | happy path : nom résolu, non enrôlé, ssh OK, espace OK | approbation demandée puis donnée ; sortie contient l'IP du hub câblée dans l'argv du bootstrap stub ; vérif label + round-trip ; bilan final ; exit 0 |
 | S2 | nom non résolu | stop dur AVANT toute commande distante ; exit 1 ; message DNS |
 | S3 | hostname déjà approuvé | stop au [1] ; message 409 + mention `vc-install-shipper` ; exit 1 ; zéro mutation (le stub API ne voit que GET) |
-| S4 | row pending pour le hostname | proposition « approuver la demande existante » ; oui → POST /approve appelé avec LE BON id ; exit 0 |
+| S4 | row pending pour le hostname | proposition « approuver la demande existante » ; oui → POST /approve appelé avec LE BON id ; avertissement « token orphelin » (sans session bootstrap vivante, la vérif [6] tranche) ; exit 0 |
 | S5 | ssh injoignable (stub refuse) | stop au [2], avant scp ; exit 1 |
 | S6 | /tmp et /var/tmp sous seuil, /var OK | tableau df affiché ; ligne « le bootstrap demandera un emplacement : … /var » ; flux continue |
 | S7 | opérateur refuse l'approbation puis choisit « garder » | ni /approve ni /reject appelés ; état explicite ; exit 0 |
 | S8 | IP donnée (pas nom) | `hostname` lu via le stub ssh ; la vérif DNS porte sur le nom lu ; nom non résolu → stop dur |
 | S9 | hygiène secrets | la capture pty brute ne contient NI le secret admin NI le seed ; l'argv logué du stub ssh ne contient aucun secret ; `VIGICORTEX_HUB_IP` EST présent dans l'env du bootstrap stub |
 | S10 | re-run sur hostname approuvé | chemin S3 ; exit 1 ; aucune mutation |
-| S11 | bootstrap stub mort avant enrôlement (exit non nul sans « Approved ») | le script va au [5], trouve la row pending, propose approve/reject ; pas de panique, exit selon choix |
+| S11 | bootstrap stub mort avant enrôlement (session sans « Approved ») | le script va au [5], trouve la row pending et l'approuve si l'opérateur dit oui — mais la confirmation « Approved » n'arrivera jamais de la session morte → STOP DUR (exit 1) « row orpheline approuvée — trancher par GET /status » ; jamais un succès annoncé |
 | S12 | opérateur refuse l'approbation puis rejette, et l'appel reject échoue (réseau ou code ≠ 2xx/409) | exit NON-zéro, die explicite avec tranchement /status conseillé ; jamais « rejetée » annoncé |
 | S13 | opérateur refuse l'approbation puis rejette, et la row n'est plus pending (reject → 409) | tranchement GET /status affiché, état explicite, exit 0 |
 | S14 | hostname avec row pending existante, opérateur refuse d'approuver la demande existante | garde [1] déclenchée, exit 1, die « cycle reject/refaire », zéro mutation (seuls des GET) |
 | S15 | throwaway après vérification [6] (row approuvée temporaire) | POST /revoke sur la row approved + `rm ~/vigicortex-bootstrap.sh` via le canal ssh ; état explicite, exit 0 |
 | S16 | opérateur accepte le défaut de l'IP hub (Entrée) | défaut = source de la route, jamais le 1er IP de `hostname -I` (hub multi-interfaces) ; `VIGICORTEX_HUB_IP=<src routé>` dans la commande pty |
+| S17 | opérateur refuse l'approbation puis rejette (rejet propre 2xx) | POST /reject posé ; la session bootstrap est informée du rejet (sortie « rejected » visible) ; état explicite ; exit 0 |
+| S18 | opérateur refuse l'approbation puis choisit « garder » | demande conservée pending ; la session pty est fermée au exit (avertissement : relancer le bootstrap pour approuver plus tard, sinon token orphelin) ; aucune mutation ; exit 0 |
 
 Règles du flux : `set -euo pipefail` ; aucun réseau réel (garde SKIP
 propre si lancé hors hub — pattern des flux hub-only) ; les stubs reçoivent
@@ -253,4 +269,11 @@ rapport)
 4. approbation = action sensible : toujours saisie explicite, jamais de
    timer ni de default auto ;
 5. un run mort doit laisser au plus une row pending (révocable) — jamais une
-   row approuvée sans consentement, jamais un canal ssh ouvert.
+   row approuvée sans consentement, jamais un canal ssh ouvert ;
+6. l'approbation doit PARVENIR à la session bootstrap pendant sa vie (elle
+   poller `/poll`, fenêtre ~1 h) : le [5] est donc CONCURRENT avec la
+   session [4] (en arrière-plan) ; un [5] séquentiel exécuté APRÈS la fin
+   de [4] est un deadlock structurel — sans approbation concurrente, la
+   session expire, et l'approbation posée ensuite orpheline le token
+   (row approved sans token sur la cible, leçon prod 26/11 : row 12:50
+   approuvée à 17:43, token jamais persisté).

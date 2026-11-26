@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# test_vc_add_target_flow.sh — flux d'acceptation S1..S16 (spec
+# test_vc_add_target_flow.sh — flux d'acceptation S1..S18 (spec
 # 2026-11-26-interactive-enrollment) pour deploy/vc-add-target.
 #
 # Zéro réseau réel : ssh/scp/curl (API enrollment + Loki), getent, hostname
@@ -17,7 +17,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRIPT="$HERE/vc-add-target"
 [[ -f "$SCRIPT" ]] || { echo "KO - $SCRIPT absent"; exit 1; }
 
-NSCEN=16
+NSCEN=18
 pass=0; fail=0; skip=0
 summary() {
   echo "==== test_vc_add_target_flow: $pass passed, $fail failed, $skip skipped ===="
@@ -157,6 +157,9 @@ if path == "/pending":
         rows = rows.get("pending", [])
     finish(json.dumps({"pending": rows}), 200)
 if path.startswith("/enroll/") and path.endswith("/approve"):
+    # décision persistée (mot brut) : le sim bootstrap (côté cible) la lit
+    # pour sortir de son wait_for_approval — comme le vrai /poll.
+    open(os.path.join(d, "decision.json"), "w", encoding="utf-8").write("approved\n")
     finish(json.dumps({"id": path.split("/")[2], "status": "approved"}), 200)
 if path.startswith("/enroll/") and path.endswith("/reject"):
     # décision opérateur sur row PENDING (branche rejet [5])
@@ -164,6 +167,7 @@ if path.startswith("/enroll/") and path.endswith("/reject"):
         finish(json.dumps({"detail": "enrollment is approved, not pending"}), 409)
     if os.environ.get("VCAPI_REJECT_FAIL") == "1":
         finish(json.dumps({"detail": "internal error"}), 500)
+    open(os.path.join(d, "decision.json"), "w", encoding="utf-8").write("rejected\n")
     finish(json.dumps({"id": path.split("/")[2], "status": "rejected"}), 200)
 if path.startswith("/enroll/") and path.endswith("/revoke"):
     # throwaway uniquement : row APPROUVÉE (chemin [6], après vérification)
@@ -171,6 +175,7 @@ if path.startswith("/enroll/") and path.endswith("/revoke"):
         finish(json.dumps({"detail": "enrollment is approved, not pending"}), 409)
     if os.environ.get("VCAPI_REVOKE_FAIL") == "1":
         finish(json.dumps({"detail": "internal error"}), 500)
+    open(os.path.join(d, "decision.json"), "w", encoding="utf-8").write("revoked\n")
     finish(json.dumps({"id": path.split("/")[2], "status": "revoked"}), 200)
 if path.startswith("/enroll/") and path.endswith("/status"):
     # forme réelle (enroll.py) : une row approved embarque token + log_user
@@ -181,6 +186,21 @@ if path.startswith("/enroll/") and path.endswith("/status"):
         body.setdefault("token", "tok-LEAK-TEST-abc123")
         body.setdefault("log_user", "loguser-LEAK-TEST")
         body.setdefault("log_pass", "logpass-LEAK-TEST")
+    finish(json.dumps(body), 200)
+if path.startswith("/enroll/") and path.endswith("/poll"):
+    # route CIBLE (l'id 128-bit est la capacité — pas d'header admin) ;
+    # forme réelle (enroll.py) : pending → status seul ; approved →
+    # + token + log_user + log_pass ; rejected → status.
+    rows = json.loads(readf("pending.json", "[]"))
+    if isinstance(rows, dict):
+        rows = rows.get("pending", [])
+    row = next((r for r in rows if r.get("id") == path.split("/")[2]), {})
+    st = readf("decision.json", "pending").strip() or "pending"
+    body = {"id": row.get("id", path.split("/")[2]), "hostname": row.get("hostname", ""), "status": st}
+    if st == "approved":
+        body["token"] = "tok-sim-abc123"
+        body["log_user"] = "vc-" + str(row.get("hostname", ""))
+        body["log_pass"] = "pass-sim"
     finish(json.dumps(body), 200)
 if path.endswith("/label/host/values"):
     finish(readf("loki_hosts.json", '{"status":"success","data":{"values":[]}}'), 200)
@@ -363,10 +383,28 @@ printf 'sources de logs [a/N/1,3,5] : '
 IFS= read -r src; printf '\n'
 printf '[{"id": "pend-from-sim", "hostname": "%s", "ip": "192.0.2.50", "os_info": {"dist": "Debian 12"}}]\n' \
   "${VCSH_ENROLL_HOSTNAME:-cible-test}" > "${VCST_DIR:?}/pending.json"
-printf '[vc-bootstrap] canary push : 204 OK\n'
-printf '[vc-bootstrap] round-trip : label host visible\n'
-printf '[vc-bootstrap] waiting for operator approval ...\n'
-exit "${VCSH_BOOT_RC:-0}"
+printf '[vc-bootstrap] Enrolled as pend-from-sim — waiting for operator approval (timeout 30s)...\n'
+# Miroir wait_for_approval : poller la décision — le flux est CONCURRENT,
+# l'approbation [5] du script arrive PENDANT la session ; sans elle :
+# timeout + exit 1 (comme le vrai bootstrap).
+for i in $(seq 1 150); do
+  if [[ -f "${VCST_DIR:?}/decision.json" ]]; then
+    st="$(head -n1 "${VCST_DIR:?}/decision.json")"
+    case "$st" in
+      approved)
+        printf '[vc-bootstrap] Approved. Token + identité log propre reçus (vc-%s).\n' "${VCSH_ENROLL_HOSTNAME:-cible-test}"
+        printf '[vc-bootstrap] canary push : 204 OK\n'
+        printf '[vc-bootstrap] round-trip : label host visible\n'
+        exit "${VCSH_BOOT_RC:-0}" ;;
+      rejected)
+        printf '[vc-bootstrap:warn] Enrollment rejected by the operator.\n'
+        exit 1 ;;
+    esac
+  fi
+  sleep 0.2
+done
+printf '[vc-bootstrap:warn] Timed out waiting for approval (still: pending).\n'
+exit 1
 SIM
   else
     # enrôlement fait (row pending posée) mais la session meurt avant approval
@@ -412,6 +450,8 @@ check "S1: exit 0" "0" "$RC_S"
 contains "S1: approbation + identite log vc-cible-test" "approuvé : identité log vc-cible-test générée" "$T/s1/pty.out"
 contains "S1: IP hub cablee dans l'env du bootstrap stub" "VIGICORTEX_HUB_IP=192.0.2.10" "$T/s1/remote_env.log"
 contains "S1: POST /approve appele" "POST /enroll/pend-from-sim/approve" "$T/s1/api.log"
+contains "S1: session confirme l'approbation (token persisté)" "Approved. Token" "$T/s1/pty.out"
+contains "S1: approval confirmée après approbation" "approval confirmée dans la session" "$T/s1/pty.out"
 contains "S1: bilan final affiche" "bilan" "$T/s1/pty.out"
 not_contains "S1: secret admin absent de la sortie pty" "$ADMIN_SECRET_TEST" "$T/s1/pty.out"
 assert_cacert "S1: tout appel 8790 porte --cacert <CA hub>" "$T/s1"
@@ -460,6 +500,7 @@ run 4 "$T/in_s4.json"
 check "S4: exit 0" "0" "$RC_S"
 contains "S4: POST /approve avec LE BON id" "POST /enroll/pend-id-42/approve" "$T/s4/api.log"
 contains "S4: identite log genere" "approuvé : identité log vc-cible-test générée" "$T/s4/pty.out"
+contains "S4: avertissement token orphelin (sans session vivante)" "l'approbation orpheline le token" "$T/s4/pty.out"
 
 # -------------------- S5 : ssh injoignable (stop au [2]) -----------------
 state_init "$T/s5"
@@ -574,7 +615,9 @@ run 10 "$T/in_s10.json"
 check "S10: exit 1 (chemin S3)" "1" "$RC_S"
 check "S10: aucune mutation" "0" "$(grep_count "$T/s10/api.log" 'POST')"
 
-# --- S11 : bootstrap mort avant approval (row pending trouvee) -----------
+# --- S11 : session morte avant approbation → token orphelin → STOP DUR ----
+# La session est morte : l'approbation posée au [5] ne parviendra jamais à
+# la cible — le script ne peut PAS l'annoncer comme un succès (fail-closed).
 state_init "$T/s11"
 write_boot_sim "$T/s11" dies
 cat > "$T/in_s11.json" <<'IN'
@@ -583,14 +626,14 @@ cat > "$T/in_s11.json" <<'IN'
  ["IP lab du hub", "192.0.2.10\n"],
  ["user ssh de la cible", "\n"],
  ["seed gateway", "seed-TEST-xyz\n"],
- ["approuver la demande", "o\n"],
- ["révoquer cette cible maintenant", "n\n"]
+ ["approuver la demande", "o\n"]
 ]
 IN
 run 11 "$T/in_s11.json"
-check "S11: exit 0 (choix approve)" "0" "$RC_S"
-contains "S11: état 'demande peut-être en attente'" "peut-être en attente" "$T/s11/pty.out"
-contains "S11: row pending trouvee puis approvee" "POST /enroll/pend-from-sim/approve" "$T/s11/api.log"
+check "S11: exit 1 (row orpheline — pas un succès)" "1" "$RC_S"
+contains "S11: stop dur explicite (session sans Approved)" "terminée sans « Approved »" "$T/s11/pty.out"
+contains "S11: tranchement /status conseillé" "GET /enroll/pend-from-sim/status" "$T/s11/pty.out"
+contains "S11: row pending trouvee puis approvee (avant le tranchement)" "POST /enroll/pend-from-sim/approve" "$T/s11/api.log"
 
 # ------- S12 : rejet — reject en échec (HTTP 500) : jamais « rejetée » -----
 # Une row non-rejetée annoncée rejetée = état rapporté faux (la row est
@@ -689,6 +732,45 @@ contains "S15: POST /revoke sur la row approved" "POST /enroll/pend-from-sim/rev
 contains "S15: bootstrap transitoire retiré de la cible" "rm -f.*vigicortex-bootstrap" "$T/s15/ssh_argv.log"
 contains "S15: confirmation throwaway" "cible révoquée (throwaway)" "$T/s15/pty.out"
 assert_cacert "S15: tout appel 8790 porte --cacert <CA hub>" "$T/s15"
+
+# ------- S17 : rejet propre (2xx) — la session est informée ---------------
+state_init "$T/s17"
+cat > "$T/in_s17.json" <<'IN'
+[
+ ["nom d'hôte ou IP", "cible-test\n"],
+ ["IP lab du hub", "192.0.2.10\n"],
+ ["user ssh de la cible", "\n"],
+ ["seed gateway", "seed-TEST-xyz\n"],
+ ["Installer Alloy", "o\n"],
+ ["sources de logs", "n\n"],
+ ["approuver la demande", "n\n"],
+ ["rejeter la demande", "o\n"]
+]
+IN
+run 17 "$T/in_s17.json"
+check "S17: exit 0 (rejet propre)" "0" "$RC_S"
+contains "S17: POST /reject posé (2xx)" "POST /enroll/pend-from-sim/reject" "$T/s17/api.log"
+contains "S17: session informée du rejet (sortie bootstrap)" "Enrollment rejected by the operator" "$T/s17/pty.out"
+contains "S17: état explicite" "demande rejetée (row pending rejetée)" "$T/s17/pty.out"
+
+# ------- S18 : demande conservée (pending) — session fermée, exit 0 -------
+state_init "$T/s18"
+cat > "$T/in_s18.json" <<'IN'
+[
+ ["nom d'hôte ou IP", "cible-test\n"],
+ ["IP lab du hub", "192.0.2.10\n"],
+ ["user ssh de la cible", "\n"],
+ ["seed gateway", "seed-TEST-xyz\n"],
+ ["Installer Alloy", "o\n"],
+ ["sources de logs", "n\n"],
+ ["approuver la demande", "n\n"],
+ ["rejeter la demande", "n\n"]
+]
+IN
+run 18 "$T/in_s18.json"
+check "S18: exit 0 (demande conservée)" "0" "$RC_S"
+contains "S18: état explicite (pending + session fermée)" "demande conservée (pending)" "$T/s18/pty.out"
+not_contains "S18: aucune mutation" "POST" "$T/s18/api.log"
 
 # --------- S16 : défaut IP hub = source de la route (S1, Entrée) ---------
 state_init "$T/s16"

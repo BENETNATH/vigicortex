@@ -207,6 +207,7 @@ fi
 # saut direct au [5] (aucune commande distante, aucun bootstrap).
 if [[ -n "$PENDING_ID" ]]; then
   log "saut au [5] : demande pending existante (id $PENDING_ID) — rien de distant, rien d'écrit"
+  log "attention : sans session bootstrap cible vivante, l'approbation orpheline le token (la vérification [6] tranche — révoquer + relancer si KO)"
 else
 # ========================= [2] câble hub + accès ssh ======================
 log "[2] câble hub + accès ssh"
@@ -258,69 +259,79 @@ scp -o ControlPath="$SSHSOCK" "$BOOT" "$SSH_MASTER:~/vigicortex-bootstrap.sh" \
 
 # ====================== [4] bootstrap (session pty) =======================
 log "[4] bootstrap — session pty (seed/Alloy/sources : saisis sur CE terminal, jamais en argument)"
-boot_rc=0
 # Le câble passe DANS la commande distante : une env posée côté hub ne
 # traverse PAS ssh (leçon 3). Le seed n'est PAS passé : le bootstrap
 # l'interroge en saisie masquée sur /dev/tty (= le terminal opérateur via le pty).
+# La session tourne EN ARRIÈRE : le bootstrap cible attend l'approbation en
+# pollant /poll (fenêtre ~1 h) — l'approbation [5] doit être posée PENDANT la
+# session ; après sa fin, le token ne sera pas persisté (row orpheline,
+# leçon prod 26/11). Script non interactif = pas de job control : la session
+# en arrière-plan lit le terminal sans SIGTTIN.
 ssh -t -o ControlPath="$SSHSOCK" "$SSH_MASTER" \
     "VIGICORTEX_HUB_IP='$HUB_IP' bash ~/vigicortex-bootstrap.sh" 2>&1 \
-  | tee "$RUN_TMP/bootstrap.log" || boot_rc=$?
-if grep -q "Approved" "$RUN_TMP/bootstrap.log" 2>/dev/null; then
-  log "bootstrap : approval confirmée dans la session (canary 204 + round-trip)"
-else
-  log "bootstrap : session finie sans approval confirmée (rc=$boot_rc) — demande peut-être en attente"
-fi
+  | tee "$RUN_TMP/bootstrap.log" &
+BOOT_PID=$!
 
 fi
 # ========================== [5] approbation ===============================
 log "[5] approbation — saisie explicite UNIQUEMENT (jamais auto, jamais un timer)"
-APPROVED_BY_BOOT=0
-grep -q "Approved" "$RUN_TMP/bootstrap.log" 2>/dev/null && APPROVED_BY_BOOT=1
-if [[ "$APPROVED_BY_BOOT" -eq 0 ]]; then
-  if [[ -z "$PENDING_ID" ]]; then
-    deadline=$(( $(date +%s) + POLL_TIMEOUT ))
-    while [[ -z "$PENDING_ID" ]]; do
-      remain=$(( deadline - $(date +%s) ))
-      if [[ "$remain" -le 0 ]]; then
-        die "fenêtre pending expirée (${POLL_TIMEOUT} s) : aucune row pour « $TARGET_NAME » dans GET /pending — le bootstrap est mort avant l'enrôlement (relire la session [4] ci-dessus)."
-      fi
-      PEND="$(api GET /pending || die "API enrollment injoignable (GET /pending)")"
-      PENDING_ID="$(row_id_by_hostname "$PEND" "$TARGET_NAME")"
-      [[ -n "$PENDING_ID" ]] && break
-      log "row pas encore visible — polling (fenêtre : ~$(( remain / 60 )) min restantes)"
-      sleep "$POLL_INTERVAL"
-    done
-  fi
-  printf '%s' "$PEND" | python3 -c 'import sys, json
+# Concurrent avec la session [4] : la row apparaît quand le bootstrap a fini
+# sa partie interactive ; ensuite il poller /poll en attente d'approbation
+# (fenêtre ~1 h) — l'approbation doit lui PARVENIR avant la fin de session.
+if [[ -z "$PENDING_ID" ]]; then
+  deadline=$(( $(date +%s) + POLL_TIMEOUT ))
+  while [[ -z "$PENDING_ID" ]]; do
+    remain=$(( deadline - $(date +%s) ))
+    if [[ "$remain" -le 0 ]]; then
+      die "fenêtre pending expirée (${POLL_TIMEOUT} s) : aucune row pour « $TARGET_NAME » dans GET /pending — le bootstrap est mort avant l'enrôlement (relire la session [4] ci-dessus)."
+    fi
+    PEND="$(api GET /pending || die "API enrollment injoignable (GET /pending)")"
+    PENDING_ID="$(row_id_by_hostname "$PEND" "$TARGET_NAME")"
+    [[ -n "$PENDING_ID" ]] && break
+    log "row pas encore visible — polling (fenêtre : ~$(( remain / 60 )) min restantes)"
+    sleep "$POLL_INTERVAL"
+  done
+fi
+printf '%s' "$PEND" | python3 -c 'import sys, json
 try:
     rows = json.load(sys.stdin).get("pending", [])
 except Exception:
     rows = []
 row = next((r for r in rows if r.get("id") == sys.argv[1]), {})
 print("    demande : hostname=" + str(row.get("hostname")) + " ip=" + str(row.get("ip")) + " os=" + str(row.get("os_info")))' "$PENDING_ID" || true
-  ask "approuver la demande ?" "N"
+ask "approuver la demande ?" "N"
+if [[ "$REPLY" =~ ^[oO] ]]; then
+  api POST "/enroll/$PENDING_ID/approve" >/dev/null \
+    || die "approve a échoué — la row n'est plus pending ? trancher par GET /enroll/<id>/status"
+  log "approuvé : identité log vc-$TARGET_NAME générée ; reconcile gateway déclenché"
+  # L'approbation ne compte que si elle PARVIENT à la session cible : attendre
+  # sa fin puis exiger la confirmation « Approved » (token persisté). Sans
+  # elle, la row est approuvée mais le token n'ira jamais à la cible
+  # (row orpheline) — stop dur explicite, jamais un succès.
+  if [[ -n "${BOOT_PID:-}" ]]; then
+    wait "$BOOT_PID" 2>/dev/null || true
+    grep -q "Approved" "$RUN_TMP/bootstrap.log" 2>/dev/null \
+      || die "session bootstrap terminée sans « Approved » : le token n'a pas été persisté sur la cible — row orpheline approuvée ; trancher par GET /enroll/$PENDING_ID/status (révoquer, puis relancer)"
+    log "bootstrap : approval confirmée dans la session (token persisté)"
+  fi
+else
+  ask "rejeter la demande (reject) ?" "N"
   if [[ "$REPLY" =~ ^[oO] ]]; then
-    api POST "/enroll/$PENDING_ID/approve" >/dev/null \
-      || die "approve a échoué — la row n'est plus pending ? trancher par GET /enroll/<id>/status"
-    log "approuvé : identité log vc-$TARGET_NAME générée ; reconcile gateway déclenché"
-  else
-    ask "rejeter la demande (reject) ?" "N"
-    if [[ "$REPLY" =~ ^[oO] ]]; then
-      # Symétrique du chemin approve : /reject porte sur une row PENDING
-      # seulement (revoke = row approved, réservé au throwaway [6]).
-      # 409 si la row n'est plus pending → message tranchant par GET /status ;
-      # tout le reste (réseau, 401/403/500…) = stop dur : jamais « rejetée »
-      # annoncée sur autre chose que 2xx (la row est probablement pending)
-      rc=0
-      resp="$(curl -s -w '\n%{http_code}' --cacert "$CA" -X POST -H "@$HDR" "$ENROLL/enroll/$PENDING_ID/reject" || rc=$?)"
-      http="${resp##*$'\n'}"
-      if [[ "$http" == "409" ]]; then
-        # Le corps de /status embarque le token + log_user + log_pass d'une
-        # row approved (enroll.py) : on n'affiche QUE l'id raccourci + le
-        # status — le secret ne traverse jamais la sortie (comme le chemin
-        # approve, qui supprime déjà le body : >/dev/null).
-        st="$(api GET "/enroll/$PENDING_ID/status" 2>/dev/null || true)"
-        brief="$(printf '%s' "$st" | python3 -c 'import sys, json
+    # Symétrique du chemin approve : /reject porte sur une row PENDING
+    # seulement (revoke = row approved, réservé au throwaway [6]).
+    # 409 si la row n'est plus pending → message tranchant par GET /status ;
+    # tout le reste (réseau, 401/403/500…) = stop dur : jamais « rejetée »
+    # annoncée sur autre chose que 2xx (la row est probablement pending)
+    rc=0
+    resp="$(curl -s -w '\n%{http_code}' --cacert "$CA" -X POST -H "@$HDR" "$ENROLL/enroll/$PENDING_ID/reject" || rc=$?)"
+    http="${resp##*$'\n'}"
+    if [[ "$http" == "409" ]]; then
+      # Le corps de /status embarque le token + log_user + log_pass d'une
+      # row approved (enroll.py) : on n'affiche QUE l'id raccourci + le
+      # status — le secret ne traverse jamais la sortie (comme le chemin
+      # approve, qui supprime déjà le body : >/dev/null).
+      st="$(api GET "/enroll/$PENDING_ID/status" 2>/dev/null || true)"
+      brief="$(printf '%s' "$st" | python3 -c 'import sys, json
 try:
     b = json.load(sys.stdin)
 except Exception:
@@ -329,24 +340,22 @@ sid = str(b.get("id", ""))
 if len(sid) > 8:
     sid = sid[:8] + "…"
 print("id=" + sid + " status=" + str(b.get("status")))' 2>/dev/null || true)"
-        if [[ -n "$brief" ]]; then
-          log "la row n'est plus pending (reject → 409) — état tranchant : $brief"
-        else
-          log "la row n'est plus pending (reject → 409) — état illisible (reconsulter GET /enroll/$PENDING_ID/status)"
-        fi
-        exit 0
+      if [[ -n "$brief" ]]; then
+        log "la row n'est plus pending (reject → 409) — état tranchant : $brief"
+      else
+        log "la row n'est plus pending (reject → 409) — état illisible (reconsulter GET /enroll/$PENDING_ID/status)"
       fi
-      if [[ "$rc" -ne 0 || ! "$http" =~ ^2[0-9][0-9]$ ]]; then
-        die "reject a échoué (HTTP ${http:-réseau}) — trancher par GET /enroll/$PENDING_ID/status (la row est probablement encore pending)"
-      fi
-      log "demande rejetée (row pending rejetée) — exit 0, état explicite"
       exit 0
     fi
-    log "demande conservée (pending) : le bootstrap cible continue de poller — exit 0, état explicite"
+    if [[ "$rc" -ne 0 || ! "$http" =~ ^2[0-9][0-9]$ ]]; then
+      die "reject a échoué (HTTP ${http:-réseau}) — trancher par GET /enroll/$PENDING_ID/status (la row est probablement encore pending)"
+    fi
+    wait "$BOOT_PID" 2>/dev/null || true   # la session reçoit le rejet à son prochain /poll
+    log "demande rejetée (row pending rejetée) — exit 0, état explicite"
     exit 0
   fi
-else
-  log "la session bootstrap a confirmé « Approved » — approbation déjà posée, passage à la vérification"
+  log "demande conservée (pending) — la session pty est fermée au exit ; pour approuver plus tard : relancer le bootstrap sur la cible, puis vc-add-target (sinon token orphelin) — exit 0, état explicite"
+  exit 0
 fi
 
 # ================== [6] vérification bout-en-bout =========================
