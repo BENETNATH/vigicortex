@@ -184,7 +184,7 @@ log "cible : $TARGET_NAME → $TARGET_IP"
 # disponibilité (lecture seule — AUCUNE mutation avant la phase [4])
 INV="$(api GET /inventory || die "API enrollment injoignable (GET /inventory) — service hub (8790) down ?")"
 if approved_hostname "$INV" "$TARGET_NAME"; then
-  die "409 — « $TARGET_NAME » est déjà approuvée : la cible existe déjà. Pour la réparer : vc-install-shipper sur la cible (pas un ré-enrôlement)."
+  die "409 — « $TARGET_NAME » est déjà approuvée : la cible existe déjà. Pour la réparer : vc-install-shipper sur la cible (pas un ré-enrôlement). Row orpheline (token jamais reçu) : révoquer d'abord (POST /enroll/<id>/revoke, header X-VigiCortex-Admin, --cacert hub/tls/vc-ca.crt), puis re-bootstrap + relancer ce script."
 fi
 PEND="$(api GET /pending || die "API enrollment injoignable (GET /pending) — service hub (8790) down ?")"
 PEND_ID="$(row_id_by_hostname "$PEND" "$TARGET_NAME")"

@@ -35,8 +35,9 @@ for r in json.loads(sys.argv[1]).get("inventory", []):
 # passe sudo sur le TTY ; les deux ne peuvent pas partager un même canal (un
 # `ssh -t` unique ferait du stdin le TTY, et le CA ne passerait plus).
 #   1) CA → /tmp de l'user (pas de sudo, stdin = le CA, pas de TTY requis) ;
-#   2) sudo install 600 + restart + vérif fp, EN TTY (-t) : si le sudo demande
-#      un mot de passe, il se tape au clavier (le CA est déjà posé dans ${tmp}).
+#   2) UN seul sudo (`sh -c` : install 600 + restart + vérif fp), EN TTY (-t) :
+#      si le sudo demande un mot de passe, c'est 1 prompt au max (le CA est déjà
+#      posé dans ${tmp}).
 # Renvoie le code de retour ; la sortie (prompt sudo si requis + fp +
 # RESTART_OK) va au terminal — main() juge sur le code de retour, car
 # la CAPTURER (out=$(...)) masquerait le prompt sudo.
@@ -49,11 +50,11 @@ cable_one() {
     return 1
   fi
   ssh -t $opts "${user}@${target}" \
-    "sudo install -m 600 ${tmp} /etc/vigicortex/ca.crt \
-     && sudo systemctl restart vigicortex-alloy \
-     && FP=\$(sudo openssl x509 -in /etc/vigicortex/ca.crt -noout -fingerprint -sha256 | cut -d= -f2) \
+    "sudo sh -c 'install -m 600 ${tmp} /etc/vigicortex/ca.crt \
+     && systemctl restart vigicortex-alloy \
+     && FP=\$(openssl x509 -in /etc/vigicortex/ca.crt -noout -fingerprint -sha256 | cut -d= -f2) \
      && rm -f ${tmp} \
-     && echo \"CA_FP=\$FP RESTART_OK\"" 2>&1
+     && echo \"CA_FP=\$FP RESTART_OK\"'" 2>&1
 }
 
 main() {

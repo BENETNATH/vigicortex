@@ -4,7 +4,7 @@ Date : 2026-11-25 · Statut : approuvée (consigne user, incident diggy)
 
 ## Contexte
 
-Incident du 25/11 : la cible diggy (192.168.122.53) était à moitié enrôlée
+Incident du 25/11 : la cible diggy (192.0.2.53) était à moitié enrôlée
 (`agent.conf` + tree client présents, binaire Alloy absent, unité absente,
 `vc-genlogs` sans bit exéc — copie manuelle scp sans `-p`). La réparation a
 été faite avec un script one-shot hors repo (`install-alloy-shipper.sh`,
