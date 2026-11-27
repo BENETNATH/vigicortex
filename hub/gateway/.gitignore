@@ -2,3 +2,5 @@
 htpasswd
 # Certificats + clé privée gateway (D24) : générés au déploiement, secrets.
 tls/
+# Dashboard read-only : généré par vigicortex-dashboard.timer (hub/dashboard.py).
+dashboard.html

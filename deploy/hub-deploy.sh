@@ -443,6 +443,12 @@ chown "$WT_USER:$WT_USER" "gateway/.reconcile-trigger"
 chmod 600 "gateway/.reconcile-trigger"
 chmod 640 "gateway/htpasswd_source"
 chmod 644 "gateway/allowlist.conf" "gateway/.reconcile-state.json"
+# Dashboard read-only : page statique générée AVANT compose up (un bind
+# mount sur un chemin absent créerait un DOSSIER → gateway KO). Le timer
+# (vigicortex-dashboard, 15 min) la maintient à jour ensuite.
+python3 "$WT_HOME/hub/dashboard.py" --data-dir "$WT_HOME/hub/data" \
+  || die "génération du dashboard initial échouée"
+log "dashboard : page initiale posée (gateway/dashboard.html, régénérée toutes les 15 min)"
 
 # fichier secrets consolidé (jamais dans git)
 {
@@ -541,6 +547,8 @@ if [[ "$IS_ROOT" == "1" ]]; then
   install -m 644 "$WT_HOME/deploy/systemd/vigicortex-disk-alert.timer" /etc/systemd/system/
   install -m 644 "$WT_HOME/deploy/systemd/vigicortex-report-mail.service" /etc/systemd/system/
   install -m 644 "$WT_HOME/deploy/systemd/vigicortex-report-mail.timer" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/vigicortex-dashboard.service" /etc/systemd/system/
+  install -m 644 "$WT_HOME/deploy/systemd/vigicortex-dashboard.timer" /etc/systemd/system/
   # reconcile gateway (spec 2026-11-23 gateway-log-hardening, option A) :
   # oneshot root (CLI stdlib + chown/chmod + recopie dans le conteneur +
   # nginx -s reload), déclenché par le path unit (trigger écrit par l'app à
@@ -561,6 +569,7 @@ if [[ "$IS_ROOT" == "1" ]]; then
   systemctl enable --now vigicortex-alert.timer
   systemctl enable --now vigicortex-disk-alert.timer
   systemctl enable --now vigicortex-report-mail.timer
+  systemctl enable --now vigicortex-dashboard.timer
   # enable --now ne fait RIEN si le service tourne déjà : un deploy qui
   # change le code (hub/) ou une unité doit donc redémarrer les unités, sinon
   # l'ancien code reste en mémoire et le repo diverge du live.
@@ -568,6 +577,7 @@ if [[ "$IS_ROOT" == "1" ]]; then
   systemctl restart vigicortex-gateway-reconcile.path vigicortex-gateway-reconcile.timer
   systemctl restart vigicortex-digest.timer vigicortex-vulns-detect.timer vigicortex-retention.timer vigicortex-analyze.timer
   systemctl restart vigicortex-alert.timer vigicortex-disk-alert.timer vigicortex-report-mail.timer
+  systemctl restart vigicortex-dashboard.timer
   sleep 2
   # Recâblage CA APRÈS le restart de l'enrollment (voir le commentaire de la
   # détection de rotation ci-dessus) : le GET /inventory se fait en TLS
@@ -641,6 +651,7 @@ if [[ "$IS_ROOT" == "1" ]]; then
   systemctl is-active --quiet vigicortex-alert.timer && log "smoke: timer alert (CVE email) actif" || { log "smoke: timer alert inactif"; fail=1; }
   systemctl is-active --quiet vigicortex-disk-alert.timer && log "smoke: timer disk-alert actif" || { log "smoke: timer disk-alert inactif"; fail=1; }
   systemctl is-active --quiet vigicortex-report-mail.timer && log "smoke: timer report-mail actif" || { log "smoke: timer report-mail inactif"; fail=1; }
+  systemctl is-active --quiet vigicortex-dashboard.timer && log "smoke: timer dashboard actif (HTML statique, 15 min)" || { log "smoke: timer dashboard inactif"; fail=1; }
 fi
 
 [[ "$fail" == "0" ]] || die "smoke tests en échec"

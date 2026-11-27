@@ -41,6 +41,10 @@ services:
       # créerait un DOSSIER et ferait échouer l'entrypoint).
       - ./gateway/htpasswd_source:/etc/nginx/htpasswd_source:ro
       - ./gateway/allowlist.conf:/etc/nginx/allowlist_source:ro
+      # Dashboard read-only : généré par vigicortex-dashboard.timer (15 min),
+      # posé en état initial par hub-deploy.sh AVANT compose up (un bind
+      # mount sur un chemin absent créerait un DOSSIER → gateway KO).
+      - ./gateway/dashboard.html:/etc/nginx/dashboard.html:ro
       # TLS (D24) : monté seulement si hub/gateway/tls/ existe (créé par
       # hub-deploy.sh si des certificats sont fournis — sinon montage vide
       # inoffensif, le serveur reste en HTTP tant que nginx.conf l'est).

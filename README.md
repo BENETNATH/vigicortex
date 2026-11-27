@@ -10,8 +10,10 @@ Trois propriétés fondamentales :
   accès (même local) : la cible pousse de l'inventaire et de l'état en
   lecture seule. Les VMs restent sous gestion de l'admin réseau (sshd durci,
   comptes AD) — rien n'est modifié de leur côté.
-- **Une seule interface : l'agent (CLI + email)** — les alertes partent **par email**
-  (SMTP), Matrix en repli (D21). Pas de dashboard web.
+- **L'alerte = l'agent (CLI + email)** — les alertes partent **par email**
+  (SMTP), Matrix en repli (D21). L'état se regarde dans le dashboard
+  read-only : `hub/monitor.sh` (CLI) et la page statique
+  `https://hub:8792/dashboard` (même allowlist IP + basic auth que /loki/).
 
 Le [runbook d'exploitation](deploy/README.md) (déploiement, cibles, ops,
 rétention, sécurité) est le document de référence pour l'administration
@@ -27,8 +29,9 @@ cibles (VMs isolées). Chaque cible **pousse** son état (lecture seule) vers le
 le hub ne détient aucun moyen de les atteindre. Le hub croise ces inventaires
 avec les bases de données de sécurité, **détecte les CVEs actionnables**,
 analyse les logs, et **prévient par email** quand il y a un risque nouveau ou
-une dégradation. Il n'y a pas de dashboard : l'agent (CLI + email) est
-l'interface opérateur unique.
+une dégradation. L'agent (CLI + email) reste l'interface opérateur ;
+l'état se lit dans le dashboard read-only (monitor.sh en CLI, page statique
+sur :8792 en web — il ne montre que des faits, il n'agit pas).
 
 **Ce que chaque cible pousse** (collecteur systemd, 15 min, token par cible —
 tout est *change-only* sauf les métriques volatiles, pour tenir la bande
@@ -287,8 +290,12 @@ swap, D26) alertent au **franchissement** (nouveau ou escalade) et signalent
 la **levée** au retour sous le seuil. Tant que le niveau ne change pas, le
 destinataire n'est pas respammé à chaque run.
 
-### D11 — Toute l'interface opérateur = l'agent (révisé par D20)
-Pas de dashboard web. À l'origine, tout partait dans un canal de chat
+### D11 — L'alerte = l'agent (révisé par D20, complété par le dashboard read-only)
+L'alerte ne passe pas par un canal de chat (révisé D20) : email (SMTP),
+repli Matrix (D21). Un dashboard READ-ONLY a été ajouté (2026-11-27) :
+`hub/monitor.sh` en CLI et une page statique sur :8792/dashboard (timer
+15 min, mêmes protections que /loki/) — il montre l'état, il n'agit pas ;
+on agit via l'agent. À l'origine, tout partait dans un canal de chat
 (un bot y postait le rapport FR, via un patch du plugin pour autoriser les
 messages du bot, même compte humain/bot). **Révisé par D20** : les alertes partent désormais par email
 (SMTP) — le repli Rocket.Chat a été remplacé par Matrix (D21).

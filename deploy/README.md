@@ -294,8 +294,9 @@ enrollment/.venv/bin/python report/actor.py report --data-dir data
 
 - Un run = un rapport + persistance de la baseline (idempotent pour un cron).
 - Le digest horaire (timer systemd) rafraîchit `data/_last_report.json`.
-- En production, l'acteur tourne via l'agent (CLI + email) — pas de
-  dashboard web.
+- En production, l'acteur tourne via l'agent (CLI + email) ; l'état se lit
+  aussi dans le dashboard read-only (`hub/monitor.sh`, page statique sur
+  :8792/dashboard régénérée par vigicortex-dashboard.timer, 15 min).
 
 ## Ops courantes (agent du hub)
 
@@ -311,6 +312,13 @@ systemctl is-active vigicortex-enrollment \
 cat /opt/vigicortex/hub/data/_last_report.json
 /opt/vigicortex/hub/enrollment/.venv/bin/python /opt/vigicortex/hub/report/actor.py \
   report --data-dir /opt/vigicortex/hub/data
+
+# Récap à l'écran (dashboard CLI, lecture seule) : cibles OK / à traiter,
+# risque, tâches + briques du hub + fraîcheur des pushs
+/opt/vigicortex/hub/monitor.sh
+# Dashboard web read-only : https://<hub>:8792/dashboard
+# (page statique, timer 15 min ; mêmes protections que /loki/ : allowlist
+# IP + basic auth par cible — depuis une poste de travail, tunnel SSH)
 
 # Dernier run de détection CVE (statut par cible : ok / no-inventory /
 # unsupported-os / server-error) — relance manuelle :
