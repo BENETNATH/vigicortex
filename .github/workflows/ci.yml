@@ -45,6 +45,7 @@ jobs:
 
       - name: hub flows
         run: |
+          bash hub/test_monitor.sh
           bash hub/digest/test_digest_flow.sh
           # hub-only : SKIP propre sur le runner (pas de Loki local),
           # PASS sur le hub (sélecteurs réels → vrai Loki)
