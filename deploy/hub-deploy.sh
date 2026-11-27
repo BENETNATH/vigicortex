@@ -208,8 +208,14 @@ HUB_HOST="$(hostname)"
 # outils locaux du hub connectent 127.0.0.1 (DNS:localhost ne sert à rien
 # pour une adresse IP). Certificat incomplet → régénération (le CA change →
 # le bootstrap est recâblé plus bas ; à faire AVANT le bootstrap des cibles).
-cert_sans_ok() { # un SAN par ligne dans le -text : on ancre en fin de ligne
-  openssl x509 -in "$TLS_DIR/vc-hub.crt" -noout -text 2>/dev/null | grep -q "$1[[:space:]]*$"
+cert_sans_ok() { # les SAN sont sur UNE ligne, séparés par «, » — exigence
+  # d'entrée exacte (délimitée), sans joker regex (les points des IP).
+  # L'ancienne ancre « fin de ligne » rejetait un SAN présent au milieu de la
+  # ligne → condition vraie à chaque deploy → rotation CA à chaque deploy
+  # (incident 27/11 : rotation silencieuse, cibles en échec TLS).
+  local sans
+  sans="$(openssl x509 -in "$TLS_DIR/vc-hub.crt" -noout -ext subjectAltName 2>/dev/null | sed -n '2,$p' | tr '\n' ' ')"
+  [[ " $sans " == *" $1,"* || " $sans " == *" $1 "* ]]
 }
 # fingerprint de la CA AVANT toute régénération (détecter une rotation ci-dessous).
 OLD_CA_FP=""
@@ -240,14 +246,14 @@ fi
 chmod 600 "$TLS_DIR/vc-ca.key" "$TLS_DIR/vc-hub.key"
 chmod 644 "$TLS_DIR/vc-ca.crt" "$TLS_DIR/vc-hub.crt"
 # Rotation CA détectée : les cibles existantes pinent l'ancienne CA (échec TLS
-# silencieux — le shipper ne peut plus vérifier le cert du hub). Recâblage
-# automatique de la nouvelle CA sur les cibles approuvées + redémarrage du
-# shipper (cable-ca.sh) — pas besoin de re-bootstrap (l'identité log est basic-auth).
+# silencieux — le shipper ne peut plus vérifier le cert du hub). Le recâblage
+# automatique (cable-ca.sh) est fait CI-DESSOUS, après le restart de
+# l'enrollment : l'inventaire (GET /inventory) est consulté en TLS vérifié
+# contre la NOUVELLE CA, donc l'enrollment doit déjà servir le nouveau cert.
 NEW_CA_FP="$(openssl x509 -in "$TLS_DIR/vc-ca.crt" -noout -fingerprint -sha256 | cut -d= -f2)"
 if [[ -n "$OLD_CA_FP" && "$OLD_CA_FP" != "$NEW_CA_FP" ]]; then
   log "AVERTISSEMENT : ROTATION CA détectée (fp ${OLD_CA_FP} → ${NEW_CA_FP}) — les cibles existantes pinent l'ancienne CA (échec TLS)."
-  log "Recâblage automatique de la nouvelle CA sur les cibles approuvées (deploy/cable-ca.sh)…"
-  bash "$WT_HOME/deploy/cable-ca.sh" || log "WARN: cable-ca.sh en échec — recâbler les cibles manuellement"
+  log "Recâblage automatique de la nouvelle CA sur les cibles approuvées (après le restart de l'enrollment)…"
 else
   log "CA stable (aucune rotation détectée)"
 fi
@@ -562,6 +568,13 @@ if [[ "$IS_ROOT" == "1" ]]; then
   systemctl restart vigicortex-digest.timer vigicortex-vulns-detect.timer vigicortex-retention.timer vigicortex-analyze.timer
   systemctl restart vigicortex-alert.timer vigicortex-disk-alert.timer vigicortex-report-mail.timer
   sleep 2
+  # Recâblage CA APRÈS le restart de l'enrollment (voir le commentaire de la
+  # détection de rotation ci-dessus) : le GET /inventory se fait en TLS
+  # vérifié contre la nouvelle CA.
+  if [[ -n "$OLD_CA_FP" && "$OLD_CA_FP" != "$NEW_CA_FP" ]]; then
+    log "Recâblage automatique de la nouvelle CA sur les cibles approuvées (deploy/cable-ca.sh)…"
+    bash "$WT_HOME/deploy/cable-ca.sh" || log "WARN: cable-ca.sh en échec — recâbler les cibles manuellement (sudo bash deploy/cable-ca.sh)"
+  fi
   # Reconcile gateway INITIAL : régénère allowlist.conf + htpasswd_source
   # depuis la DB (seed + cibles approuvées, IP résolues + passerelles docker)
   # et recharge la gateway. Ensuite : path unit (approve/revoke) + timer
