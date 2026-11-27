@@ -95,7 +95,7 @@ def test_notable_stages_draft(tmp_path):
     assert len(items) == 1
     it = items[0]
     assert it["kind"] == "report"
-    assert it["subject"] == "[vigicortex] digest — état des lieux"
+    assert it["subject"] == "[vigicortex] 0 cibles — tout OK"
     assert it["critical"] is False
     assert isinstance(it["message"], str) and it["message"]
 
@@ -105,7 +105,7 @@ def test_always_stages_even_if_quiet(tmp_path):
     assert code == 0
     items = gate.list_pending(str(tmp_path))
     assert len(items) == 1 and items[0]["kind"] == "report"
-    assert "digest" in items[0]["subject"]
+    assert items[0]["subject"].startswith("[vigicortex]")
 
 
 def test_dry_run_does_not_stage(tmp_path, capsys):

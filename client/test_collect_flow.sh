@@ -298,4 +298,55 @@ PY
   exit 0
 ) || fail "finding#5 (push via stdin)"
 
+# --- unités en échec : le NOM de l'unité, pas le point « ● » ------------------
+# systemctl --failed --no-legend imprime « ● unit.service loaded failed failed
+# Description » : le nom est en 2e colonne (la 1re est le point de statut).
+# Avant le fix, failed_units remontait ["●"] — une tâche illisible au rapport.
+(
+  set -uo pipefail
+  W6="$WORK/failed_units"; mkdir -p "$W6/conf" "$W6/bin" "$W6/cap"
+  cp "$CA" "$W6/conf/ca.crt"
+  cat > "$W6/conf/agent.conf" <<EOF
+HUB="http://127.0.0.1:1"
+HOSTNAME="fu-e2e"
+TOKEN="tok6"
+SERVICES_JSON='[]'
+EOF
+  chmod 600 "$W6/conf/agent.conf"
+  cat > "$W6/bin/systemctl" <<'MOCK'
+#!/usr/bin/env bash
+if [[ "$1" == "--failed" ]]; then
+  printf '● foo.service loaded failed failed Foo service\n'
+  printf '● bar.timer loaded failed failed Bar timer\n'
+fi
+exit 0
+MOCK
+  cat > "$W6/bin/curl" <<'MOCK'
+#!/usr/bin/env bash
+body=""; prev=""
+for a in "$@"; do
+  if [[ "$prev" == "--data-binary" && "$a" == "@-" ]]; then body="$(cat)"; fi
+  prev="$a"
+done
+t="$(printf '%s' "$body" | sed -n 's/.*"type":"\([^"]*\)".*/\1/p')"
+[ -n "$t" ] && printf '%s' "$body" > "${VIGICORTEST_CURL_CAPDIR}/$t.json"
+exit 0
+MOCK
+  chmod +x "$W6/bin/systemctl" "$W6/bin/curl"
+  export VIGICORTEST_CURL_CAPDIR="$W6/cap"
+  set +e
+  PATH="$W6/bin:$PATH" VIGICORTEX_CONF_DIR="$W6/conf" bash "$COLL" >/dev/null 2>&1
+  rc=$?
+  set -e
+  [[ "$rc" -eq 0 ]] || { echo "FAIL: failed_units : collect rc=$rc (attendu 0)"; exit 1; }
+  "$PY" - "$W6/cap/state.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+fu = d["data"]["failed_units"]
+assert fu == ["foo.service", "bar.timer"], f"failed_units KO (point « ● » ou ordre): {fu!r}"
+PY
+  echo "PASS: failed_units : le nom de l'unité remonte (pas le point « ● »)"
+  exit 0
+) || fail "failed_units (awk $2 de systemctl --failed)"
+
 echo "RESULT: collect → hub → digest (state + packages + DISK + contenu metrics/ports/containers + HOSTNAME + json_escape + push-stdin) PASS"

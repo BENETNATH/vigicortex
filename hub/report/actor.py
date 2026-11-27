@@ -6,9 +6,23 @@ Croise le digest (inventaire + vulns + état, data-dir) avec la santé du hub
 Kuma, retirés), et produit un rapport lisible EN FRANÇAIS, prêt à être
 envoyé tel quel par email.
 
-Le rapport ne JUGE pas : il liste les faits (nouveaux risques, services
-down, disques, top risques par hôte) + une ligne bande passante seulement
-si une cible a saturé le seuil. L'interprétation revient à l'agent.
+Format focalisé à l'essentiel (factuel, bref, efficace) :
+  ligne 1 — date ;
+  ligne 2 — NB CIBLES, NB OK, NB À TRAITER ;
+  « OK : … » — les cibles sans rien ;
+  par cible à traiter — risque (HAUT / MOYEN / BAS) + ses tâches
+  (reboot, disques, services down, unités en échec, vulns crit/high) ;
+  puis le delta (« Nouveaux risques depuis le dernier rapport ») et la
+  santé du hub (uniquement si un souci).
+
+Risque d'une cible (règle factuelle, le plus grave l'emporte) :
+  HAUT  — reboot requis (correctifs noyau inactifs) ou disque au seuil crit ;
+  MOYEN — disque au seuil warn, vulns critical/high, unité en échec ;
+  BAS   — service down/inconnu, vulns medium/low seulement ;
+  ok    — aucune tâche.
+
+Le rapport ne JUGE pas au-delà du niveau de risque : il liste les faits.
+L'interprétation revient à l'agent.
 
 Usage :
   actor.py report --data-dir <dir>
@@ -51,83 +65,73 @@ def hub_health_lines(data_dir: str) -> list[str]:
     return ["Hub de supervision : ⚠ « " + " ; ".join(bad) + " »"]
 
 
-def _disk_lines(d: dict) -> list[str]:
-    """Ligne(s) espace disque : les partitions au-dessus du seuil d'abord,
-    sinon le pire remplissage (fait, sans jugement — l'acteur interprète)."""
-    disks = d.get("disks") or []
-    if not disks:
-        return []
+def _disk_alert_lines(d: dict) -> list[str]:
+    """Ligne disques : SEULEMENT les partitions au-dessus du seuil — un
+    disque sain n'est pas une tâche (la ligne « OK — pire » est supprimée)."""
     alerts = d.get("disk_alerts") or []
-    lines = []
-    if alerts:
-        parts = [f"{a['mount']} {a['use_pct']}% [{a['level']}]" for a in alerts]
-        lines.append(f"  disques  : ⚠ {' ; '.join(parts)}")
-    else:
-        worst = max(disks, key=lambda x: x.get("use_pct", 0))
-        avail = worst.get("avail_kb")
-        free = (f"{avail // (1024 * 1024)} GiB" if avail is not None and avail >= 1024 * 1024
-                else f"{avail // 1024} MiB" if avail is not None else "?")
-        lines.append(f"  disques  : OK — pire : {worst['mount']} {worst['use_pct']}% ({free} libres)")
-    return lines
+    if not alerts:
+        return []
+    parts = [f"{a['mount']} {a['use_pct']}% [{a['level']}]" for a in alerts]
+    return [f"  disque   : {' ; '.join(parts)}"]
 
 
-def _host_lines(name: str, d: dict) -> list[str]:
+def _host_finding_lines(name: str, d: dict) -> list[str]:
+    """Lignes actionnables d'une cible (les tâches à faire) — liste vide =
+    cible saine. Fait brut sans jugement : reboot, disques, services,
+    unités en échec, vulns critical/high (top 3 par sévérité réelle —
+    audit HAUT-5 : le filtre `cvss is not None` vidait le top des vulns
+    natives, qui n'ont pas de CVSS)."""
     lines = []
-    osn = (d.get("os") or {}).get("name") or "OS inconnu"
-    lines.append(f"{name} — {osn}")
+    m = d.get("metrics") or {}
+    if m.get("reboot_required"):
+        pkgs = m.get("reboot_required_pkgs")
+        extra = f" ({pkgs} paquet(s) noyau)" if pkgs else ""
+        lines.append(f"  reboot   : REBOOT REQUIS{extra} — correctifs non actifs")
+    lines.extend(_disk_alert_lines(d))
     svcs = d.get("services") or []
     if svcs:
         up = sum(1 for s in svcs if s.get("status") == "up")
         down = [s["name"] for s in svcs if s.get("status") == "down"]
         unknown = [s["name"] for s in svcs if s.get("status") not in ("up", "down")]
         if down:
-            lines.append(f"  services : {up}/{len(svcs)} up — DOWN : {', '.join(down)}")
-        elif unknown:
-            lines.append(f"  services : {up}/{len(svcs)} up — inconnu : {', '.join(unknown)}")
-        else:
-            lines.append(f"  services : {up}/{len(svcs)} up")
-    else:
-        lines.append("  services : aucun suivi")
-    rc = d.get("risk_counts") or {}
+            lines.append(f"  services : DOWN {', '.join(down)} ({up}/{len(svcs)} up)")
+        if unknown:
+            lines.append(f"  services : inconnu {', '.join(unknown)} ({up}/{len(svcs)} up)")
+    failed = d.get("failed_units") or []
+    if failed:
+        lines.append(f"  unités   : {len(failed)} en échec — {', '.join(failed[:5])}")
     vulns = d.get("vulns") or []
-    if vulns:
+    rc = d.get("risk_counts") or {}
+    if rc.get("critical", 0) or rc.get("high", 0):
         parts = [f"{rc.get(k, 0)} {SEV_FR[k]}" for k in ("critical", "high", "medium", "low", "unknown") if rc.get(k, 0)]
-        lines.append(f"  risques  : {len(vulns)} vulns — {', '.join(parts) if parts else '0 évaluées'}")
-        # audit HAUT-5 : tri par severity réelle (urgency ST / severity OVAL) —
-        # le filtre `cvss is not None` vidait le top des vulns natives, qui
-        # n'ont pas de CVSS (source NVD séparée).
         top = sorted(
             vulns,
             key=lambda v: (SEV_ORDER.get(v.get("severity") or "unknown", 9),
                            v.get("id") or ""),
-        )[:5]
-        for v in top:
-            sev = SEV_FR.get(v.get("severity"), "?")
-            score = f"cvss {v['cvss']} — {sev}" if v.get("cvss") is not None else sev
-            lines.append(f"    {v.get('id')} ({score}) — "
-                         f"{v.get('package')} {v.get('installed') or '?'}")
-    else:
-        lines.append("  risques  : aucune vuln connue")
-    # Unités systemd en échec (au-delà des services suivis) — signal d'oubli
-    # ou d'incident, même pour un service que personne n'a mis dans la liste.
-    failed = d.get("failed_units") or []
-    if failed:
-        lines.append(f"  unités   : ⚠ {len(failed)} en échec — {', '.join(failed[:5])}")
-    # Perf (D24 : nouvelles collectes) — reboot-required d'abord : c'est la
-    # question « le correctif est-il ACTIF ? » qui compte après un apt upgrade.
-    m = d.get("metrics") or {}
-    if m.get("reboot_required"):
-        pkgs = m.get("reboot_required_pkgs")
-        extra = f" ({pkgs} paquet(s))" if pkgs else ""
-        lines.append(f"  noyau    : ⚠ REBOOT REQUIS{extra} — correctifs non actifs")
-    if m.get("load1") is not None and m.get("mem_total_kb"):
-        mem_pct = None
-        if m.get("mem_avail_kb") is not None and m["mem_total_kb"]:
-            mem_pct = round(100 * (1 - m["mem_avail_kb"] / m["mem_total_kb"]))
-        mem_txt = f", mémo {mem_pct} %" if mem_pct is not None else ""
-        lines.append(f"  charge   : {m['load1']:.2f} (1 min) / {m.get('load5', 0):.2f} (5 min){mem_txt}")
-    lines.extend(_disk_lines(d))
+        )[:3]
+        tops = ", ".join(f"{v.get('id')} {v.get('package')}" for v in top)
+        lines.append(f"  vulns    : {len(vulns)} ({', '.join(parts)}) — top : {tops}")
     return lines
+
+
+def _host_risk(d: dict) -> str:
+    """Risque d'une cible (règle factuelle, le plus grave l'emporte) :
+    HAUT — reboot requis (correctifs noyau inactifs) ou disque au seuil crit ;
+    MOYEN — disque au seuil warn, vulns critical/high, unité en échec ;
+    BAS — service down/inconnu, vulns medium/low seulement ;
+    ok — aucune tâche."""
+    m = d.get("metrics") or {}
+    alerts = d.get("disk_alerts") or []
+    rc = d.get("risk_counts") or {}
+    if m.get("reboot_required") or any(a.get("level") == "critical" for a in alerts):
+        return "HAUT"
+    if (any(a.get("level") == "warn" for a in alerts)
+            or rc.get("critical", 0) or rc.get("high", 0)
+            or d.get("failed_units")):
+        return "MOYEN"
+    if _host_finding_lines("", d):
+        return "BAS"
+    return "ok"
 
 
 def fr_report(data_dir: str) -> str:
@@ -147,16 +151,29 @@ def fr_report(data_dir: str) -> str:
 
     ts = datetime.now(timezone.utc).strftime("%d/%m/%Y %H:%M UTC")
     hosts = curr.get("hosts", {})
-    lines = [f"VIGICORTEX — rapport du {ts}", "━" * 32, f"Hosts : {len(hosts)}"]
+    risks = {n: _host_risk(h) for n, h in hosts.items()}
+    ok = sorted(n for n, r in risks.items() if r == "ok")
+    todo = sorted(n for n, r in risks.items() if r != "ok")
 
-    for name in sorted(hosts):
-        lines.extend(_host_lines(name, hosts[name]))
+    # L'essentiel en tête : nb cibles, nb OK, puis les tâches par cible
+    # avec son niveau de risque. Les cibles OK ne détaillent rien.
+    lines = [f"VIGICORTEX — rapport du {ts}",
+             f"Cibles : {len(hosts)} — {len(ok)} OK / {len(todo)} à traiter"]
+    if ok:
+        lines.append(f"OK : {', '.join(ok)}")
+    for name in todo:
+        osn = (hosts[name].get("os") or {}).get("name") or "OS inconnu"
+        lines.append(f"{name} — {osn} — risque {risks[name]}")
+        lines.extend(_host_finding_lines(name, hosts[name]))
+    if todo:
+        lines.append("━" * 32)
 
+    # Hub : silencieux s'il est sain — seulement ses disques en alerte.
     hub = curr.get("hub")
-    if hub:
+    if hub and hub.get("disk_alerts"):
         lines.append("")
-        lines.append(f"Hub de supervision : {hub.get('name') or '?'} (partitions du hub)")
-        lines.extend(_disk_lines(hub))
+        lines.append(f"Hub de supervision : {hub.get('name') or '?'}")
+        lines.extend(_disk_alert_lines(hub))
 
     if diff:
         nr = diff.get("new_risks") or []
@@ -222,6 +239,15 @@ def fr_report(data_dir: str) -> str:
         pass  # la télémétrie ne doit jamais invalider le rapport
 
     return "\n".join(lines)
+
+
+def summarize(data_dir: str) -> dict[str, str]:
+    """Cible → risque ("ok" | "BAS" | "MOYEN" | "HAUT") — mêmes données que
+    fr_report (digest + prévisions). Sert au sujet du rapport mail :
+    l'essentiel (nb cibles / nb OK / nb à traiter) tient dans une ligne."""
+    curr = digest.attach_capacity(
+        digest.inject_hub(digest.build_report(data_dir)), data_dir)
+    return {n: _host_risk(h) for n, h in curr.get("hosts", {}).items()}
 
 
 def run_report(data_dir: str) -> str:

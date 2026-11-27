@@ -131,7 +131,7 @@ if command -v systemctl >/dev/null 2>&1; then
     [ "$nf" -gt 0 ] && failed_entries="$failed_entries,"
     failed_entries="$failed_entries\"$(json_escape "$unit")\""
     nf=$((nf + 1))
-  done < <(systemctl --failed --no-legend 2>/dev/null | awk '{print $1}')
+  done < <(systemctl --failed --no-legend 2>/dev/null | awk '{print $2}')
 fi
 
 STATE_JSON="$(printf '{"host":"%s","services":[%s],"failed_units":[%s]}' \

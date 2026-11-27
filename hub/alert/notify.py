@@ -105,11 +105,12 @@ def build_message(hosts_cves: dict[str, list[dict]]) -> str:
     kernel 21000+ CVE), les lignes par-CVE sont omises — la ligne paquet
     (compteur + versions inst/fix + correction) porte toute l'info."""
     ts = datetime.now(timezone.utc).strftime("%d/%m/%Y %H:%M UTC")
+    total = sum(len(v) for v in hosts_cves.values())
+    # L'essentiel en tête : total CVE + nb cibles concernées (le détail
+    # par cible suit ; le pied de page total est supprimé — redondant).
     lines = ["VIGICORTEX — CVE actionnable (update dispo)",
-             f"{ts} — notifié par le hub (systemd, sans agent)", ""]
-    total = 0
+             f"{ts} — {total} CVE actionnable sur {len(hosts_cves)} cible(s)", ""]
     for host, cves in sorted(hosts_cves.items()):
-        total += len(cves)
         lines.append(f"{host} : {len(cves)} CVE")
         top = cves[:_TOP_N]
         if not (len(cves) > _TOP_N
@@ -127,7 +128,6 @@ def build_message(hosts_cves: dict[str, list[dict]]) -> str:
             lines.append(f"    {pkg} : {n} CVE — {inst} -> {fix}")
         lines.append("  correction : apt update && apt upgrade")
         lines.append("")
-    lines.append(f"{total} CVE actionnable(s) au total")
     return "\n".join(lines)
 
 

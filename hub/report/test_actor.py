@@ -48,7 +48,7 @@ def test_fr_report_first_run(tmp_path):
     assert "test-vm-09" in text
     assert "Ubuntu 24.04" in text
     assert "1 critical" in text and "1 high" in text
-    assert "nginx" in text and "DOWN : nginx" in text
+    assert "nginx" in text and "DOWN nginx" in text
     assert "CVE-2026-0001" in text
     assert "premier rapport" in text.lower() or "baseline" in text.lower()
 
@@ -137,6 +137,9 @@ def test_multi_hosts(tmp_path):
 
 # ------------------------------- disque ---------------------------------------
 def test_fr_report_hub_section_ok(tmp_path, monkeypatch):
+    """Hub sain = silencieux : pas de section, pas de ligne disque « OK »
+    (le rapport est focalisé à l'essentiel — un disque sain n'est pas
+    une tâche)."""
     import digest
     monkeypatch.setattr(digest, "local_disks", lambda: [
         {"fs": "/dev/vda1", "mount": "/", "size_kb": 100000, "used_kb": 40000,
@@ -144,8 +147,8 @@ def test_fr_report_hub_section_ok(tmp_path, monkeypatch):
     monkeypatch.setenv("VIGICORTEX_HUB_NAME", "hub-01")
     dd = _data_dir(str(tmp_path))
     text = actor.fr_report(dd)
-    assert "Hub de supervision : hub-01" in text
-    assert "disques  : OK" in text and "/ 40%" in text
+    assert "Hub de supervision" not in text
+    assert "disques" not in text
 
 
 def test_fr_report_hub_disk_alert(tmp_path, monkeypatch):
@@ -210,7 +213,9 @@ def test_cli_report(tmp_path):
 
 
 def test_host_lines_new_collects(tmp_path):
-    """D24 : unités en échec, reboot-required et charge/mémoire rendues."""
+    """D24 : unités en échec et reboot-required rendus comme tâches.
+    La charge/mémoire n'est plus affichée : sans seuil, ce n'est pas
+    une tâche (focalisation à l'essentiel)."""
     dd = _data_dir(str(tmp_path))
     hd = os.path.join(dd, "test-vm-09")
     _write(hd, "state.latest.json", {"host": "test-vm-09",
@@ -223,7 +228,7 @@ def test_host_lines_new_collects(tmp_path):
     text = actor.fr_report(dd)
     assert "REBOOT REQUIS" in text and "3 paquet(s)" in text
     assert "foo.service" in text
-    assert "charge" in text and "75 %" in text
+    assert "charge" not in text
 
 
 def test_host_lines_no_reboot_no_noise(tmp_path):
@@ -236,6 +241,62 @@ def test_host_lines_no_reboot_no_noise(tmp_path):
     text = actor.fr_report(dd)
     assert "REBOOT REQUIS" not in text
     assert "en échec" not in text
+
+
+# --- Focalisation à l'essentiel : compteurs, OK, risque par cible -------------
+def _clean_host(dd, name="vm-clean"):
+    """Cible sans rien : services up, vulns medium seulement → OK."""
+    hd = os.path.join(dd, name)
+    os.makedirs(hd, exist_ok=True)
+    _write(hd, "os.latest.json", {"os": {"name": "Ubuntu 24.04"},
+                                  "services": ["ssh"], "containers": [], "logs": []})
+    _write(hd, "vuls.latest.json", {"host": name, "vulns": [
+        {"id": "CVE-2026-5001", "cvss": 5.0, "severity": "medium",
+         "package": "pkg-m", "installed": "1.0-1", "fixed": None,
+         "fixedState": "unfixed"}]})
+    _write(hd, "state.latest.json", {"host": name,
+                                     "services": [{"name": "ssh", "status": "up"}]})
+
+
+def test_summary_counts_and_ok_line(tmp_path):
+    """L'essentiel en tête : nb cibles, nb OK, liste OK — puis les tâches
+    par cible avec le risque (ici : vulns crit/high + service down → MOYEN)."""
+    dd = _data_dir(str(tmp_path))
+    _clean_host(dd)
+    text = actor.fr_report(dd)
+    assert "Cibles : 2 — 1 OK / 1 à traiter" in text
+    assert "OK : vm-clean" in text
+    assert "test-vm-09 — Ubuntu 24.04 — risque MOYEN" in text
+    # la cible OK ne détaille rien
+    assert "vm-clean —" not in text
+
+
+def test_host_risk_levels():
+    """Règle factuelle du risque, du plus grave au plus léger."""
+    base = {"services": [{"name": "ssh", "status": "up"}],
+            "vulns": [], "risk_counts": {}}
+    assert actor._host_risk(dict(base)) == "ok"
+    assert actor._host_risk({**base, "services": [{"name": "ssh", "status": "down"}]}) == "BAS"
+    assert actor._host_risk({**base, "metrics": {"reboot_required": True}}) == "HAUT"
+    assert actor._host_risk({**base,
+                             "disk_alerts": [{"mount": "/", "use_pct": 91, "level": "warn"}]}) == "MOYEN"
+    assert actor._host_risk({**base,
+                             "disk_alerts": [{"mount": "/", "use_pct": 96, "level": "critical"}]}) == "HAUT"
+    assert actor._host_risk({**base, "failed_units": ["x.service"]}) == "MOYEN"
+    assert actor._host_risk({**base,
+                             "vulns": [{"id": "C", "severity": "high"}],
+                             "risk_counts": {"high": 1}}) == "MOYEN"
+    # reboot + disque warn : le plus grave l'emporte
+    assert actor._host_risk({**base, "metrics": {"reboot_required": True},
+                             "disk_alerts": [{"mount": "/", "use_pct": 91, "level": "warn"}]}) == "HAUT"
+
+
+def test_summarize_counts(tmp_path):
+    """summarize alimente le sujet du mail (mêmes compteurs que le rapport)."""
+    dd = _data_dir(str(tmp_path))
+    _clean_host(dd)
+    risks = actor.summarize(dd)
+    assert risks == {"test-vm-09": "MOYEN", "vm-clean": "ok"}
 
 
 # --- audit lot 2 : top risques par severity sans CVSS (HAUT-5) ----------------

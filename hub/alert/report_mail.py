@@ -90,7 +90,13 @@ def run(data_dir: str, always: bool = False, dry_run: bool = False,
             return 0
 
     text = actor.fr_report(data_dir)
-    subject = "[vigicortex] digest — état des lieux"
+    # Sujet = l'essentiel en une ligne (mêmes compteurs que la ligne 2 du
+    # rapport) : le destinataire lit la situation sans ouvrir le mail.
+    risks = actor.summarize(data_dir)
+    n_total, n_ok = len(risks), sum(1 for r in risks.values() if r == "ok")
+    n_todo = n_total - n_ok
+    subject = (f"[vigicortex] {n_total} cibles — tout OK" if not n_todo
+               else f"[vigicortex] {n_total} cibles — {n_ok} OK / {n_todo} à traiter")
     if dry_run:
         print("[dry-run] brouillon qui serait stagié :")
         print(text)
