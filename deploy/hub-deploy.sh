@@ -159,7 +159,8 @@ fi
 NEW_SHA="$(sha256sum "$0" 2>/dev/null | awk '{print $1}')"
 if [[ -n "$SELF_SHA" && "$SELF_SHA" != "$NEW_SHA" ]]; then
   log "script modifié par le pull — relancement sur la nouvelle version"
-  exec "$0" "$@"
+  exec bash "$0" "$@"  # via bash : l'exec bit n'est plus garanti après un git
+                       # pull (mode 644 restauré par le checkout — incident 27/11)
 fi
 cd "$WT_HOME/hub"
 log "sources à jour : $(git -c safe.directory="$WT_HOME" -C "$WT_HOME" log --oneline -1 2>/dev/null)"
