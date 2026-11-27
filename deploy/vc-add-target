@@ -93,7 +93,7 @@ api() { # api <GET|POST> <path> → body sur stdout ; échec réseau/HTTP → no
 
 # row_id_by_hostname <body-GET-/pending> <hostname> → id de la row (vide si absente)
 # La forme réelle de l'API est {"pending": [...]} — pas un tableau nu
-# (enroll.py, GET /pending ; réf. parse : deploy/client-deploy.sh).
+# (enroll.py, GET /pending).
 row_id_by_hostname() {
   printf '%s' "$1" | python3 -c 'import sys, json
 try:
@@ -127,6 +127,7 @@ sys.exit(0 if any(r.get("ip") == sys.argv[1] and r.get("hostname") != sys.argv[2
 }
 
 open_channel() { # open_channel <host> — idempotent
+  [[ -n "${SSH_USER:-}" ]] || die "user ssh de la cible vide"
   [[ -n "$SSH_MASTER" ]] && return 0
   local userhost="$SSH_USER@$1"
   # piège cutover : un socket résiduel d'un run mort est purgé AVANT l'ouverture
@@ -167,7 +168,7 @@ TARGET_INPUT="$REPLY"
 if [[ "$TARGET_INPUT" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
   # IP fournie : user ssh + canal d'abord (phase [2] avancée par la spec),
   # puis le vrai nom est lu DE LA CIBLE — la vérif DNS porte sur ce nom
-  ask "user ssh de la cible" "petitdadm"
+  ask "user ssh de la cible"
   SSH_USER="$REPLY"
   open_channel "$TARGET_INPUT"
   TARGET_NAME="$(remote_cmd hostname)" || die "canal ssh mort (hostname non lu de la cible)"
@@ -225,7 +226,7 @@ if [[ -n "$PENDING_ID" ]]; then
 else
 # ========================= [2] câble hub + accès ssh ======================
 log "[2] câble hub + accès ssh"
-# pattern house (client-deploy.sh) : le src de la ROUTE par défaut — le 1er
+# pattern house : le src de la ROUTE par défaut — le 1er
 # IP de hostname -I peut être link-local (169.254.x) sur hub multi-interfaces
 hub_ip="$(ip -4 -o route get 1 2>/dev/null | awk '{print $7; exit}' || true)"
 [[ -n "$hub_ip" ]] || hub_ip="$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -vE '^127\.|^169\.254\.' | head -n1 || true)"
@@ -233,9 +234,9 @@ ask "IP lab du hub" "$hub_ip"
 HUB_IP="$REPLY"
 [[ -n "$HUB_IP" ]] || die "IP lab du hub vide — la cible ne pourra jamais joindre le hub"
 if [[ -z "$SSH_USER" ]]; then
-  ask "user ssh de la cible" "petitdadm"
+  ask "user ssh de la cible"
   SSH_USER="$REPLY"
-fi
+  fi
 open_channel "$TARGET_INPUT"
 log "canal ssh ouvert (ControlMaster — socket purgé au exit par le trap)"
 

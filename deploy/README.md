@@ -165,10 +165,6 @@ jamais dans un argv.
 bash /opt/vigicortex/deploy/vc-add-target
 ```
 
-Alternative one-shot avec auto-approbation (cibles de confiance) :
-`deploy/client-deploy.sh` — même boucle, mais il approuve seul (test :
-`deploy/test_client_deploy.sh`).
-
 **Variante manuelle (sans le script)** — le bootstrap one-shot. Ne jamais pipé
 le script dans ssh sans pty (`ssh user@cible 'bash -s' < bootstrap.sh`) : sans
 pty, le stdin pipé saute les prompts interactifs (seed, choix des sources).
@@ -211,6 +207,22 @@ curl -s -H "X-VigiCortex-Admin: $VIGICORTEX_ADMIN_SECRET" -X POST \
 Le token est détruit (le push renvoie 401, l'hôte sort de l'inventaire).
 Pour la retrouver, la cible doit se ré-enregistrer (nouveau token).
 
+## Réparations — quel outil pour quelle situation
+
+| Situation | Outil | Où | Contrat |
+|---|---|---|---|
+| Nouvelle cible à enrôler | `deploy/vc-add-target` | hub (root) | interactif ; approbation/rejet manuels (`o`/`r`) — jamais auto ; la session bootstrap doit afficher « Approved » (sinon row orpheline) |
+| Shipper Alloy absent/cassé sur une cible (binaire, unité, alloy.hcl) | `client/vc-install-shipper` | cible | idempotent, 5 phases + canary push + round-trip via la gateway ; ne ré-enrôle PAS (die si `/etc/vigicortex/agent.conf` absent → c'est au bootstrap) ; livré par la sync, pas par le bootstrap |
+| Rotation CA du hub (SAN changé, `hub/tls/` régénérée) | `deploy/cable-ca.sh` | hub (root) | `export SSH_USER=<compte cible>` requis ; par cible : CA via stdin (1 ssh) puis UN seul sudo (install 600 + restart + vérif fp) ; appelé automatiquement par `hub-deploy.sh` après le restart du service |
+| Row orpheline (approuvée, token jamais reçu) | routes admin + bootstrap | hub + cible | `POST /enroll/<id>/revoke` (header admin + `--cacert hub/tls/vc-ca.crt`) puis scp + `ssh -t` du bootstrap, puis `vc-add-target` → `o` |
+| Hub à (re)déployer / mettre à jour | `deploy/hub-deploy.sh` | hub (root) | idempotent : prérequis, secrets, CA stable si les SAN sont complets, compose, timers, smoke, recâblage CA auto |
+| Client d'une cible à vérifier / mettre à jour | `client/vigicortex-sync.sh` | cible | run manuel : « client à jour (rev …) » si rien n'a changé ; rollback : `cp -a /etc/vigicortex/client-lastgood/. /opt/vigicortex/client/` |
+| Collecteur à forcer maintenant | `client/vigicortex-collect.sh` | cible | pousse état + paquets + disques (change-only : pas de push si rien n'a changé) |
+
+Invariants de tous ces outils : CA du hub épinglée (jamais de `-k`, jamais de
+repli http), change-only sur les flux, push only (le hub n'initie vers une
+cible que le recâblage CA, en ssh explicite de l'opérateur).
+
 ## Rotation CA du hub (recâblage des cibles)
 
 Quand le CA du hub est régénéré (SAN manquant, ou `hub/tls/` supprimée),
@@ -224,6 +236,7 @@ par le CA.
 
 ```bash
 # sur le hub (root) — recâblage manuel (sinon : automatique par hub-deploy.sh) :
+export SSH_USER=<compte ssh des cibles>
 bash /opt/vigicortex/deploy/cable-ca.sh            # toutes les cibles approuvées
 bash /opt/vigicortex/deploy/cable-ca.sh 1.2.3.4    # une cible précise
 ```

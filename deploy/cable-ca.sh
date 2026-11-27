@@ -6,6 +6,7 @@
 # le shipper suffit, SANS re-bootstrap.
 #
 # Usage (sur le hub, root) :
+#   export SSH_USER=<compte ssh des cibles>   # requis — jamais par défaut
 #   deploy/cable-ca.sh            # toutes les cibles approuvées (GET /inventory)
 #   deploy/cable-ca.sh IP [...]   # les cibles données (IP ou nom)
 set -uo pipefail
@@ -14,7 +15,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CA="$ROOT/hub/tls/vc-ca.crt"
 ADMIN_ENV="$ROOT/hub/admin-secret.env"
 ENROLL="https://127.0.0.1:8790"
-SSH_USER="${SSH_USER:-petitdadm}"
+SSH_USER="${SSH_USER:-}"
 
 log() { printf '[cable-ca] %s\n' "$*"; }
 die() { printf '[cable-ca] FAIL: %s\n' "$*"; exit 1; }
@@ -62,6 +63,7 @@ main() {
   [[ -f "$CA" ]] || die "CA du hub absente : $CA"
   [[ -f "$ADMIN_ENV" ]] || die "secret admin absent : $ADMIN_ENV"
   command -v ssh openssl curl python3 >/dev/null 2>&1 || die "ssh/openssl/curl/python3 requis"
+  [[ -n "$SSH_USER" ]] || die "SSH_USER vide — export SSH_USER=<compte ssh des cibles>"
   source "$ADMIN_ENV" 2>/dev/null || true
   [[ -n "${VIGICORTEX_ADMIN_SECRET:-}" ]] || die "secret admin vide (source $ADMIN_ENV)"
 

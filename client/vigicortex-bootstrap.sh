@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # VigiCortex — bootstrap one-shot d'une CIBLE (modèle push, sans scanner).
-# Revision client embarquée : b2f8562 (repo BENETNATH/vigicortex)
+# Revision client embarquée : 42a9679 (repo BENETNATH/vigicortex)
 #
 # AUCUN GitHub / AUCUN OAuth sur la cible : le script embarque les fichiers
 # client (enroll, collect, alloy) et ne télécharge que le binaire PUBLIC
@@ -2301,9 +2301,8 @@ fi
 # L'ancienne version redirigeait directement dans $ALLOY_HCL : une syntaxe
 # invalide dans log-sources.conf (ex. « my-app: » mal formé, « docker: »
 # interdit) cassait gen_alloy.py APRÈS avoir tronqué l'ancienne config
-# fonctionnelle — perte silencieuse de la shipper (contrat documenté dans
-# specs/2026-11-18-alloy-docker-sd.md : la config existante doit survivre
-# à une régénération en échec).
+# fonctionnelle — perte silencieuse de la shipper (contrat : la config
+# existante doit survivre à une régénération en échec).
 TMP_HCL="${ALLOY_HCL}.new.$$"
 trap 'rm -f "$TMP_HCL"' EXIT
 if python3 "$GEN" generate "$CONF" \
@@ -2374,12 +2373,12 @@ f0e36450ba469241490b264b5d0a32d0d2ef545e497342d01314c37718aa9931  vigicortex-syn
 4c2aa7126f393f464a42e30185999ebc8a2c7dc3f74d0cd86bd71e37d3cdf611  alloy/vigicortex-alloy.hcl
 2faedf99976df11ac9cfaa1b9fd05bc6149d689b8600363b1091b97e9461e855  alloy/gen_alloy.py
 c20e67f9da1deffbe6c7d075411df18dbf81fda4039591fed09f9483b554a1cb  alloy/vigicortex-alloy.service
-6a6d7f4d3f839dec37c16ba640813b3b67b1ce2aaeb1c06df576c47552ddba1e  vc-genlogs
+1a99d35209bd8c06850f83d146e1187380dd28709b49e45224265935aefb43e1  vc-genlogs
 3054e6319df40c75ac10162bfe17789d5e17be6b96be2f58ea1e2e619ce518e6  vigicortex-ca.crt
 2b0348d7c49b09cf9eeb922e9215c579f211babb08b4935bdbacd5f3a1aaad1d  client-manifest.pub
 WTBOOT_CHECKSUMS
 ) || die "fichier(s) embarqué(s) altéré(s) — le script a mal été copié/collé : recopier tout le contenu (bash -n ne suffit pas à le détecter)"
-log "client déployé dans ${CLIENT_DIR} (rev b2f8562, intégrité OK)"
+log "client déployé dans ${CLIENT_DIR} (rev 42a9679, intégrité OK)"
 
 # ------------------ 2. enrollment -------------------------------------------
 if [[ "${INSTALL_ALLOY}" == "1" ]] && ! command -v python3 >/dev/null 2>&1; then

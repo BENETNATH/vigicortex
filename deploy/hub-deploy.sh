@@ -670,12 +670,13 @@ $(printf '━%.0s' $(seq 1 60))
 
  Prochaines étapes :
    1. Récupérer les secrets :  cat $SECRETS_FILE
-   2. Sur chaque cible — enrôlement INTERACTIF depuis le hub (1 connexion ssh,
-      auto-approbation, pas de 2e connexion au hub) :
-        deploy/client-deploy.sh
-      (demande la cible + l'user ssh, vérifie la connectivité, copie + lance le
-       bootstrap en pty — le seed + le choix des sources au terminal — puis
-       découvre + approuve la row pending sur 127.0.0.1 ; fallback manuel ci-dessous)
+   2. Sur chaque cible — enrôlement INTERACTIF depuis le hub (approbation
+      MANUELLE de l'opérateur, jamais auto) :
+        deploy/vc-add-target
+      (demande la cible + l'user ssh, copie + lance le bootstrap en pty — le
+       seed + le choix des sources au terminal — puis attend votre « o » ;
+       « r » rejette une demande obsolète et ré-enrôle ; fallback manuel
+       ci-dessous)
       Fallback manuel — le hub ne sert pas le bootstrap en https, d'où le scp :
         scp client/vigicortex-bootstrap.sh <user>@<cible>:~/vigicortex-bootstrap.sh
         ssh -t <user>@<cible> 'VIGICORTEX_HUB_IP=$HUB_IP bash ~/vigicortex-bootstrap.sh'

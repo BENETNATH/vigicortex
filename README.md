@@ -576,7 +576,6 @@ un cas normal.
   update-available ~100 % (1 artefact d'ID d'avis Debian) ; FP expliqués
   (lot kernel ST + vrais positifs du ST live).
 
-Spécification : [specs/2026-11-19-d25-native-cve-matcher.md](specs/2026-11-19-d25-native-cve-matcher.md).
 
 ### D26 — Alertes charge / mémoire / swap, cibles + hub (20 nov. 2026)
 - **Pourquoi** : la charge était collectée et rendue dans les rapports,
@@ -601,7 +600,6 @@ Spécification : [specs/2026-11-19-d25-native-cve-matcher.md](specs/2026-11-19-d
   tranché par la ligne `push:` de la veille) ; cible retirée (dossier
   absent) → levée.
 
-Spécification : [specs/2026-11-20-d26-load-mem-swap-alerts.md](specs/2026-11-20-d26-load-mem-swap-alerts.md).
 
 ### D27 — Contrat de mode 2770 sur le data-dir d'alertes (20 nov. 2026)
 - **Incident** : `data/alerts/` créé à la volée par les timers
@@ -619,7 +617,6 @@ Spécification : [specs/2026-11-20-d26-load-mem-swap-alerts.md](specs/2026-11-20
   call-sites : `gate._atomic_write` (heartbeat, pending, audit),
   `notify.save_state`, `disk_alert.save_state`.
 
-Spécification : [specs/2026-11-20-d27-alerts-dir-mode.md](specs/2026-11-20-d27-alerts-dir-mode.md).
 
 ### D28 — Compression du message CVE « une seule mise à jour » (20 nov. 2026)
 - **Pourquoi** : dans le cas d'une seule mise à jour massive (kernel
@@ -635,7 +632,6 @@ Spécification : [specs/2026-11-20-d27-alerts-dir-mode.md](specs/2026-11-20-d27-
 - **Portée** : seul le corps du message change — staging/gated/SLA/dedup
   inchangés.
 
-Spécification : [specs/2026-11-20-d28-cve-msg-single-package.md](specs/2026-11-20-d28-cve-msg-single-package.md).
 
 ### D29 — Remontée « reboot requis » : alerte santé + notable du rapport (20 nov. 2026)
 - **Pourquoi** : après un `apt upgrade` sans reboot (ex. nouveau kernel),
@@ -657,7 +653,6 @@ Spécification : [specs/2026-11-20-d28-cve-msg-single-package.md](specs/2026-11-
 - **Portée** : aucun changement client — le payload metrics pousse déjà
   `reboot_required` + `reboot_required_pkgs`.
 
-Spécification : [specs/2026-11-20-d29-reboot-required.md](specs/2026-11-20-d29-reboot-required.md).
 
 ### D30 — Canal ntfy.sh en fallback des alertes (20 nov. 2026)
 - **Pourquoi** : un seul canal de livraison (email) — si le SMTP sortant
@@ -674,7 +669,6 @@ Spécification : [specs/2026-11-20-d29-reboot-required.md](specs/2026-11-20-d29-
 - **Déploiement** : `NTFY_TOPIC=…` dans l'env opérateur (`VIGICORTEX_ENV_FILE`), puis
   `git pull && deploy` (hub-deploy.sh sync vers alert.env, 600).
 
-Spécification : [specs/2026-11-20-d30-ntfy-fallback.md](specs/2026-11-20-d30-ntfy-fallback.md).
 
 ### D31 — Probe active hub→cible (ICMP) croisée avec push (20 nov. 2026)
 - **Pourquoi** : sans probe active, la détection d'une cible down suit le
@@ -695,7 +689,6 @@ Spécification : [specs/2026-11-20-d30-ntfy-fallback.md](specs/2026-11-20-d30-nt
   monitor + prompt du job `vigicortex-watch`. Hash monitor stable
   (vérifié : aucun faux réveil sur 2 runs).
 
-Spécification : [specs/2026-11-20-d31-active-probe.md](specs/2026-11-20-d31-active-probe.md).
 
 ### D32 — Prévision de capacité disque (20 nov. 2026)
 - **Pourquoi** : l'alerte disque (85/95) est réactive — une partition qui
@@ -715,7 +708,6 @@ Spécification : [specs/2026-11-20-d31-active-probe.md](specs/2026-11-20-d31-act
   notifieur disque — D32 n'ajoute aucune alerte immédiate, seulement la
   prévision. Premiers ETAs exploitables après ~1 j d'histoire.
 
-Spécification : [specs/2026-11-20-d32-capacity-forecast.md](specs/2026-11-20-d32-capacity-forecast.md).
 
 ### D33 — Livraison email + ntfy en parallèle (20 nov. 2026)
 - **Pourquoi** : le repli conditionnel D30 ne se déclenche que si
@@ -732,7 +724,6 @@ Spécification : [specs/2026-11-20-d32-capacity-forecast.md](specs/2026-11-20-d3
 - **Effet** : chaque alerte arrive en doublon (email + push téléphone) —
   voulu : redundance contre la perte silencieuse.
 
-Spécification : [specs/2026-11-20-d33-parallel-delivery.md](specs/2026-11-20-d33-parallel-delivery.md).
 
 ### D34 — Installateur de shipper côté client `vc-install-shipper` (25 nov. 2026)
 - **Pourquoi** : incident diggy — cible à moitié enrôlée (copie scp manuelle
@@ -757,7 +748,6 @@ Spécification : [specs/2026-11-20-d33-parallel-delivery.md](specs/2026-11-20-d3
 - **Testé** : `client/test_alloy_install_flow.sh` — 8 scénarios d'acceptation
   en sandbox sans root (36 items).
 
-Spécification : [specs/2026-11-25-client-shipper-installer.md](specs/2026-11-25-client-shipper-installer.md).
 
 ## Arborescence du repo
 
@@ -767,10 +757,9 @@ vigicortex/
 ├── deploy/
 │   ├── README.md              ← runbook ops (déploiement, cibles, sécurité)
 │   ├── hub-deploy.sh          ← déploiement idempotent du hub
-│   ├── client-deploy.sh       ← enrôlement cible interactif + auto-approbation
+│   ├── vc-add-target          ← enrôlement cible interactif (approbation manuelle)
 │   ├── cable-ca.sh            ← recâblage CA des cibles (rotation CA, auto)
-│   ├── test_prereqs.sh
-│   ├── test_cable_ca.sh
+│   ├── test_*.sh              ← flux d'acceptation des scripts deploy
 │   └── systemd/               ← 20 unités hub (10 paires service/timer +
 │                                 path reconcile : enrollment,
 │                                 gateway-reconcile, digest, analyse, alert,
@@ -806,9 +795,7 @@ vigicortex/
 │   │                            pending_health.py + report-mail + tests
 │   └── sensors/               ← sensors-up.sh + test (Loki)
 ├── scripts/                   ← harness (review gate avant commit, hooks, tests)
-├── .github/                   ← CI (ci.yml + harness.yml)
-└── specs/                     ← spécifications + journal des décisions
-                                (historique, traçabilité)
+└── .github/                   ← CI (ci.yml + harness.yml)
 ```
 
 ## Tests

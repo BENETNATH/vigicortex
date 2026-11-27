@@ -39,9 +39,8 @@ fi
 # L'ancienne version redirigeait directement dans $ALLOY_HCL : une syntaxe
 # invalide dans log-sources.conf (ex. « my-app: » mal formé, « docker: »
 # interdit) cassait gen_alloy.py APRÈS avoir tronqué l'ancienne config
-# fonctionnelle — perte silencieuse de la shipper (contrat documenté dans
-# specs/2026-11-18-alloy-docker-sd.md : la config existante doit survivre
-# à une régénération en échec).
+# fonctionnelle — perte silencieuse de la shipper (contrat : la config
+# existante doit survivre à une régénération en échec).
 TMP_HCL="${ALLOY_HCL}.new.$$"
 trap 'rm -f "$TMP_HCL"' EXIT
 if python3 "$GEN" generate "$CONF" \

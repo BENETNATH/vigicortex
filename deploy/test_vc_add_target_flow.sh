@@ -459,7 +459,7 @@ cat > "$T/in_s1.json" <<'IN'
 [
  ["nom d'hôte ou IP", "cible-test\n"],
  ["IP lab du hub", "192.0.2.10\n"],
- ["user ssh de la cible", "\n"],
+ ["user ssh de la cible", "op\n"],
  ["seed gateway", "seed-TEST-xyz\n"],
  ["Installer Alloy", "o\n"],
  ["sources de logs", "n\n"],
@@ -531,7 +531,7 @@ cat > "$T/in_s5.json" <<'IN'
 [
  ["nom d'hôte ou IP", "cible-test\n"],
  ["IP lab du hub", "192.0.2.10\n"],
- ["user ssh de la cible", "\n"]
+ ["user ssh de la cible", "op\n"]
 ]
 IN
 run 5 "$T/in_s5.json"
@@ -556,7 +556,7 @@ cat > "$T/in_s6.json" <<'IN'
 [
  ["nom d'hôte ou IP", "cible-test\n"],
  ["IP lab du hub", "192.0.2.10\n"],
- ["user ssh de la cible", "\n"],
+ ["user ssh de la cible", "op\n"],
  ["seed gateway", "seed-TEST-xyz\n"],
  ["Installer Alloy", "o\n"],
  ["sources de logs", "n\n"],
@@ -576,7 +576,7 @@ cat > "$T/in_s7.json" <<'IN'
 [
  ["nom d'hôte ou IP", "cible-test\n"],
  ["IP lab du hub", "192.0.2.10\n"],
- ["user ssh de la cible", "\n"],
+ ["user ssh de la cible", "op\n"],
  ["seed gateway", "seed-TEST-xyz\n"],
  ["Installer Alloy", "o\n"],
  ["sources de logs", "n\n"],
@@ -596,14 +596,14 @@ export VCSH_HOSTNAME=unresolvable-host
 cat > "$T/in_s8.json" <<'IN'
 [
  ["nom d'hôte ou IP", "192.0.2.77\n"],
- ["user ssh de la cible", "\n"]
+ ["user ssh de la cible", "op\n"]
 ]
 IN
 run 8 "$T/in_s8.json"
 unset VCSH_HOSTNAME
 check "S8: exit 1 (nom lu non resolu → stop dur)" "1" "$RC_S"
 contains "S8: la verif DNS porte sur le nom lu" "unresolvable-host" "$T/s8/pty.out"
-contains "S8: hostname lu via le canal ssh" "petitdadm@192.0.2.77" "$T/s8/ssh_hosts.log"
+contains "S8: hostname lu via le canal ssh" "op@192.0.2.77" "$T/s8/ssh_hosts.log"
 
 # ---------------------- S9 : hygiene des secrets ------------------------
 state_init "$T/s9"
@@ -611,7 +611,7 @@ cat > "$T/in_s9.json" <<'IN'
 [
  ["nom d'hôte ou IP", "cible-test\n"],
  ["IP lab du hub", "192.0.2.10\n"],
- ["user ssh de la cible", "\n"],
+ ["user ssh de la cible", "op\n"],
  ["seed gateway", "seed-TEST-xyz\n"],
  ["Installer Alloy", "o\n"],
  ["sources de logs", "n\n"],
@@ -646,7 +646,7 @@ cat > "$T/in_s11.json" <<'IN'
 [
  ["nom d'hôte ou IP", "cible-test\n"],
  ["IP lab du hub", "192.0.2.10\n"],
- ["user ssh de la cible", "\n"],
+ ["user ssh de la cible", "op\n"],
  ["seed gateway", "seed-TEST-xyz\n"],
  ["approuver la demande", "o\n"]
 ]
@@ -666,7 +666,7 @@ cat > "$T/in_s12.json" <<'IN'
 [
  ["nom d'hôte ou IP", "cible-test\n"],
  ["IP lab du hub", "192.0.2.10\n"],
- ["user ssh de la cible", "\n"],
+ ["user ssh de la cible", "op\n"],
  ["seed gateway", "seed-TEST-xyz\n"],
  ["Installer Alloy", "o\n"],
  ["sources de logs", "n\n"],
@@ -695,7 +695,7 @@ cat > "$T/in_s13.json" <<'IN'
 [
  ["nom d'hôte ou IP", "cible-test\n"],
  ["IP lab du hub", "192.0.2.10\n"],
- ["user ssh de la cible", "\n"],
+ ["user ssh de la cible", "op\n"],
  ["seed gateway", "seed-TEST-xyz\n"],
  ["Installer Alloy", "o\n"],
  ["sources de logs", "n\n"],
@@ -740,7 +740,7 @@ cat > "$T/in_s15.json" <<'IN'
 [
  ["nom d'hôte ou IP", "cible-test\n"],
  ["IP lab du hub", "192.0.2.10\n"],
- ["user ssh de la cible", "\n"],
+ ["user ssh de la cible", "op\n"],
  ["seed gateway", "seed-TEST-xyz\n"],
  ["Installer Alloy", "o\n"],
  ["sources de logs", "n\n"],
@@ -768,7 +768,7 @@ cat > "$T/in_s19.json" <<'IN'
  ["nom d'hôte ou IP", "cible-test\n"],
  ["demande pending existante", "r\n"],
  ["IP lab du hub", "192.0.2.10\n"],
- ["user ssh de la cible", "\n"],
+ ["user ssh de la cible", "op\n"],
  ["seed gateway", "seed-TEST-xyz\n"],
  ["Installer Alloy", "o\n"],
  ["sources de logs", "n\n"],
@@ -790,7 +790,7 @@ cat > "$T/in_s17.json" <<'IN'
 [
  ["nom d'hôte ou IP", "cible-test\n"],
  ["IP lab du hub", "192.0.2.10\n"],
- ["user ssh de la cible", "\n"],
+ ["user ssh de la cible", "op\n"],
  ["seed gateway", "seed-TEST-xyz\n"],
  ["Installer Alloy", "o\n"],
  ["sources de logs", "n\n"],
@@ -810,7 +810,7 @@ cat > "$T/in_s18.json" <<'IN'
 [
  ["nom d'hôte ou IP", "cible-test\n"],
  ["IP lab du hub", "192.0.2.10\n"],
- ["user ssh de la cible", "\n"],
+ ["user ssh de la cible", "op\n"],
  ["seed gateway", "seed-TEST-xyz\n"],
  ["Installer Alloy", "o\n"],
  ["sources de logs", "n\n"],
@@ -829,7 +829,7 @@ cat > "$T/in_s16.json" <<'IN'
 [
  ["nom d'hôte ou IP", "cible-test\n"],
  ["IP lab du hub", "\n"],
- ["user ssh de la cible", "\n"],
+ ["user ssh de la cible", "op\n"],
  ["seed gateway", "seed-TEST-xyz\n"],
  ["Installer Alloy", "o\n"],
  ["sources de logs", "n\n"],
