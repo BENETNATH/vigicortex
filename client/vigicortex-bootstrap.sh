@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # VigiCortex — bootstrap one-shot d'une CIBLE (modèle push, sans scanner).
-# Revision client embarquée : 8013361 (repo BENETNATH/vigicortex)
+# Revision client embarquée : b2f8562 (repo BENETNATH/vigicortex)
 #
 # AUCUN GitHub / AUCUN OAuth sur la cible : le script embarque les fichiers
 # client (enroll, collect, alloy) et ne télécharge que le binaire PUBLIC
@@ -1049,7 +1049,8 @@ cat > "${CLIENT_DIR}/vigicortex-collect.sh" <<'WTBOOT_COLLECT_EOF'
 # Push model: this host authenticates with its bearer token and POSTs; the hub
 # never reaches in. Without a valid token the hub rejects the push (401).
 # CHAQUE flux part en UN POST /report (corps JSON {"type": <type>, "data": …})
-# : state, packages, disk, metrics, ports, containers. Côté hub, l'ingestion
+# : state, packages, disk, metrics, ports, containers, client. Côté hub,
+# l'ingestion
 # (hub/enrollment/enroll.py, route /report) stocke chaque type dans
 # data/<host>/<type>.latest.json (+ snapshot horodaté).
 set -euo pipefail
@@ -1363,6 +1364,22 @@ print(json.dumps({"containers": rows}))')"
     printf '{"host":"%s","containers":%s}' "$(json_escape "$HOSTNAME")" "$(printf '%s' "$ct_json" | "$PY" -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["containers"]))')" >"$ct_tmp"
     push_change_only "containers" "$ct_tmp" "containers" "$(fingerprint_of "$ct_tmp")"
     rm -f "$ct_tmp"
+  fi
+fi
+
+# --- client : version de l'arbre syncé (change-only) -------------------------
+# Ligne 1 de client-sync.state (posée par vigicortex-sync.sh) = le rev du
+# manifeste que le hub nous a servis. Le hub le compare à son propre rev
+# d'arbre (analyze.py : client_sync_section) — une dérive = cible non sur
+# l'arbre courante (sync cassé ou rollback manuel), visible dans le rapport
+# sans rien cURLer sur la cible.
+if [[ -f "$CONF_DIR/client-sync.state" ]]; then
+  client_rev="$(head -n1 "$CONF_DIR/client-sync.state" 2>/dev/null || true)"
+  if [[ -n "$client_rev" ]]; then
+    cl_tmp="$(mktemp)"
+    printf '{"host":"%s","client_rev":"%s"}' "$(json_escape "$HOSTNAME")" "$(json_escape "$client_rev")" >"$cl_tmp"
+    push_change_only "client" "$cl_tmp" "client" "$(fingerprint_of "$cl_tmp")"
+    rm -f "$cl_tmp"
   fi
 fi
 WTBOOT_COLLECT_EOF
@@ -2348,7 +2365,7 @@ log "publique du manifeste épinglée : ${CA_CONF_DIR}/client-manifest.pub (600)
 log "vérification d'intégrité des fichiers embarqués..."
 ( cd "${CLIENT_DIR}" && sha256sum --check --quiet - <<WTBOOT_CHECKSUMS
 e38086048b69c7a3277c332dc6b2a2b5dcbc9488a67a8d57b3182bb0073fe2fb  vigicortex-enroll.sh
-5141fa5aac38ce867bb0b8573ddccde0b85cb4f1dcbbf90ddc06058031ad719c  vigicortex-collect.sh
+4ba4203a6ae58eb0ddd76d4a2203f2d627a72a9327dfed4c8603ec91a3d9d06e  vigicortex-collect.sh
 72e15091f0851c7052242129b4dd0039473f2524d9fb0c372a47de67fa1d0367  vigicortex-collect.service
 50553a5d0d4ef915b1bca5a1573febdfc4d65473a0d4f75cb5d5e51498012678  vigicortex-collect.timer
 bfc180ed76b22383fe6a947f22590b945b6e562acbb7b06f11264f30ab5e785b  vigicortex-sync.sh
@@ -2362,7 +2379,7 @@ c20e67f9da1deffbe6c7d075411df18dbf81fda4039591fed09f9483b554a1cb  alloy/vigicort
 2b0348d7c49b09cf9eeb922e9215c579f211babb08b4935bdbacd5f3a1aaad1d  client-manifest.pub
 WTBOOT_CHECKSUMS
 ) || die "fichier(s) embarqué(s) altéré(s) — le script a mal été copié/collé : recopier tout le contenu (bash -n ne suffit pas à le détecter)"
-log "client déployé dans ${CLIENT_DIR} (rev 8013361, intégrité OK)"
+log "client déployé dans ${CLIENT_DIR} (rev b2f8562, intégrité OK)"
 
 # ------------------ 2. enrollment -------------------------------------------
 if [[ "${INSTALL_ALLOY}" == "1" ]] && ! command -v python3 >/dev/null 2>&1; then
