@@ -17,7 +17,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRIPT="$HERE/vc-add-target"
 [[ -f "$SCRIPT" ]] || { echo "KO - $SCRIPT absent"; exit 1; }
 
-NSCEN=18
+NSCEN=19
 pass=0; fail=0; skip=0
 summary() {
   echo "==== test_vc_add_target_flow: $pass passed, $fail failed, $skip skipped ===="
@@ -138,6 +138,26 @@ with open(os.path.join(d, "api.log"), "a") as f:
 def readf(name, default):
     p = os.path.join(d, name)
     return open(p, encoding="utf-8").read() if os.path.exists(p) else default
+# Décision PAR ROW (l'API réelle : /poll/<id> renvoie le status de CETTE row) —
+# une décision globale contaminerait la nouvelle session après
+# reject+ré-enrôlement (S16).
+def set_dec(eid, st):
+    p = os.path.join(d, "decision.json")
+    m = {}
+    if os.path.exists(p):
+        for ln in open(p, encoding="utf-8").read().splitlines():
+            if ": " in ln:
+                k, v = ln.split(": ", 1)
+                m[k.strip()] = v.strip()
+    m[eid] = st
+    open(p, "w", encoding="utf-8").write("\n".join("%s: %s" % kv for kv in m.items()) + "\n")
+def get_dec(eid):
+    p = os.path.join(d, "decision.json")
+    if os.path.exists(p):
+        for ln in open(p, encoding="utf-8").read().splitlines():
+            if ln.startswith(eid + ": "):
+                return ln.split(": ", 1)[1].strip()
+    return "pending"
 def finish(body, code):
     if out_file:
         open(out_file, "w", encoding="utf-8").write(body)
@@ -159,7 +179,7 @@ if path == "/pending":
 if path.startswith("/enroll/") and path.endswith("/approve"):
     # décision persistée (mot brut) : le sim bootstrap (côté cible) la lit
     # pour sortir de son wait_for_approval — comme le vrai /poll.
-    open(os.path.join(d, "decision.json"), "w", encoding="utf-8").write("approved\n")
+    set_dec(path.split("/")[2], "approved")
     finish(json.dumps({"id": path.split("/")[2], "status": "approved"}), 200)
 if path.startswith("/enroll/") and path.endswith("/reject"):
     # décision opérateur sur row PENDING (branche rejet [5])
@@ -167,7 +187,7 @@ if path.startswith("/enroll/") and path.endswith("/reject"):
         finish(json.dumps({"detail": "enrollment is approved, not pending"}), 409)
     if os.environ.get("VCAPI_REJECT_FAIL") == "1":
         finish(json.dumps({"detail": "internal error"}), 500)
-    open(os.path.join(d, "decision.json"), "w", encoding="utf-8").write("rejected\n")
+    set_dec(path.split("/")[2], "rejected")
     finish(json.dumps({"id": path.split("/")[2], "status": "rejected"}), 200)
 if path.startswith("/enroll/") and path.endswith("/revoke"):
     # throwaway uniquement : row APPROUVÉE (chemin [6], après vérification)
@@ -175,7 +195,7 @@ if path.startswith("/enroll/") and path.endswith("/revoke"):
         finish(json.dumps({"detail": "enrollment is approved, not pending"}), 409)
     if os.environ.get("VCAPI_REVOKE_FAIL") == "1":
         finish(json.dumps({"detail": "internal error"}), 500)
-    open(os.path.join(d, "decision.json"), "w", encoding="utf-8").write("revoked\n")
+    set_dec(path.split("/")[2], "revoked")
     finish(json.dumps({"id": path.split("/")[2], "status": "revoked"}), 200)
 if path.startswith("/enroll/") and path.endswith("/status"):
     # forme réelle (enroll.py) : une row approved embarque token + log_user
@@ -195,7 +215,7 @@ if path.startswith("/enroll/") and path.endswith("/poll"):
     if isinstance(rows, dict):
         rows = rows.get("pending", [])
     row = next((r for r in rows if r.get("id") == path.split("/")[2]), {})
-    st = readf("decision.json", "pending").strip() or "pending"
+    st = get_dec(path.split("/")[2])
     body = {"id": row.get("id", path.split("/")[2]), "hostname": row.get("hostname", ""), "status": st}
     if st == "approved":
         body["token"] = "tok-sim-abc123"
@@ -389,7 +409,9 @@ printf '[vc-bootstrap] Enrolled as pend-from-sim — waiting for operator approv
 # timeout + exit 1 (comme le vrai bootstrap).
 for i in $(seq 1 150); do
   if [[ -f "${VCST_DIR:?}/decision.json" ]]; then
-    st="$(head -n1 "${VCST_DIR:?}/decision.json")"
+    # décision par row : la row de CETTE session (pend-from-sim) — une
+    # décision sur une autre row (ex. reject de l'ancienne, S16) ne compte pas.
+    st="$(grep -m1 '^pend-from-sim: ' "${VCST_DIR:?}/decision.json" 2>/dev/null | sed 's/^pend-from-sim: //')"
     case "$st" in
       approved)
         printf '[vc-bootstrap] Approved. Token + identité log propre reçus (vc-%s).\n' "${VCSH_ENROLL_HOSTNAME:-cible-test}"
@@ -491,7 +513,7 @@ printf '[{"id": "pend-id-42", "hostname": "cible-test", "ip": "192.0.2.50", "os_
 cat > "$T/in_s4.json" <<'IN'
 [
  ["nom d'hôte ou IP", "cible-test\n"],
- ["approuver la demande existante", "o\n"],
+ ["demande pending existante", "o\n"],
  ["approuver la demande", "o\n"],
  ["révoquer cette cible maintenant", "n\n"]
 ]
@@ -694,20 +716,20 @@ assert_cacert "S13: tout appel 8790 porte --cacert <CA hub>" "$T/s13"
 
 # ------ S14 : row pending existante — opérateur refuse (stop dur) ---------
 # La garde du [1] doit TROUVER la row (forme réelle {"pending": [...]}) et,
-# face au refus, stopper dur « cycle reject/refaire » : jamais une 2e row
-# pending créée en silence.
+# face à une réponse autre que o/r, stopper dur : jamais une 2e row pending
+# créée en silence, jamais un reject muet.
 state_init "$T/s14"
 printf '[{"id": "pend-id-42", "hostname": "cible-test", "ip": "192.0.2.50", "os_info": {"dist": "Debian 12"}}]\n' > "$T/s14/pending.json"
 cat > "$T/in_s14.json" <<'IN'
 [
  ["nom d'hôte ou IP", "cible-test\n"],
- ["approuver la demande existante", "n\n"]
+ ["demande pending existante", "n\n"]
 ]
 IN
 run 14 "$T/in_s14.json"
 check "S14: exit 1 (refus d'approbation de la row existante = stop dur)" "1" "$RC_S"
 contains "S14: garde [1] a trouvé la row pending existante" "demande pending existante" "$T/s14/pty.out"
-contains "S14: die cycle reject/refaire" "cycle reject/refaire" "$T/s14/pty.out"
+contains "S14: die strict (répondre o ou r)" "répondre o (approuver) ou r (rejeter + ré-enrôler)" "$T/s14/pty.out"
 check "S14: zero mutation (seuls des GET, aucun POST)" "0" "$(grep_count "$T/s14/api.log" 'POST')"
 
 # ------------------- S15 : throwaway [6] (revoke + rm) --------------------
@@ -732,6 +754,35 @@ contains "S15: POST /revoke sur la row approved" "POST /enroll/pend-from-sim/rev
 contains "S15: bootstrap transitoire retiré de la cible" "rm -f.*vigicortex-bootstrap" "$T/s15/ssh_argv.log"
 contains "S15: confirmation throwaway" "cible révoquée (throwaway)" "$T/s15/pty.out"
 assert_cacert "S15: tout appel 8790 porte --cacert <CA hub>" "$T/s15"
+
+# -------- S19 : row pending existante — r=rejeter puis ré-enrôler ---------
+# La row existante est OBSOLÈTE (ex. rotation CA depuis son enrôlement : la
+# cible pinne l'ancienne CA — l'approbation laisserait un target mort). Le
+# chemin r rejette la row (2xx requis, jamais annoncé sur autre chose) puis
+# poursuit le ré-enrôlement neuf : bootstrap CA courante, approbation de la
+# NOUVELLE row seulement.
+state_init "$T/s19"
+printf '[{"id": "pend-id-42", "hostname": "cible-test", "ip": "192.0.2.50", "os_info": {"dist": "Debian 12"}}]\n' > "$T/s19/pending.json"
+cat > "$T/in_s19.json" <<'IN'
+[
+ ["nom d'hôte ou IP", "cible-test\n"],
+ ["demande pending existante", "r\n"],
+ ["IP lab du hub", "192.0.2.10\n"],
+ ["user ssh de la cible", "\n"],
+ ["seed gateway", "seed-TEST-xyz\n"],
+ ["Installer Alloy", "o\n"],
+ ["sources de logs", "n\n"],
+ ["approuver la demande", "o\n"],
+ ["révoquer cette cible maintenant", "n\n"]
+]
+IN
+run 19 "$T/in_s19.json"
+check "S19: exit 0 (reject + ré-enrôlement neuf)" "0" "$RC_S"
+contains "S19: POST /reject posé sur la row EXISTANTE" "POST /enroll/pend-id-42/reject" "$T/s19/api.log"
+contains "S19: confirmation reject dans la sortie" "demande existante rejetée (id pend-id-42)" "$T/s19/pty.out"
+contains "S19: la row NOUVELLE approuvée" "POST /enroll/pend-from-sim/approve" "$T/s19/api.log"
+not_contains "S19: l'ancienne row jamais approuvée" "POST /enroll/pend-id-42/approve" "$T/s19/api.log"
+assert_cacert "S19: tout appel 8790 porte --cacert <CA hub>" "$T/s19"
 
 # ------- S17 : rejet propre (2xx) — la session est informée ---------------
 state_init "$T/s17"

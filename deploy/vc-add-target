@@ -190,11 +190,25 @@ PEND="$(api GET /pending || die "API enrollment injoignable (GET /pending) — s
 PEND_ID="$(row_id_by_hostname "$PEND" "$TARGET_NAME")"
 if [[ -n "$PEND_ID" ]]; then
   log "demande pending existante pour « $TARGET_NAME » (id $PEND_ID)"
-  ask "approuver la demande existante au lieu de ré-enrôler ?" "N"
+  ask "demande pending existante : o=approuver, r=rejeter puis ré-enrôler" "N"
   if [[ "$REPLY" =~ ^[oO] ]]; then
     PENDING_ID="$PEND_ID"
+  elif [[ "$REPLY" =~ ^[rR] ]]; then
+    # pending obsolète (ex. rotation CA depuis son enrôlement : la cible pinne
+    # l'ancienne CA — l'approbation laisserait un target mort) : rejeter pour
+    # libérer le hostname, le ré-enrôlement neuf (bootstrap CA courante) suit.
+    rc=0
+    resp="$(curl -s -w '\n%{http_code}' --cacert "$CA" -X POST -H "@$HDR" "$ENROLL/enroll/$PEND_ID/reject" || rc=$?)"
+    http="${resp##*$'\n'}"
+    if [[ "$http" == "409" ]]; then
+      log "row plus pending (reject → 409) — hostname libre, ré-enrôlement neuf"
+    elif [[ "$rc" -ne 0 || ! "$http" =~ ^2[0-9][0-9]$ ]]; then
+      die "reject a échoué (HTTP ${http:-réseau}) — trancher par GET /enroll/$PEND_ID/status"
+    else
+      log "demande existante rejetée (id $PEND_ID) — ré-enrôlement neuf"
+    fi
   else
-    die "stop : ré-enrôler un hostname ayant déjà une row pending = cycle reject/refaire — traiter la row pending (approuver/rejeter) d'abord, puis relancer."
+    die "stop : répondre o (approuver) ou r (rejeter + ré-enrôler) — traiter la row pending d'abord."
   fi
 fi
 if ip_collision "$INV" "$TARGET_IP" "$TARGET_NAME"; then
