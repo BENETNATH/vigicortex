@@ -223,7 +223,8 @@ if [[ ! -f "$TLS_DIR/vc-ca.key" || ! -f "$TLS_DIR/vc-hub.key" ]] \
   mkdir -p "$TLS_DIR"
   openssl req -x509 -newkey rsa:4096 -nodes -days 3650 \
     -keyout "$TLS_DIR/vc-ca.key" -out "$TLS_DIR/vc-ca.crt" \
-    -subj "/CN=VigiCortex Lab CA" >/dev/null 2>&1
+    -subj "/CN=VigiCortex Lab CA" \
+    -addext "keyUsage=critical,keyCertSign" >/dev/null 2>&1
   openssl req -newkey rsa:2048 -nodes \
     -keyout "$TLS_DIR/vc-hub.key" -out "$TLS_DIR/vc-hub.csr" \
     -subj "/CN=$HUB_HOST" >/dev/null 2>&1

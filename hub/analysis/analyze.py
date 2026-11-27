@@ -34,10 +34,8 @@ import json
 import os
 import re
 import shutil
-import ssl
 import subprocess
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
@@ -407,25 +405,79 @@ def hub_section(probe, parse_df, disk_alerts, data_dir, now) -> dict:
 
 
 def _default_probe(url: str):
-    # Canal enrollment en TLS (audit HAUT-3) : https exige le CA du hub
-    # (VIGICORTEX_TLS_CA, défaut /opt/vigicortex/hub/tls/vc-ca.crt — généré
-    # par deploy/hub-deploy.sh). Jamais d'insecure context.
-    ctx = None
+    # MÊME canal que le collecteur des cibles (curl, CA épinglée) : Python
+    # ssl exige keyCertSign sur les CA, une CA générée par openssl req -x509
+    # sans addext le porte seulement depuis la rotation 27/11 — urllib
+    # signalerait un faux error pendant tout l'intervalle, alors que les
+    # cibles (curl) poussent normalement. Fail-closed : https sans CA
+    # épinglée = échec explicite (jamais d'insecure context).
+    ca = os.environ.get("VIGICORTEX_TLS_CA",
+                        "/opt/vigicortex/hub/tls/vc-ca.crt")
+    # Pas de -f : un 401 est un CODE À RENVOYER (état sain de la gateway),
+    # pas une erreur ; sans -f, curl sort 0 sur tout HTTP et ≠0 seulement
+    # sur échec transport/TLS (l'équivalent du URLError d'avant).
+    args = ["curl", "-sS", "-o", os.devnull, "-w", "%{http_code}",
+            "--max-time", "5"]
     if url.startswith("https://"):
-        ctx = ssl.create_default_context(
-            cafile=os.environ.get("VIGICORTEX_TLS_CA",
-                                  "/opt/vigicortex/hub/tls/vc-ca.crt"))
+        if not os.path.isfile(ca):
+            raise OSError(f"CA épinglée absente ({ca}) — TLS non vérifiable")
+        args += ["--cacert", ca]
+    args.append(url)
     try:
-        with urllib.request.urlopen(url, timeout=5, context=ctx) as r:
-            return r.status, ""
-    except urllib.error.HTTPError as e:
-        return e.code, str(e)
+        r = subprocess.run(args, capture_output=True, text=True, timeout=10)
+    except subprocess.TimeoutExpired as e:
+        raise OSError("probe timeout") from e
+    if r.returncode != 0:
+        raise OSError("probe: " + (r.stderr.strip() or f"curl exit {r.returncode}"))
+    code = r.stdout.strip()
+    if not code.isdigit():
+        raise OSError(f"probe: http_code inanalysable ({code!r})")
+    return int(code), ""
 
 
 # ------------------------------------------------------------ assemblage ----
+def client_sync_section(host_dir: str, current_rev: str | None) -> dict:
+    """Versioning de l'arbre client : le rev poussé par la cible
+    (client.latest.json, copié de la ligne 1 de son client-sync.state)
+    comparé au rev courant de l'arbre servie par le hub (même calcul
+    qu'enroll._client_rev — fonctions pures dans client_tree.py). Drift = cible non sur l'arbre courante
+    (sync cassé, rollback manuel client-lastgood, ou arbre hub modifié
+    sans que le pull ait eu le temps de passer)."""
+    data = _read_json(os.path.join(host_dir, "client.latest.json")) or {}
+    rev = data.get("client_rev")
+    if not current_rev:
+        return {"rev": rev, "current": None, "status": "unknown"}
+    if not rev:
+        return {"rev": None, "current": current_rev, "status": "absent"}
+    return {"rev": rev, "current": current_rev,
+            "status": "ok" if rev == current_rev else "drift"}
+
+
+def _current_client_rev() -> str | None:
+    """Rev de l'arbre client servi par ce hub (mêmes fonctions pures que
+    l'enrôlement : client_tree._client_tree + _client_rev). None si
+    l'arbre est absent ou non calculable — la section passe alors en
+    « unknown », jamais en faux ok."""
+    try:
+        enr = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           "..", "enrollment")
+        import sys as _sys
+        if enr not in _sys.path:
+            _sys.path.insert(0, enr)
+        from client_tree import _client_rev, _client_tree  # noqa: E402
+        client_dir = os.environ.get("VIGICORTEX_CLIENT_DIR",
+                                    "/opt/vigicortex/client")
+        if os.path.isdir(client_dir):
+            return _client_rev(_client_tree(client_dir))
+    except Exception:
+        pass
+    return None
+
+
 def build_report(data_dir: str, now_ns: int, now_ts: float,
                  query_count=None, query_lines=None, probe=None) -> dict:
     hosts = {}
+    current_rev = _current_client_rev()
     for name in sorted(os.listdir(data_dir)):
         if not is_target_dir(name) or not os.path.isdir(os.path.join(data_dir, name)):
             continue
@@ -433,6 +485,8 @@ def build_report(data_dir: str, now_ns: int, now_ts: float,
             "cve": cve_section(os.path.join(data_dir, name)),
             "freshness": freshness_section(os.path.join(data_dir, name), now_ts),
             "logs": log_section(name, query_count, query_lines),
+            "client_sync": client_sync_section(
+                os.path.join(data_dir, name), current_rev),
         }
     # Import du parseur de disques du digest (même règle pseudo-FS).
     try:
@@ -503,6 +557,12 @@ def render_summary(report: dict, diff: dict | None) -> str:
         f = d.get("freshness", {})
         ages = " ".join(f"{k}={v.get('age_hours')}h" for k, v in f.items() if v)
         lines.append(f"  fraîcheur (dernier changement): {ages}")
+        cs = d.get("client_sync", {})
+        if cs.get("status") not in (None, "ok"):
+            lines.append(
+                f"  tree client: {cs.get('status')} "
+                f"(cible={str(cs.get('rev'))[:12]} "
+                f"hub={str(cs.get('current'))[:12]})")
         sigs = d.get("logs", {}).get("signals", [])
         non_zero = [f"{s.get('key')}={s.get('count_24h')}({s.get('verdict')})"
                     for s in sigs if s.get("count_24h")]

@@ -18,7 +18,8 @@
 # Push model: this host authenticates with its bearer token and POSTs; the hub
 # never reaches in. Without a valid token the hub rejects the push (401).
 # CHAQUE flux part en UN POST /report (corps JSON {"type": <type>, "data": …})
-# : state, packages, disk, metrics, ports, containers. Côté hub, l'ingestion
+# : state, packages, disk, metrics, ports, containers, client. Côté hub,
+# l'ingestion
 # (hub/enrollment/enroll.py, route /report) stocke chaque type dans
 # data/<host>/<type>.latest.json (+ snapshot horodaté).
 set -euo pipefail
@@ -332,5 +333,21 @@ print(json.dumps({"containers": rows}))')"
     printf '{"host":"%s","containers":%s}' "$(json_escape "$HOSTNAME")" "$(printf '%s' "$ct_json" | "$PY" -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["containers"]))')" >"$ct_tmp"
     push_change_only "containers" "$ct_tmp" "containers" "$(fingerprint_of "$ct_tmp")"
     rm -f "$ct_tmp"
+  fi
+fi
+
+# --- client : version de l'arbre syncé (change-only) -------------------------
+# Ligne 1 de client-sync.state (posée par vigicortex-sync.sh) = le rev du
+# manifeste que le hub nous a servis. Le hub le compare à son propre rev
+# d'arbre (analyze.py : client_sync_section) — une dérive = cible non sur
+# l'arbre courante (sync cassé ou rollback manuel), visible dans le rapport
+# sans rien cURLer sur la cible.
+if [[ -f "$CONF_DIR/client-sync.state" ]]; then
+  client_rev="$(head -n1 "$CONF_DIR/client-sync.state" 2>/dev/null || true)"
+  if [[ -n "$client_rev" ]]; then
+    cl_tmp="$(mktemp)"
+    printf '{"host":"%s","client_rev":"%s"}' "$(json_escape "$HOSTNAME")" "$(json_escape "$client_rev")" >"$cl_tmp"
+    push_change_only "client" "$cl_tmp" "client" "$(fingerprint_of "$cl_tmp")"
+    rm -f "$cl_tmp"
   fi
 fi

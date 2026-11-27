@@ -416,3 +416,81 @@ def test_hub_section_vulns_data_missing(tmp_path):
     assert ages["debian-st"] == 1.0
     assert ages["ubuntu-noble"] is None
     assert set(ages) == {"debian-st", "ubuntu-focal", "ubuntu-jammy", "ubuntu-noble"}
+
+
+# ------------------------------------------------------------ client sync ----
+def test_client_sync_section(tmp_path):
+    """Le rev poussé par la cible (client.latest.json) vs le rev de l'arbre
+    servie : ok / drift / absent / unknown."""
+    host = tmp_path / "serv-test"
+    host.mkdir()
+
+    def push(rev):
+        (host / "client.latest.json").write_text(
+            json.dumps({"host": "serv-test", "client_rev": rev}))
+
+    push("abc")
+    assert analyze.client_sync_section(str(host), "abc")["status"] == "ok"
+    s = analyze.client_sync_section(str(host), "def")
+    assert s["status"] == "drift" and s["rev"] == "abc" and s["current"] == "def"
+    (host / "client.latest.json").unlink()
+    s = analyze.client_sync_section(str(host), "abc")
+    assert s["status"] == "absent" and s["rev"] is None
+    assert analyze.client_sync_section(str(host), None)["status"] == "unknown"
+
+
+def test_render_summary_client_drift(tmp_path):
+    def _rep(cs):
+        return {
+            "hosts": {"serv-x": {
+                "cve": {"status": "ok", "unique_cves": 0, "severity_counts": {},
+                        "class_counts": {},
+                        "update_available": {"count": 0, "top_packages": {}}},
+                "freshness": {},
+                "logs": {"status": "ok", "signals": []},
+                "client_sync": cs,
+            }},
+        }
+    s = analyze.render_summary(
+        _rep({"rev": "aa", "current": "bb", "status": "drift"}), None)
+    assert "tree client: drift" in s and "cible=aa" in s and "hub=bb" in s
+    # silence quand c'est sain
+    assert "tree client" not in analyze.render_summary(
+        _rep({"rev": "bb", "current": "bb", "status": "ok"}), None)
+
+
+def test_current_client_rev(tmp_path, monkeypatch):
+    """Le rev calculé par l'analyzeur == celui des fonctions pures de
+    l'arbre (aucun écart possible entre le manifeste servi et la
+    comparaison du rapport)."""
+    tree = tmp_path / "client"
+    tree.mkdir()
+    (tree / "script.sh").write_text("#!/bin/sh\ntrue\n")
+    (tree / "test_x.py").write_text("x = 1\n")  # exclu du manifeste
+    monkeypatch.setenv("VIGICORTEX_CLIENT_DIR", str(tree))
+    import sys as _sys
+    _sys.path.insert(0, os.path.join(os.path.dirname(analyze.__file__),
+                                     "..", "enrollment"))
+    import client_tree
+    want = client_tree._client_rev(client_tree._client_tree(str(tree)))
+    assert analyze._current_client_rev() == want
+    assert want is not None and "test_x.py" not in client_tree._client_tree(str(tree))
+
+
+def test_client_tree_import_no_side_effects(tmp_path):
+    """L'import du module pures (le chemin que prend l'unité analyze,
+    sandbox en lecture seule) ne crée AUCUN fichier dans le CWD — c'est
+    l'effet de bord de l'import d'enroll (base SQLite) qui justifiait
+    l'extraction."""
+    import sys as _sys
+    _sys.path.insert(0, os.path.join(os.path.dirname(analyze.__file__),
+                                     "..", "enrollment"))
+    old_cwd = os.getcwd()
+    os.chdir(tmp_path)
+    try:
+        import importlib
+        import client_tree
+        importlib.reload(client_tree)
+        assert list(tmp_path.iterdir()) == []
+    finally:
+        os.chdir(old_cwd)
