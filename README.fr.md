@@ -29,6 +29,7 @@ Hub = un processus Python + SQLite. Client = un seul fichier Python, sans dépen
 
 ```bash
 git clone -b v2 <url-du-dépôt> vigicortex && cd vigicortex
+sudo ./deploy/install-hub.sh --preflight   # vérifie espace disque, mémoire, ports, systemd, restes v1
 sudo ./deploy/install-hub.sh            # crée l'utilisateur, le service, demande le mot de passe du portail
 sudoedit /etc/vigicortex/hub.env        # VC_PUBLIC_URL, notifications (ntfy, mail, webhook)
 sudo systemctl restart vigicortex-hub
@@ -48,6 +49,15 @@ Jeton pour déployer les clients : `sudo vigicortex-hub token --label deploy --s
 export VC_ADMIN_URL=https://hub-admin.example.org VC_ADMIN_TOKEN=vca_... VC_INGEST_URL=https://hub.example.org
 client/vc-deploy install --hosts-file hosts.txt --ask-pass
 ```
+
+Avant toute installation, une **vérification préalable** tourne sur chaque machine, sans rien
+modifier et sans consommer de code d'enrôlement : Python ≥ 3.8, Debian/Ubuntu, systemd,
+**espace libre (≥ 5 Mo) et test d'écriture réel** sur chaque emplacement d'installation, restes de
+la v1, syntaxe des options, accès au hub en TLS depuis la machine, décalage d'horloge. Le
+répertoire temporaire d'envoi est choisi parmi `/tmp`, `/var/tmp`, `/dev/shm` selon la place libre.
+Si un point bloque, rien n'est installé. L'installation n'affiche `OK` qu'une fois le premier
+rapport accepté par le hub. `vc-deploy preflight --hosts-file hosts.txt --ask-pass` lance
+uniquement ces vérifications.
 
 Le mot de passe SSH/sudo est demandé **une seule fois** pour toute la liste. Autres commandes :
 `check`, `status`, `run`, `upgrade`, `uninstall`, `cleanup-v1 [--apply]`, `setup-key`

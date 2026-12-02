@@ -66,10 +66,17 @@ def upgrade() -> int:
         if subprocess.run(["/usr/bin/python3", "-m", "py_compile", ap], stderr=subprocess.DEVNULL).returncode:
             sys.stderr.write("agent does not compile\n")
             return 4
-        shutil.copyfile(ap, AGENT + ".new")
-        os.chmod(AGENT + ".new", 0o755)
-        os.chown(AGENT + ".new", 0, 0)
-        os.replace(AGENT + ".new", AGENT)
+        try:   # a full disk must never leave a truncated agent: the swap happens only after a full copy
+            shutil.copyfile(ap, AGENT + ".new")
+            os.chmod(AGENT + ".new", 0o755)
+            os.chown(AGENT + ".new", 0, 0)
+            shutil.copy2(AGENT, AGENT + ".prev")
+            os.replace(AGENT + ".new", AGENT)
+        except OSError as e:
+            if os.path.exists(AGENT + ".new"):
+                os.unlink(AGENT + ".new")
+            sys.stderr.write("upgrade aborted, previous agent kept: %s\n" % e)
+            return 5
     subprocess.call(["systemctl", "start", "--no-block", "vigicortex-agent.service"])
     print("agent upgraded")
     return 0

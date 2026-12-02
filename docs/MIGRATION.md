@@ -53,6 +53,7 @@ Options: `--keep-data` (keep `/opt/vigicortex/hub/data` and the Loki volume), `-
 ## 3. Install the v2 hub
 
 ```bash
+sudo ./deploy/install-hub.sh --preflight   # disk, memory, ports, systemd, v1 leftovers: changes nothing
 sudo ./deploy/install-hub.sh
 sudoedit /etc/vigicortex/hub.env      # VC_PUBLIC_URL, notifications (copy from operator.env)
 sudo systemctl restart vigicortex-hub
@@ -70,8 +71,13 @@ From your workstation:
 
 ```bash
 export VC_ADMIN_URL=https://hub-admin.example.org VC_ADMIN_TOKEN=vca_... VC_INGEST_URL=https://hub.example.org
+client/vc-deploy preflight --hosts-file hosts.txt --ask-pass   # every host checked, nothing changed
 client/vc-deploy install --hosts-file hosts.txt --ask-pass [--docker-endpoint http://127.0.0.1:2375]
 ```
+
+The preflight blocks a host that still has v1 leftovers, lacks free space or cannot reach the
+hub; fix what it reports and run it again. `install` repeats the preflight and only reports `OK`
+once the host's first report has been accepted by the hub.
 
 Re-declare the application logs you had in v1 (`log-sources.conf`) as custom sources:
 `--log name:file:/var/log/app/*.log` at install, or `vc-agent logs add` on the client.

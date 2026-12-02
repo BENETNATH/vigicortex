@@ -8,7 +8,8 @@ downloaded from the hub.
 
   export VC_ADMIN_URL=https://hub-admin.example.org   VC_ADMIN_TOKEN=vca_...   (admin-scope token)
   export VC_INGEST_URL=https://hub.example.org        VC_CA=/path/to/ca.pem    (optional pin)
-  vc-deploy install --hosts-file hosts.txt --ask-pass
+  vc-deploy preflight --hosts-file hosts.txt --ask-pass     checks every host, changes nothing
+  vc-deploy install --hosts-file hosts.txt --ask-pass       preflight + enroll + first report verified
   vc-deploy cleanup-v1 --hosts-file hosts.txt --ask-pass [--apply]     remove VigiCortex v1 from clients
 
 hosts.txt: one `[user@]host[:port]` per line, `#` comments. With --ask-pass you type the SSH/sudo
@@ -41,6 +42,7 @@ DEPLOY_KEY = os.path.join(KEY_DIR, "deploy_ed25519")
 SIGN_KEY = os.path.join(KEY_DIR, "sign_ed25519")
 HOST_RE = re.compile(r"^(?:([A-Za-z0-9._-]{1,32})@)?([A-Za-z0-9._-]{1,253}|\[[0-9A-Fa-f:]+\])(?::(\d{1,5}))?$")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
+REMOTE_TMP_KB = 2048        # agent + CA + code are < 200 KB
 print_lock = threading.Lock()
 
 
@@ -143,12 +145,31 @@ def admin_enroll_code(url: str, token: str, label: str, ttl: int, ca: str) -> st
     return code
 
 
+def admin_check(url: str, token: str, ca: str) -> None:
+    from urllib.parse import urlparse
+    u = urlparse(url)
+    if u.scheme != "https" and not (u.scheme == "http" and u.hostname in ("127.0.0.1", "::1", "localhost")):
+        raise RuntimeError("admin URL must be https://")
+    ctx = (ssl.create_default_context(cafile=ca) if ca else ssl.create_default_context()) if u.scheme == "https" else None
+    req = urllib.request.Request(url.rstrip("/") + "/api/v1/status", headers={"Authorization": "Bearer " + token})
+    try:
+        with urllib.request.urlopen(req, timeout=20, context=ctx) as r:
+            r.read(65536)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError("HTTP %d (%s)" % (e.code, "bad or revoked token" if e.code in (401, 403) else "error"))
+
+
 def upload_dir(r: Remote, files: dict) -> str:
     """Create a private temp dir on the host and copy small files into it. Returns its path."""
-    p = r.run("umask 077; mktemp -d /tmp/vc-deploy.XXXXXX")
+    # first of /tmp, /var/tmp, /dev/shm with enough free space (small /tmp tmpfs or a full / are common)
+    p = r.run("umask 077; for t in /tmp /var/tmp /dev/shm; do "
+              "a=$(df -Pk \"$t\" 2>/dev/null | awk 'NR==2 {print $4}'); "
+              "[ \"${a:-0}\" -ge %d ] && d=$(mktemp -d \"$t/vc-deploy.XXXXXX\" 2>/dev/null) && echo \"$d\" && exit 0; "
+              "echo \"$t: ${a:-?} KB free\" >&2; done; exit 1" % REMOTE_TMP_KB)
     d = p.stdout.decode().strip()
-    if p.returncode != 0 or not re.match(r"^/tmp/vc-deploy\.[A-Za-z0-9]{6}$", d):
-        raise RuntimeError("cannot create remote temp dir: %s" % p.stderr.decode(errors="replace").strip()[:200])
+    if p.returncode != 0 or not re.match(r"^/(tmp|var/tmp|dev/shm)/vc-deploy\.[A-Za-z0-9]{6}$", d):
+        raise RuntimeError("no writable temp dir with %d KB free (%s)" % (
+            REMOTE_TMP_KB, p.stderr.decode(errors="replace").strip().replace("\n", ", ")[:200]))
     for name, data in files.items():
         q = r.run("umask 077; cat > %s/%s" % (d, name), data)
         if q.returncode != 0:
@@ -156,44 +177,65 @@ def upload_dir(r: Remote, files: dict) -> str:
     return d
 
 
+def explain(p: subprocess.CompletedProcess) -> str:
+    """Last meaningful line of a remote command, with clear wording for the usual failures."""
+    text = (p.stdout + p.stderr).decode(errors="replace")
+    if p.returncode == 127 or "python3: not found" in text or "python3: command not found" in text:
+        return "python3 is not installed on this host"
+    if re.search(r"incorrect password|Sorry, try again|a password is required|not in the sudoers|"
+                 r"may not run sudo", text):
+        return "sudo refused (wrong password, or this user may not use sudo)"
+    lines = [ln for ln in text.strip().splitlines() if ln.strip()]
+    return lines[-1][:200] if lines else "exit code %d" % p.returncode
+
+
 def install_one(h: dict, creds: Credentials, args) -> bool:
+    """preflight (changes nothing) -> only then ask the hub for a code -> install -> first report verified."""
     r = Remote(h, creds, args)
     name_p = r.run("hostname")
     name = name_p.stdout.decode().strip().split(".")[0]
     if name_p.returncode != 0 or not NAME_RE.match(name):
-        say(r.label, "FAILED cannot log in or read hostname: %s" % name_p.stderr.decode(errors="replace").strip()[:200])
+        say(r.label, "FAILED cannot log in or read hostname: %s" % explain(name_p))
         return False
-    agent_cmd = ["python3", "{d}/vc-agent", args.mode, "--hub", args.hub_url]
-    if args.mode == "install":
-        agent_cmd += ["--code-file", "{d}/code", "--ca-file", "{d}/ca.pem"] if args.ca else ["--code-file", "{d}/code"]
-        if args.docker:
-            agent_cmd.append("--docker")
-        if args.docker_endpoint:
-            agent_cmd += ["--docker-endpoint", args.docker_endpoint]
-        for spec in args.log or []:
-            agent_cmd += ["--log", spec]
-    if args.dry_run:
-        say(r.label, "DRY-RUN would enroll as '%s' and run: %s" % (name, " ".join(agent_cmd)))
-        return True
+    common = ["--hub", args.hub_url] + (["--ca-file", "{d}/ca.pem"] if args.ca else [])
+    if args.docker:
+        common.append("--docker")
+    if args.docker_endpoint:
+        common += ["--docker-endpoint", args.docker_endpoint]
+    for spec in args.log or []:
+        common += ["--log", spec]
     files = {"vc-agent": open(AGENT_FILE, "rb").read()}
+    if args.ca:
+        files["ca.pem"] = open(args.ca, "rb").read()
+    d = upload_dir(r, files)
     try:
-        if args.mode == "install":
-            files["code"] = (admin_enroll_code(args.admin_url, args.admin_token, name, 15, args.ca) + "\n").encode()
-            if args.ca:
-                files["ca.pem"] = open(args.ca, "rb").read()
-        d = upload_dir(r, files)
-        try:
-            cmd = " ".join(shlex.quote(a.replace("{d}", d)) for a in agent_cmd)
-            p = r.sudo(cmd)
-        finally:
-            r.run("rm -rf %s" % shlex.quote(d))
-    except (RuntimeError, urllib.error.URLError, OSError, ssl.SSLError, subprocess.TimeoutExpired) as e:
-        say(r.label, "FAILED %s" % e)
-        return False
-    ok = p.returncode == 0
-    tail = (p.stdout + p.stderr).decode(errors="replace").strip().splitlines()[-1:] or [""]
-    say(r.label, ("OK  enrolled as '%s'" % name) if ok else "FAILED %s" % tail[0][:200])
-    return ok
+        def agent(verb, extra=()):
+            return r.sudo(" ".join(shlex.quote(x.replace("{d}", d))
+                                   for x in ["python3", "{d}/vc-agent", verb] + common + list(extra)))
+        pre = agent("preflight")
+        report = [ln for ln in pre.stdout.decode(errors="replace").splitlines() if ln.startswith(("[FAIL]", "[warn]"))]
+        if pre.returncode != 0:
+            say(r.label, "FAILED preflight: %s" % (
+                "; ".join(ln[7:] for ln in report if ln.startswith("[FAIL]")) or explain(pre)))
+            return False
+        for ln in report:
+            say(r.label, "  " + ln)
+        if args.mode == "preflight" or args.dry_run:
+            say(r.label, "OK  preflight passed (%s)" % ("nothing changed" if args.mode == "preflight"
+                                                         else "DRY-RUN: would enroll as '%s'" % name))
+            return True
+        code = admin_enroll_code(args.admin_url, args.admin_token, name, 15, args.ca)
+        q = r.run("umask 077; cat > %s/code" % shlex.quote(d), (code + "\n").encode())
+        if q.returncode != 0:
+            raise RuntimeError("could not upload the enrollment code (it expires unused in 15 min)")
+        p = agent("install", ["--code-file", "{d}/code"])
+    finally:
+        r.run("rm -rf %s" % shlex.quote(d))
+    if p.returncode == 0:
+        say(r.label, "OK  enrolled as '%s', first report accepted" % name)
+        return True
+    say(r.label, "FAILED %s" % explain(p))
+    return False
 
 
 def simple_one(h: dict, creds: Credentials, args) -> bool:
@@ -208,8 +250,17 @@ def simple_one(h: dict, creds: Credentials, args) -> bool:
     elif args.mode == "upgrade":
         d = upload_dir(r, {"vc-agent": open(AGENT_FILE, "rb").read()})
         try:
-            p = r.sudo("install -o root -g root -m 0755 %s/vc-agent /usr/local/lib/vigicortex/vc-agent && "
-                       "systemctl start --no-block vigicortex-agent.service" % shlex.quote(d))
+            # atomic and verified: the new file must parse and run on THIS python before it replaces the
+            # old one; the previous version is kept as vc-agent.prev; then one real report proves it works
+            p = r.sudo(
+                "set -e; A=/usr/local/lib/vigicortex/vc-agent; N=%(d)s/vc-agent; "
+                "[ -x \"$A\" ] || { echo 'agent not installed here: use install'; exit 2; }; "
+                "python3 \"$N\" --help >/dev/null || { echo 'new agent does not run on this python3'; exit 3; }; "
+                "install -o root -g root -m 0755 \"$N\" \"$A.new\"; cp -p \"$A\" \"$A.prev\"; mv -f \"$A.new\" \"$A\"; "
+                "if systemctl start --wait vigicortex-agent.service; then "
+                "runuser -u vigicortex -- python3 \"$A\" status | sed -n 's/^last ok:/upgraded, last ok:/p'; "
+                "else echo \"upgraded, but the first report failed (previous version kept in $A.prev)\"; exit 5; fi"
+                % {"d": shlex.quote(d)})
         finally:
             r.run("rm -rf %s" % shlex.quote(d))
     elif args.mode == "uninstall":
@@ -232,7 +283,7 @@ def simple_one(h: dict, creds: Credentials, args) -> bool:
     else:   # check / status via the installed agent
         p = r.sudo("runuser -u vigicortex -- /usr/bin/python3 /usr/local/lib/vigicortex/vc-agent " + args.mode)
     out = (p.stdout + p.stderr).decode(errors="replace").strip().splitlines()
-    say(r.label, ("OK  " if p.returncode == 0 else "FAILED ") + (out[-1][:200] if out else ""))
+    say(r.label, ("OK  " + (out[-1][:200] if out else "")) if p.returncode == 0 else "FAILED " + explain(p))
     for line in (out[:-1] if args.mode == "cleanup-v1" and not args.apply else out[:-1][:12]) \
             if (args.verbose or args.mode == "cleanup-v1") else []:
         say("", "  " + line)
@@ -300,8 +351,8 @@ def ensure_keys() -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="vc-deploy", description=__doc__.split("\n\n")[0])
-    ap.add_argument("mode", choices=["install", "upgrade", "uninstall", "check", "status", "run", "setup-key",
-                                        "cleanup-v1"])
+    ap.add_argument("mode", choices=["preflight", "install", "upgrade", "uninstall", "check", "status", "run",
+                                        "setup-key", "cleanup-v1"])
     ap.add_argument("hosts", nargs="*", help="[user@]host[:port] ...")
     ap.add_argument("--hosts-file")
     ap.add_argument("--ask-pass", action="store_true", help="prompt once for the SSH/sudo password")
@@ -330,14 +381,27 @@ def main(argv=None) -> int:
         if not (args.hub_url and args.admin_url and args.admin_token):
             raise SystemExit("install needs --hub-url (VC_INGEST_URL), --admin-url (VC_ADMIN_URL) and an admin "
                              "token in VC_ADMIN_TOKEN")
-    if args.mode == "install" and not args.hub_url:
+    if args.mode in ("install", "preflight") and not args.hub_url:
         raise SystemExit("--hub-url is required")
     if args.mode == "setup-key" and not args.dry_run:
         ensure_keys()
     if args.mode == "upgrade" and args.restricted and not os.path.exists(SIGN_KEY):
         raise SystemExit("no signing key: run `vc-deploy setup-key` first")
     creds = Credentials(args.ask_pass and not args.restricted)
-    fn = {"install": install_one, "setup-key": setup_key_one}.get(args.mode, simple_one)
+    if args.mode == "install" and not args.dry_run:
+        try:   # fail fast on a wrong admin URL, CA or token, before touching any host
+            admin_check(args.admin_url, args.admin_token, args.ca)
+        except (RuntimeError, urllib.error.URLError, OSError, ssl.SSLError) as e:
+            raise SystemExit("admin API check failed: %s" % e)
+    base = {"install": install_one, "preflight": install_one, "setup-key": setup_key_one}.get(args.mode, simple_one)
+
+    def fn(h, c, a):
+        try:
+            return base(h, c, a)
+        except (RuntimeError, urllib.error.URLError, OSError, ssl.SSLError, subprocess.TimeoutExpired,
+                ValueError) as e:   # one broken host never stops the others
+            say(h["spec"], "FAILED %s" % e)
+            return False
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(args.parallel, 16))) as ex:
             results = list(ex.map(lambda h: fn(h, creds, args), hosts))

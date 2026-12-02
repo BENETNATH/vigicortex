@@ -5,8 +5,8 @@ For each: where it is implemented, which tests prove it, and the verdict. Limits
 are stated, not hidden.
 
 * Date: 2026-12-02 · Version 2.0.0
-* Test suite: 135 tests, all passing on Python 3.13 (hub + client); client, deployment and
-  cleanup tests (48) also passing on **Python 3.8** (oldest supported client, Ubuntu 20.04).
+* Test suite: 156 tests, all passing on Python 3.13 (hub + client); client, deployment and
+  cleanup tests (65) also passing on **Python 3.8** (oldest supported client, Ubuntu 20.04).
 * Test files: `test_hub.py` (H), `test_core.py` (C), `test_cve.py` (V), `test_client_logs.py` (L),
   `test_e2e_agent.py` (E), `test_deploy.py` (D), `test_cleanup.py` (K), `test_repo_hygiene.py` (R).
 
@@ -28,6 +28,7 @@ Verdicts: ✅ met · ⚠️ met with a stated limit.
 | F10 hygiene both sides | hub `hygiene.py` (retention purge, quick_check, VACUUM, WAL checkpoint, rotated 0600 backups, self-checks, per-host log cap); client: no raw log stored, cursor pruning, self-checks, `uninstall` | C `test_purge_retention_and_ports_expiry`, `test_backup_is_consistent_private_and_rotated`, `test_hub_self_checks_report_missing_setup`, `test_row_cap_per_host`; L `test_file_cursors_are_pruned`, `test_reducer_filters_and_caps` | ✅ |
 | F11 SSH deploy, one credential prompt, optional restricted key | `client/vc-deploy`, `client/vc-deploy-helper` | D all (askpass never in argv/env, codes in files, host keys strict, sudoers content, forced command, signature verified with real `ssh-keygen`) | ⚠️ sudoers has four lines (one per allowed argument) instead of one wildcard line: stricter, by choice. Not tested against a live sshd (fake `ssh`) |
 | F12 v1 cleanup, dry run by default; `v2` branch only | `deploy/cleanup/cleanup-v1.sh`, `vc-deploy cleanup-v1` | K all (dry run changes nothing, confirmation, backup 0600, operator.env/secrets kept, v2 units untouched, `--keep-data`); D `test_cleanup_v1_over_ssh_is_dry_run_unless_apply` | ⚠️ written from the v1 repository's install scripts; run the dry run on your machines first and read its list |
+| F15 reliable, preflighted deployment and disk-space guards | agent `preflight()` / `cmd_install` (preflight → local install → enroll → first report), `space_problems`, `writable_problems`; `vc-deploy` (admin check, temp-dir choice by free space, remote preflight before any code, per-host isolation, `explain`), atomic verified `upgrade`; `install-hub.sh` preflight; hub `feeds.sync_all` (512 MB guard, data-dir downloads), `hygiene.backup` (space check, no partial file) | L `test_preflight_*`, `test_full_install_order_and_files`, `test_install_aborts_on_failed_preflight_without_enrolling`, `test_local_failure_happens_before_enrollment`, `test_install_reports_a_failed_first_report`, `test_install_refuses_full_disk_before_enrolling`, `test_run_survives_unwritable_state`; D `test_failed_preflight_requests_no_code_and_installs_nothing`, `test_preflight_mode_needs_no_admin_token…`, `test_bad_admin_token_stops_before_any_host`, `test_temp_dir_fallback_and_full_disks`, `test_remote_temp_script_really_selects_by_free_space`, `test_upgrade_script_really_is_atomic_and_verified`, `test_explain_common_failures`; V `test_sync_refuses_when_disk_is_low…`, `test_sync_downloads_into_data_dir_not_tmp`; C `test_backup_skipped_on_low_disk…` | ⚠️ checks executed for real in sandboxes and with simulated `df`/`ssh`/`systemctl`; not yet on your hosts |
 | F13 MIT, no site data, env-only configuration | `LICENSE`, `config.py`, `deploy/hub.env.example` | R all (no public IP, real mail, secret, owner name); C `test_config_validation` | ✅ |
 | F14 log sources: system logs, all Docker containers, custom per-client sources | `JournalSource`, `FileSource`, `DockerAPI`/`read_docker`, `[log:<name>]` sections, `vc-agent logs add|list|remove|test`, `vc-deploy --log` | L `test_journal_*`, `test_file_*`, `test_docker_*`, `test_custom_*`, `test_system_files_used_only_without_journal`, `test_logs_add_list_remove_cli`, `test_install_log_spec` | ✅ |
 
@@ -67,6 +68,10 @@ Verdicts: ✅ met · ⚠️ met with a stated limit.
 | A failing vulnerability feed was retried every 20 s | hammering upstream servers | 30-minute back-off; refresh interval configurable (`VC_FEED_REFRESH_HOURS`, default 6 h) |
 | `vc-deploy run` ran the agent outside its sandbox | weaker isolation for manual runs | now `systemctl start --wait vigicortex-agent.service` |
 | Agent uninstall left the restricted-key sudoers file | stale privilege entry | removed by `vc-agent uninstall` |
+| The v1 free-space checks (they guarded the Alloy download) had not been carried over to v2 | an install on a full or read-only partition could fail half-way after consuming the enrollment code | full preflight before any write or code (F15), temp directory chosen by free space, atomic upgrades |
+| An upload error made `vc-deploy` crash instead of marking the host as failed | one bad host could abort the run | per-host isolation, readable reasons (`explain`) |
+| Feeds were downloaded to `/tmp` | on a RAM-backed `/tmp` a large feed eats the hub's memory | downloads in the data directory, 512 MB guard, stale downloads cleaned |
+| A full disk during the daily backup left a `.tmp` file and aborted the digest | disk filled further, no digest | space check before the copy, cleanup on error, `hub:backup` finding, digest always produced |
 | `vigicortex/cve/` had no `__init__.py` | the hub **installed as a package** would have crashed at start (worked only from the source tree) | added; smoke test of the installed package: both listeners up, auth enforced, `vcctl` against it |
 
 ## Not verified here (to check on your machines)

@@ -82,9 +82,13 @@ def run_daily(settings, now: float | None = None, send: bool = True) -> dict:
         out["purged"] = hygiene.purge(c, settings, now)
     m = hygiene.maintain(settings)
     out["maintenance"] = m
-    out["backup"] = hygiene.backup(settings, now)
+    try:
+        out["backup"] = hygiene.backup(settings, now)
+        backup_err = "" if out["backup"] else "not enough free disk space for a backup copy"
+    except Exception as e:  # noqa: BLE001 — the digest and checks must still run
+        out["backup"], backup_err = None, f"backup failed: {type(e).__name__}: {e}"
     with dbm.session(settings.db_path) as c:
-        hygiene.self_checks(c, settings, integrity_ok=m["integrity_ok"], now=now)
+        hygiene.self_checks(c, settings, integrity_ok=m["integrity_ok"], now=now, backup_error=backup_err)
         title, body = digestm.build(c, settings, now)
         c.execute("INSERT INTO digests(ts, kind, title, body, author) VALUES(?,?,?,?,?)",
                   (now, "deterministic", title, body, "hub"))

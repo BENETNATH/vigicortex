@@ -98,3 +98,42 @@ def test_vercmp_matches_real_dpkg_on_all_pairs():
         if vercmp(a, b) != want:
             bad.append((a, b, want, vercmp(a, b)))
     assert not bad, bad[:10]
+
+
+def test_sync_refuses_when_disk_is_low_and_keeps_old_data(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import shutil
+    db = tmp_path / "x.db"
+    dbm.init(db)
+    st = SimpleNamespace(db_path=db, data_dir=tmp_path, debian_suites=("bookworm",), ubuntu_codenames=("jammy",),
+                         feed_debian_url="https://x.example.org/j", feed_oval_base="https://x.example.org/o")
+    fetched = []
+    monkeypatch.setattr(shutil, "disk_usage", lambda p: SimpleNamespace(total=1, used=1, free=100 * 2**20))
+    out = feeds.sync_all(st, fetch=lambda *a, **k: fetched.append(a))
+    assert fetched == [] and all(o["status"] == "error" and "100 MB free" in o["error"] for o in out)
+    with dbm.reader(db) as c:
+        assert {r["name"]: r["ok"] for r in c.execute("SELECT name, ok FROM feed_meta")} == \
+            {"debian-st": 0, "ubuntu-jammy": 0}
+
+
+def test_sync_downloads_into_data_dir_not_tmp(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    db = tmp_path / "x.db"
+    dbm.init(db)
+    st = SimpleNamespace(db_path=db, data_dir=tmp_path, debian_suites=("bookworm",), ubuntu_codenames=(),
+                         feed_debian_url="https://x.example.org/j", feed_oval_base="")
+    (tmp_path / "feeds-tmp").mkdir()
+    (tmp_path / "feeds-tmp" / "vc-feed-stale").mkdir()                       # interrupted earlier sync
+    seen = []
+
+    def fetch(url, dest, max_bytes, etag=None):
+        seen.append(dest)
+        import shutil
+        shutil.copy(FIX / "st_debian.json", dest)
+        return {"status": "ok"}
+    import shutil as _sh
+    monkeypatch.setattr(_sh, "disk_usage", lambda p: SimpleNamespace(total=1, used=1, free=10 * 2**30))
+    out = feeds.sync_all(st, fetch=fetch)
+    assert out[0]["status"] == "refreshed"
+    assert seen[0].startswith(str(tmp_path / "feeds-tmp"))
+    assert list((tmp_path / "feeds-tmp").iterdir()) == []                     # cleaned, stale dir removed

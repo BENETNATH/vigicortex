@@ -41,14 +41,18 @@ def purge(conn, settings, now: float | None = None) -> dict:
 
 
 def backup(settings, now: float | None = None) -> str | None:
-    """Consistent online backup via the SQLite backup API; keep the last N."""
+    """Consistent online backup via the SQLite backup API; keep the last N.
+    Returns None (and writes nothing) when the disk cannot hold one more copy safely."""
     now = now if now is not None else time.time()
     d = settings.backup_dir
     d.mkdir(parents=True, exist_ok=True, mode=0o700)
+    need = 2 * os.path.getsize(settings.db_path) + 64 * 1024 * 1024
+    if shutil.disk_usage(d).free < need:
+        return None
     dest = d / f"vigicortex-{datetime.fromtimestamp(now, timezone.utc):%Y%m%d}.db"
+    tmp = dest.with_suffix(".tmp")
     src = sqlite3.connect(str(settings.db_path))
     try:
-        tmp = dest.with_suffix(".tmp")
         dst = sqlite3.connect(str(tmp))
         try:
             src.backup(dst)
@@ -56,6 +60,9 @@ def backup(settings, now: float | None = None) -> str | None:
             dst.close()
         os.chmod(tmp, 0o600)
         os.replace(tmp, dest)
+    except (OSError, sqlite3.Error):
+        tmp.unlink(missing_ok=True)            # never leave a half-written copy behind
+        raise
     finally:
         src.close()
     files = sorted(d.glob("vigicortex-*.db"))
@@ -79,7 +86,8 @@ def maintain(settings) -> dict:
         conn.close()
 
 
-def self_checks(conn, settings, integrity_ok: bool = True, now: float | None = None) -> None:
+def self_checks(conn, settings, integrity_ok: bool = True, now: float | None = None,
+                backup_error: str | None = None) -> None:
     """The hub reports its own condition through the same findings pipeline."""
     now = now if now is not None else time.time()
     active: set[str] = set()
@@ -90,6 +98,13 @@ def self_checks(conn, settings, integrity_ok: bool = True, now: float | None = N
 
     if not integrity_ok:
         flag("hub:db-integrity", "critical", "Database integrity check failed")
+    if backup_error is None:            # not a daily run: keep the last daily verdict
+        r = conn.execute("SELECT 1 FROM findings WHERE host_id IS NULL AND key='hub:backup' "
+                         "AND status!='resolved'").fetchone()
+        if r:
+            active.add("hub:backup")
+    elif backup_error:
+        flag("hub:backup", "high", "Daily backup not made: " + backup_error[:150])
     try:
         du = shutil.disk_usage(settings.data_dir)
         pct = 100 * (du.total - du.free) / du.total

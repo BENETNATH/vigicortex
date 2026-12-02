@@ -121,7 +121,8 @@ def test_ingest_listener_exposes_nothing_else(hub):
     for path in ("/", "/api/v1/status", "/api/v1/hosts", "/findings", "/docs", "/openapi.json", "/static/app.js",
                  "/api/v1/enroll-codes"):
         assert c.get(path).status_code in (404, 405), path
-    assert c.get("/healthz").json() == {"ok": True}
+    h = c.get("/healthz").json()
+    assert h["ok"] is True and abs(h["server_time"] - time.time()) < 5 and set(h) == {"ok", "server_time"}
 
 
 def test_client_token_is_useless_on_admin_listener(hub):

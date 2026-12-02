@@ -43,7 +43,7 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/healthz")
     async def healthz():
-        return {"ok": True}
+        return {"ok": True, "server_time": int(time.time())}   # lets clients check their clock
 
     @app.post("/api/v1/enroll")
     async def enroll(request: Request):

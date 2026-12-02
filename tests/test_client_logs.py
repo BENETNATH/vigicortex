@@ -461,5 +461,179 @@ def test_install_dry_run_changes_nothing(agent, tmp_path, capsys, monkeypatch):
     rc = agent.main(["install", "--hub", "https://hub.example.org", "--code", "VC-AAAA-BBBB-CCCC-DDDD",
                      "--docker", "--dry-run"])
     out = capsys.readouterr().out
-    assert rc == 0 and "root-equivalent" in out and "useradd --system" in out
+    assert rc == 0 and "root-equivalent" in out and "create user vigicortex" in out and "preflight:" in out
     assert not os.path.exists(agent.TOKEN_PATH)
+
+
+def test_install_refuses_full_disk_before_enrolling(agent, monkeypatch, capsys):
+    monkeypatch.setattr(agent.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(agent, "free_kb", lambda path: 1200)
+    enrolled = []
+    monkeypatch.setattr(agent.Hub, "post", lambda *a, **k: enrolled.append(a) or {"token": "vct_" + "A" * 30})
+    rc = agent.main(["install", "--hub", "https://hub.example.org", "--code", "VC-AAAA-BBBB-CCCC-DDDD"])
+    cap = capsys.readouterr()
+    assert rc == 3 and "[FAIL] disk space" in cap.out and "1200 KB free" in cap.out
+    assert "enrollment code was not used" in cap.err
+    assert enrolled == [] and not os.path.exists(agent.TOKEN_PATH)    # code not consumed, nothing written
+    monkeypatch.setattr(agent, "free_kb", lambda path: 10 ** 7)
+    assert agent.space_problems() == []
+
+
+def test_run_survives_unwritable_state(agent, monkeypatch, tmp_path):
+    with open(agent.CONF_PATH, "w") as f:
+        f.write("[hub]\nurl=https://hub.example.org\n[collect]\njournal=off\ndocker=off\nsyslog_files=off\n")
+    with open(agent.TOKEN_PATH, "w") as f:
+        f.write("vct_" + "A" * 30)
+    monkeypatch.setattr(agent, "collect_packages", lambda: [])
+    monkeypatch.setattr(agent.Hub, "post", lambda *a, **k: {"ok": True})
+    def full(state):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(agent, "save_state", full)
+    import argparse
+    assert agent.cmd_run(argparse.Namespace(dry_run=False, full=False)) == 1     # no traceback
+
+
+# ---------------------------------------------------------------- preflight and transactional install
+
+def pf_args(**kw):
+    import argparse
+    base = {"hub": "", "ca_file": "", "docker": False, "docker_endpoint": None, "log": None}
+    base.update(kw)
+    return argparse.Namespace(**base)
+
+
+def levels(res, needle):
+    return [lv for lv, m in res if needle in m]
+
+
+@pytest.mark.skipif(__import__("sys").version_info < (3, 10), reason="the hub needs Python >= 3.10")
+def test_preflight_reaches_hub_and_checks_clock(agent, live_ingest):
+    url, _ = live_ingest
+    res = agent.preflight(pf_args(hub=url), need_root=False)
+    assert levels(res, "hub reachable") == ["ok"]
+    assert levels(res, "clock offset") == ["ok"]
+
+
+def test_preflight_blocks_on_bad_hub_settings(agent, tmp_path):
+    res = agent.preflight(pf_args(hub="http://hub.example.org"), need_root=False)
+    assert levels(res, "hub URL") == ["fail"]                                    # plain http off loopback
+    res = agent.preflight(pf_args(hub="https://127.0.0.1:1"), need_root=False)
+    assert levels(res, "hub not reachable") == ["fail"]
+    bad = tmp_path / "ca.pem"
+    bad.write_text("not a certificate")
+    res = agent.preflight(pf_args(hub="https://hub.example.org", ca_file=str(bad)), need_root=False)
+    assert levels(res, "not a PEM certificate") == ["fail"]
+    assert levels(agent.preflight(pf_args(), need_root=False), "--hub URL is required") == ["fail"]
+
+
+def test_preflight_validates_options_before_any_code_is_used(agent):
+    res = agent.preflight(pf_args(hub="https://127.0.0.1:1", log=["ok1:file:/var/log/a.log", "bad:file:relative"],
+                                  docker_endpoint="http://10.0.0.5:2375", docker=True), need_root=False)
+    assert levels(res, "custom log source ok1") == ["ok"]
+    assert any(lv == "fail" and "relative" not in m and "bad" in m for lv, m in res) or \
+        any(lv == "fail" and "absolute" in m for lv, m in res)
+    assert levels(res, "docker endpoint") == ["fail"]
+    assert levels(res, "root-equivalent") == ["warn"]
+
+
+def test_preflight_detects_v1_leftovers_space_and_existing_install(agent, monkeypatch):
+    with open(agent.CONF_PATH, "w") as f:
+        f.write("VIGICORTEX_HUB=https://x\nTOKEN=abc\n")                         # v1 key=value format
+    with open(agent.TOKEN_PATH, "w") as f:
+        f.write("vct_x")
+    monkeypatch.setattr(agent, "free_kb", lambda p: 100)
+    res = agent.preflight(pf_args(hub="https://127.0.0.1:1"), need_root=False)
+    msgs = " | ".join(m for lv, m in res if lv == "fail")
+    assert "v1 format" in msgs and "cleanup-v1" in msgs and "100 KB free" in msgs
+    assert levels(res, "already enrolled") == ["warn"]
+    assert agent.main(["status"]) in (0, 2)                                      # a v1 config never crashes
+
+
+def test_preflight_os_and_systemd_requirements(agent, monkeypatch):
+    monkeypatch.setattr(agent, "collect_os", lambda: {"id": "fedora", "id_like": "", "pretty": "Fedora 40",
+                                                      "version": "", "codename": "", "kernel": "", "reboot_required": False})
+    monkeypatch.setattr(agent.shutil, "which", lambda t: None)
+    res = agent.preflight(pf_args(hub="https://127.0.0.1:1"), need_root=True)
+    for needle in ("operating system", "dpkg-query", "systemd", "user management"):
+        assert "fail" in levels(res, needle), needle
+
+
+@pytest.fixture()
+def sandbox_install(agent, tmp_path, monkeypatch):
+    """Run the real cmd_install with every system path redirected to tmp and system calls recorded."""
+    for name, rel in (("INSTALL_DIR", "lib"), ("UNIT_DIR", "units")):
+        monkeypatch.setattr(agent, name, str(tmp_path / rel))
+    monkeypatch.setattr(agent, "INSTALL_PATH", str(tmp_path / "lib" / "vc-agent"))
+    monkeypatch.setattr(agent, "BIN_LINK", str(tmp_path / "vc-agent-link"))
+    (tmp_path / "units").mkdir()
+    monkeypatch.setattr(agent.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(agent.os, "chown", lambda *a, **k: None)
+    monkeypatch.setattr(agent.shutil, "chown", lambda *a, **k: None)
+    monkeypatch.setattr(agent, "grp_gid", lambda u: os.getgid())
+    monkeypatch.setattr(agent, "_group_exists", lambda g: True)
+    monkeypatch.setattr(agent.pwd, "getpwnam", lambda u: type("P", (), {"pw_uid": os.getuid(), "pw_gid": os.getgid()}))
+    monkeypatch.setattr(agent, "hostname", lambda: "vm1")
+    events = []
+    monkeypatch.setattr(agent, "sh", lambda argv, dry, check=True: events.append(("sh", " ".join(argv))) or 0)
+    state = {"first_ok": True}
+
+    def run(argv, **kw):
+        events.append(("run", " ".join(argv)))
+        if argv[:3] == ["systemctl", "start", "--wait"]:
+            if state["first_ok"]:
+                agent.save_state({"last_ok": agent.now(), "last_events": 3})
+            else:
+                agent.save_state({"last_error": "certificate verify failed (HTTP 0)"})
+            return subprocess.CompletedProcess(argv, 0 if state["first_ok"] else 1)
+        return subprocess.CompletedProcess(argv, 1 if argv[0] == "id" else 0)
+    import subprocess
+    monkeypatch.setattr(agent.subprocess, "run", run)
+    monkeypatch.setattr(agent, "preflight", lambda args, need_root=True: [("ok", "all good")])
+
+    def post(self, path, body, token="", timeout=30):
+        events.append(("enroll", body["hostname"]))
+        return {"token": "vct_" + "A" * 30}
+    monkeypatch.setattr(agent.Hub, "post", post)
+    return agent, events, state
+
+
+def test_full_install_order_and_files(sandbox_install, tmp_path):
+    agent, events, _ = sandbox_install
+    rc = agent.main(["install", "--hub", "https://hub.example.org", "--code", "VC-AAAA-BBBB-CCCC-DDDD",
+                     "--log", "myapp:file:/var/log/myapp/*.log"])
+    assert rc == 0
+    kinds = [e[0] for e in events]
+    enroll_at = kinds.index("enroll")
+    assert any("useradd" in e[1] for e in events[:enroll_at])                    # local work first...
+    assert os.path.exists(agent.INSTALL_PATH) and os.path.exists(os.path.join(agent.UNIT_DIR, "vigicortex-agent.timer"))
+    conf = open(agent.CONF_PATH).read()
+    assert "url = https://hub.example.org" in conf and "[log:myapp]" in conf
+    assert oct(os.stat(agent.TOKEN_PATH).st_mode & 0o777) == "0o640"
+    assert open(agent.TOKEN_PATH).read().strip() == "vct_" + "A" * 30
+    assert any(e == ("run", "systemctl start --wait vigicortex-agent.service") for e in events[enroll_at:])
+
+
+def test_install_aborts_on_failed_preflight_without_enrolling(sandbox_install, monkeypatch, capsys):
+    agent, events, _ = sandbox_install
+    monkeypatch.setattr(agent, "preflight", lambda args, need_root=True: [("fail", "disk space: /x: 1 KB free")])
+    rc = agent.main(["install", "--hub", "https://hub.example.org", "--code", "VC-AAAA-BBBB-CCCC-DDDD"])
+    assert rc == 3 and events == [] and not os.path.exists(agent.TOKEN_PATH)
+    assert "enrollment code was not used" in capsys.readouterr().err
+
+
+def test_local_failure_happens_before_enrollment(sandbox_install, monkeypatch, capsys):
+    agent, events, _ = sandbox_install
+
+    def boom(cp):
+        raise OSError(30, "Read-only file system")
+    monkeypatch.setattr(agent, "_write_conf", boom)
+    rc = agent.main(["install", "--hub", "https://hub.example.org", "--code", "VC-AAAA-BBBB-CCCC-DDDD"])
+    assert rc == 4 and not any(e[0] == "enroll" for e in events)
+    assert "was NOT used" in capsys.readouterr().err
+
+
+def test_install_reports_a_failed_first_report(sandbox_install, capsys):
+    agent, events, state = sandbox_install
+    state["first_ok"] = False
+    rc = agent.main(["install", "--hub", "https://hub.example.org", "--code", "VC-AAAA-BBBB-CCCC-DDDD"])
+    assert rc == 5 and "certificate verify failed" in capsys.readouterr().err

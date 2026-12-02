@@ -36,12 +36,22 @@ open(log, "a").write(repr({"argv": args[:-1], "cmd": cmd, "stdin_len": len(stdin
                            "stdin_head": stdin[:40].decode("latin1")}) + "\n")
 if cmd == "hostname":
     print("vm-a.example.org")
-elif cmd.startswith("umask 077; mktemp -d"):
-    print("/tmp/vc-deploy.AbC123")
+elif "mktemp -d" in cmd:
+    if os.environ.get("FAKE_NO_TMP"):
+        sys.stderr.write("/tmp: 100 KB free\n/var/tmp: 50 KB free\n/dev/shm: 0 KB free\n")
+        sys.exit(1)
+    print(os.environ.get("FAKE_TMP", "/tmp/vc-deploy.AbC123"))
 elif cmd.startswith("umask 077; cat >"):
     open(os.path.join(os.environ["FAKE_SSH_FILES"], os.path.basename(cmd.split(">")[1].strip())), "wb").write(stdin)
 elif cmd == "id -un":
     print("benoit")
+if cmd.startswith("sudo") and " preflight " in cmd:
+    rc = int(os.environ.get("FAKE_PREFLIGHT_RC", os.environ.get("FAKE_SSH_RC", "0")))
+    print("[ok  ] python 3.11")
+    print("[warn] available memory 50 MB (agent capped at 64 MB)")
+    if rc:
+        print("[FAIL] disk space: /usr/local/lib/vigicortex: 900 KB free, 5120 KB needed")
+    sys.exit(rc)
 sys.exit(int(os.environ.get("FAKE_SSH_RC", "0")) if cmd.startswith("sudo") else 0)
 '''
 
@@ -51,6 +61,14 @@ class AdminStub(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, *a):
         pass
+
+    def do_GET(self):
+        AdminStub.seen.append((self.path, self.headers.get("Authorization"), None))
+        code = 401 if self.headers.get("Authorization") == "Bearer vca_bad" else 200
+        self.send_response(code)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"{}")
 
     def do_POST(self):
         n = int(self.headers["Content-Length"])
@@ -119,13 +137,16 @@ def test_install_flow(dep, fake_env, monkeypatch, tmp_path):
                    "--admin-url", fake_env["admin"], "--ca", str(ca), "--docker",
                    "--log", "myapp:file:/var/log/myapp/*.log"])
     assert rc == 0
-    assert AdminStub.seen == [("/api/v1/enroll-codes", "Bearer vca_testtoken",
-                               {"label": "vm-a", "ttl_minutes": 15})]
+    assert AdminStub.seen == [("/api/v1/status", "Bearer vca_testtoken", None),        # admin API checked first
+                              ("/api/v1/enroll-codes", "Bearer vca_testtoken", {"label": "vm-a", "ttl_minutes": 15})]
     lines = [eval(l) for l in fake_env["log"].read_text().splitlines()]
     sudo = [l for l in lines if l["cmd"].startswith("sudo")]
-    assert len(sudo) == 1 and sudo[0]["stdin_head"] == "pw-123\n"
-    cmd = sudo[0]["cmd"]
-    assert "install --hub https://hub.example.org --code-file /tmp/vc-deploy.AbC123/code" in cmd.replace("'", "")
+    assert len(sudo) == 2 and all(x["stdin_head"] == "pw-123\n" for x in sudo)
+    assert " preflight " in sudo[0]["cmd"] and "--code-file" not in sudo[0]["cmd"]      # preflight first, no code
+    assert "myapp:file:" in sudo[0]["cmd"]                                               # options validated in preflight
+    cmd = sudo[1]["cmd"]
+    assert "install --hub https://hub.example.org --ca-file /tmp/vc-deploy.AbC123/ca.pem" in cmd.replace("'", "")
+    assert "--code-file /tmp/vc-deploy.AbC123/code" in cmd.replace("'", "")
     assert "--docker" in cmd and "myapp:file:/var/log/myapp/*.log" in cmd
     assert "VC-AAAA" not in cmd and "vca_" not in cmd and "pw-123" not in cmd      # no secret in the command line
     assert (fake_env["files"] / "code").read_text().strip() == "VC-AAAA-BBBB-CCCC-DDDD"
@@ -148,18 +169,58 @@ def test_install_needs_admin_token(dep, monkeypatch):
         dep.main(["install", "vm-a", "--hub-url", "https://h.example.org", "--admin-url", "https://a.example.org"])
 
 
-def test_dry_run_touches_nothing(dep, fake_env, capsys):
+def test_dry_run_only_runs_the_preflight(dep, fake_env, capsys):
     rc = dep.main(["install", "vm-a", "--hub-url", "https://h.example.org", "--dry-run"])
-    assert rc == 0 and "DRY-RUN" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert rc == 0 and "DRY-RUN" in out and "preflight passed" in out
+    assert AdminStub.seen == []                                                      # no code requested
+    cmds = [eval(l)["cmd"] for l in fake_env["log"].read_text().splitlines()]
+    assert not any(" install " in c for c in cmds if c.startswith("sudo"))
+    assert any(c.startswith("rm -rf /tmp/vc-deploy.") for c in cmds)                 # temp dir removed
+
+
+def test_failed_preflight_requests_no_code_and_installs_nothing(dep, fake_env, monkeypatch, capsys):
+    monkeypatch.setenv("VC_ADMIN_TOKEN", "vca_testtoken")
+    monkeypatch.setenv("FAKE_PREFLIGHT_RC", "3")
+    rc = dep.main(["install", "vm-a", "--hub-url", "https://h.example.org", "--admin-url", fake_env["admin"]])
+    out = capsys.readouterr().out
+    assert rc == 1 and "FAILED preflight" in out and "900 KB free" in out
+    assert [x[0] for x in AdminStub.seen] == ["/api/v1/status"]                     # no enrollment code wasted
+    cmds = [eval(l)["cmd"] for l in fake_env["log"].read_text().splitlines()]
+    assert not any(" install " in c for c in cmds if c.startswith("sudo"))
+    assert any(c.startswith("rm -rf") for c in cmds)
+
+
+def test_preflight_mode_needs_no_admin_token_and_reports_warnings(dep, fake_env, monkeypatch, capsys):
+    monkeypatch.delenv("VC_ADMIN_TOKEN", raising=False)
+    assert dep.main(["preflight", "vm-a", "--hub-url", "https://h.example.org"]) == 0
+    out = capsys.readouterr().out
+    assert "preflight passed (nothing changed)" in out and "[warn] available memory" in out
     assert AdminStub.seen == []
-    assert not any(l for l in fake_env["log"].read_text().splitlines() if "mktemp" in l)
+
+
+def test_bad_admin_token_stops_before_any_host(dep, fake_env, monkeypatch):
+    monkeypatch.setenv("VC_ADMIN_TOKEN", "vca_bad")
+    with pytest.raises(SystemExit) as e:
+        dep.main(["install", "vm-a", "--hub-url", "https://h.example.org", "--admin-url", fake_env["admin"]])
+    assert "bad or revoked token" in str(e.value)
+    assert not fake_env["log"].exists()                                      # no host contacted
+
+
+def test_explain_common_failures(dep):
+    cp = lambda rc, out=b"", err=b"": subprocess.CompletedProcess([], rc, out, err)
+    assert "python3 is not installed" in dep.explain(cp(127, err=b"sh: 1: python3: not found"))
+    assert "sudo refused" in dep.explain(cp(1, err=b"Sorry, try again.\nsudo: 3 incorrect password attempts"))
+    assert dep.explain(cp(5, out=b"a\nlast line\n")) == "last line"
 
 
 def test_upgrade_and_check_use_sudo_and_agent(dep, fake_env, monkeypatch):
     assert dep.main(["upgrade", "vm-a"]) == 0
     assert dep.main(["check", "vm-a"]) == 0
     cmds = [eval(l)["cmd"] for l in fake_env["log"].read_text().splitlines()]
-    assert any("install -o root -g root -m 0755" in c for c in cmds)
+    up = next(c for c in cmds if "A.new" in c)
+    assert up.index("--help") < up.index("install -o root") < up.index("mv -f") < up.index("start --wait")
+    assert ".prev" in up
     assert any("runuser -u vigicortex" in c and c.endswith("check'") for c in cmds)
 
 
@@ -217,3 +278,76 @@ def test_cleanup_v1_over_ssh_is_dry_run_unless_apply(dep, fake_env):
     assert dep.main(["cleanup-v1", "vm-a", "--apply"]) == 0
     cmds = [eval(l)["cmd"] for l in fake_env["log"].read_text().splitlines()]
     assert any("--apply --yes" in c for c in cmds if "cleanup-v1.sh" in c)
+
+
+def test_temp_dir_fallback_and_full_disks(dep, fake_env, monkeypatch, capsys):
+    monkeypatch.setenv("FAKE_TMP", "/var/tmp/vc-deploy.XyZ789")       # /tmp too small: /var/tmp chosen
+    assert dep.main(["upgrade", "vm-a"]) == 0
+    cmds = [eval(l)["cmd"] for l in fake_env["log"].read_text().splitlines()]
+    assert any("/var/tmp/vc-deploy.XyZ789/vc-agent" in c for c in cmds)
+    mk = next(c for c in cmds if "mktemp -d" in c)
+    assert "/tmp /var/tmp /dev/shm" in mk and "df -Pk" in mk
+    monkeypatch.setenv("FAKE_NO_TMP", "1")
+    assert dep.main(["upgrade", "vm-a"]) == 1
+    out = capsys.readouterr().out
+    assert "no writable temp dir" in out and "/var/tmp: 50 KB free" in out
+
+
+def test_remote_temp_script_really_selects_by_free_space(tmp_path, monkeypatch):
+    """Run the exact shell snippet locally with a fake `df` to prove the selection logic."""
+    dep = load_deploy()
+    calls = {}
+
+    class R:
+        def run(self, command, stdin=b"", timeout=300):
+            calls["cmd"] = command
+            return subprocess.run(["sh", "-c", command], capture_output=True, env=env)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "df").write_text('#!/bin/sh\ncase "$2" in /tmp) a=100 ;; *) a=999999 ;; esac\n'
+                                'printf "Filesystem 1024-blocks Used Available Capacity Mounted\\nx 1 1 %s 1%% %s\\n" "$a" "$2"\n')
+    (bindir / "df").chmod(0o755)
+    real_mktemp = __import__("shutil").which("mktemp")
+    (bindir / "mktemp").write_text('#!/bin/sh\necho "$2" | sed "s/XXXXXX/QwE456/"\n')
+    (bindir / "mktemp").chmod(0o755)
+    env = dict(os.environ, PATH=str(bindir) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setattr(dep, "Remote", None, raising=False)
+    try:
+        dep.upload_dir(R(), {})
+    except RuntimeError:
+        pass
+    p = subprocess.run(["sh", "-c", calls["cmd"]], capture_output=True, env=env, text=True)
+    assert p.stdout.strip() == "/var/tmp/vc-deploy.QwE456" and "/tmp: 100 KB free" in p.stderr
+
+
+def test_upgrade_script_really_is_atomic_and_verified(tmp_path):
+    """Execute the exact remote upgrade snippet in a sandbox."""
+    import re as _re
+    import shlex
+    src = (ROOT / "client" / "vc-deploy").read_text()
+    m = _re.search(r'p = r\.sudo\(\n(.*?)% \{"d": shlex\.quote\(d\)\}\)', src, _re.S)
+    code = eval("(" + m.group(1).strip() + ")")
+    lib, up, bindir = tmp_path / "lib", tmp_path / "up", tmp_path / "bin"
+    for x in (lib, up, bindir):
+        x.mkdir()
+    (lib / "vc-agent").write_text("#!/usr/bin/env python3\nprint('old')\n")
+    (lib / "vc-agent").chmod(0o755)
+    for name, body in (("install", '#!/bin/sh\nshift 6; cp "$1" "$2"; chmod 755 "$2"\n'),
+                       ("systemctl", '#!/bin/sh\nexit ${SYS_RC:-0}\n'),
+                       ("runuser", '#!/bin/sh\necho "last ok:    5s ago"\n')):
+        (bindir / name).write_text(body)
+        (bindir / name).chmod(0o755)
+    cmd = (code % {"d": shlex.quote(str(up))}).replace("/usr/local/lib/vigicortex", str(lib))
+    env = dict(os.environ, PATH=str(bindir) + os.pathsep + os.environ["PATH"])
+    run = lambda **e: subprocess.run(["sh", "-c", cmd], capture_output=True, text=True, env={**env, **e})
+    (up / "vc-agent").write_text("this is not python(\n")
+    r = run()
+    assert r.returncode == 3 and "old" in (lib / "vc-agent").read_text()            # broken file never installed
+    (up / "vc-agent").write_text("#!/usr/bin/env python3\nprint('new')\n")
+    r = run()
+    assert r.returncode == 0 and "upgraded" in r.stdout and "new" in (lib / "vc-agent").read_text()
+    assert "old" in (lib / "vc-agent.prev").read_text()
+    r = run(SYS_RC="1")
+    assert r.returncode == 5 and "previous version kept" in r.stdout
+    (lib / "vc-agent").unlink()
+    assert run().returncode == 2                                                    # not installed: refuse

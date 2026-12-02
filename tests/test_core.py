@@ -360,3 +360,23 @@ def test_failing_feed_backs_off(monkeypatch, tmp_path):
         c.execute("INSERT INTO feed_meta(name, fetched_at, ok, detail) VALUES('debian', ?, 0, 'boom')", (time.time(),))
     assert not scheduler.feeds_due(st)
     assert scheduler.feeds_due(st, now=time.time() + 1900)
+
+
+def test_backup_skipped_on_low_disk_raises_finding_and_digest_still_runs(s, monkeypatch):
+    import shutil as _sh
+    add_host(s)
+    real = _sh.disk_usage
+    monkeypatch.setattr(_sh, "disk_usage", lambda p: SimpleNamespace(total=1, used=1, free=1024))
+    out = scheduler.run_daily(s, send=False)
+    assert out["backup"] is None and not list(s.backup_dir.glob("*.db")) and not list(s.backup_dir.glob("*.tmp"))
+    with dbm.reader(s.db_path) as c:
+        f = c.execute("SELECT severity, status, title FROM findings WHERE key='hub:backup'").fetchone()
+        assert f["severity"] == "high" and f["status"] == "open" and "not enough" in f["title"]
+        assert c.execute("SELECT COUNT(*) FROM digests").fetchone()[0] == 1
+    scheduler.run_cycle(s)                                   # a 15-min cycle keeps the daily verdict
+    with dbm.reader(s.db_path) as c:
+        assert c.execute("SELECT status FROM findings WHERE key='hub:backup'").fetchone()["status"] == "open"
+    monkeypatch.setattr(_sh, "disk_usage", real)
+    scheduler.run_daily(s, send=False)                       # space back: backup made, finding resolved
+    with dbm.reader(s.db_path) as c:
+        assert c.execute("SELECT status FROM findings WHERE key='hub:backup'").fetchone()["status"] == "resolved"

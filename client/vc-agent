@@ -29,6 +29,7 @@ import ssl
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -115,6 +116,12 @@ def load_config(path: str = None) -> configparser.ConfigParser:
     return cp
 
 
+def is_v1_config(path: str = None) -> bool:
+    """VigiCortex v1 wrote a shell-style KEY=VALUE agent.conf (no INI section)."""
+    text = read_file(path or CONF_PATH, 1 << 16)
+    return bool(text.strip()) and not re.search(r"^\s*\[[^\]]+\]", text, re.M)
+
+
 def custom_sources(cp: configparser.ConfigParser) -> list:
     """Validated [log:<name>] sections. Invalid ones are ignored (and reported by `check`)."""
     out = []
@@ -170,6 +177,39 @@ def load_state() -> dict:
         return s if isinstance(s, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+MIN_FREE_KB = 5 * 1024     # the agent needs ~100 KB; keep a margin so a nearly full disk is refused early
+
+
+def free_kb(path: str) -> int:
+    """Free KB (for unprivileged writes) on the filesystem that holds `path` or its nearest existing parent."""
+    p = os.path.abspath(path)
+    while not os.path.exists(p) and p != "/":
+        p = os.path.dirname(p)
+    st = os.statvfs(p)
+    return st.f_bavail * st.f_frsize // 1024
+
+
+def space_problems(need_kb: int = MIN_FREE_KB) -> list:
+    """One line per install location (program, configuration, state) with too little free space."""
+    out, seen = [], set()
+    for path in (INSTALL_DIR, ETC, STATE_DIR, UNIT_DIR):
+        try:
+            p = os.path.abspath(path)
+            while not os.path.exists(p) and p != "/":
+                p = os.path.dirname(p)
+            dev = os.stat(p).st_dev
+            if dev in seen:
+                continue
+            seen.add(dev)
+            kb = free_kb(path)
+        except OSError as e:
+            out.append("%s: cannot check free space (%s)" % (path, e))
+            continue
+        if kb < need_kb:
+            out.append("%s: %d KB free, %d KB needed" % (path, kb, need_kb))
+    return out
 
 
 def save_state(state: dict) -> None:
@@ -887,6 +927,16 @@ class Hub:
         self.ctx = ssl.create_default_context(cafile=ca) if ca and os.path.exists(ca) \
             else ssl.create_default_context()
 
+    def get(self, path: str, timeout: int = 15) -> dict:
+        req = urllib.request.Request(self.url + path, headers={"User-Agent": "vc-agent/" + VERSION})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout, context=self.ctx) as r:
+                return parse_answer(r.read(4096))
+        except urllib.error.HTTPError as e:
+            raise HubError(e.code, "unexpected answer")
+        except (urllib.error.URLError, OSError) as e:
+            raise HubError(0, "hub unreachable: %s" % (getattr(e, "reason", None) or e,))
+
     def post(self, path: str, body: dict, token: str = "", timeout: int = 30) -> dict:
         data = gzip.compress(json.dumps(body, separators=(",", ":")).encode())
         headers = {"Content-Type": "application/json", "Content-Encoding": "gzip",
@@ -976,7 +1026,10 @@ def cmd_run(args) -> int:
         log("report failed: %s" % e)
         state["last_error"] = str(e)[:200]
         state["last_error_at"] = now()
-        save_state(state)
+        try:
+            save_state(state)
+        except OSError:
+            pass
         return 1
     state.update(cursors_from(frag["cursors"]))
     state["inv_hash"] = frag["inv_hash"]
@@ -987,7 +1040,11 @@ def cmd_run(args) -> int:
     if "server_time" in ans:
         state["clock_skew"] = int(now() - ans["server_time"])
     state["last_events"] = len(rep["logs"])
-    save_state(state)
+    try:
+        save_state(state)
+    except OSError as e:   # e.g. /var full: the report went through, the hub already flags the disk
+        log("cannot save state (%s); log lines may be sent twice next run" % e)
+        return 1
     return 0
 
 
@@ -1019,6 +1076,8 @@ def cmd_check(args) -> int:
         print("[%s] %s" % ("ok" if ok else "!!", text))
 
     row(sys.version_info >= (3, 8), "python %d.%d" % sys.version_info[:2])
+    low = space_problems()
+    row(not low, "free disk space for the agent" + ("" if not low else ": " + "; ".join(low)))
     row(bool(shutil.which("dpkg-query")), "dpkg-query available (Debian/Ubuntu)")
     jr = bool(shutil.which("journalctl"))
     row(jr or bool(glob.glob("/var/log/auth.log")), "system logs readable (journal or /var/log files)")
@@ -1182,106 +1241,244 @@ def sh(argv: list, dry: bool, check: bool = True) -> int:
     return r.returncode
 
 
+V1_MARKERS = ("/opt/vigicortex", "/etc/systemd/system/vigicortex-collect.timer",
+              "/etc/systemd/system/vigicortex-alloy.service", "/etc/systemd/system/vigicortex-sync.timer",
+              "/usr/local/bin/alloy")
+
+
+def writable_problems() -> list:
+    """Prove that each install location can really be written (read-only or full filesystems, immutable dirs)."""
+    out, seen = [], set()
+    for path in (INSTALL_DIR, ETC, STATE_DIR, UNIT_DIR, "/usr/local/bin"):
+        p = os.path.abspath(path)
+        while not os.path.exists(p) and p != "/":
+            p = os.path.dirname(p)
+        if p in seen:
+            continue
+        seen.add(p)
+        try:
+            fd, probe = tempfile.mkstemp(prefix=".vc-probe-", dir=p)
+            os.close(fd)
+            os.unlink(probe)
+        except OSError as e:
+            out.append("%s: not writable (%s)" % (p, e.strerror or e))
+    return out
+
+
+def preflight(args, need_root: bool = True) -> list:
+    """Every check that must pass BEFORE an enrollment code is used or a file is written.
+    Returns [(level, message)] with level in ok | warn | fail."""
+    res = []
+
+    def add(level, msg):
+        res.append((level, msg))
+
+    add("ok" if sys.version_info >= (3, 8) else "fail", "python %d.%d (>= 3.8 required)" % sys.version_info[:2])
+    osr = collect_os()
+    family = osr["id"] in ("debian", "ubuntu") or "debian" in osr["id_like"].split()
+    add("ok" if family else "fail", "operating system: %s" % (osr["pretty"] or osr["id"] or "unknown"))
+    add("ok" if shutil.which("dpkg-query") else "fail", "dpkg-query available (package inventory)")
+    systemd = bool(shutil.which("systemctl")) and os.path.isdir("/run/systemd/system")
+    add("ok" if systemd else "fail", "systemd is the running init (agent timer)")
+    tools = [t for t in ("useradd", "usermod", "id") if not shutil.which(t)]
+    add("fail" if tools else "ok", "user management tools" + (": missing " + ", ".join(tools) if tools else ""))
+    if need_root:
+        add("ok" if os.geteuid() == 0 else "fail", "running as root")
+    for line in space_problems():
+        add("fail", "disk space: " + line)
+    if not space_problems():
+        add("ok", "free disk space on install locations (>= %d KB each)" % MIN_FREE_KB)
+    if os.geteuid() == 0:
+        wp = writable_problems()
+        for line in wp:
+            add("fail", line)
+        if not wp:
+            add("ok", "install locations writable")
+    v1 = [m for m in V1_MARKERS if os.path.exists(m)]
+    if is_v1_config():
+        v1.append(CONF_PATH + " (v1 format)")
+    add("fail" if v1 else "ok", "no VigiCortex v1 leftovers" + (
+        ": found %s; run deploy/cleanup/cleanup-v1.sh (or vc-deploy cleanup-v1) first" % ", ".join(v1) if v1 else ""))
+    if os.path.exists(TOKEN_PATH):
+        add("warn", "already enrolled here: use `upgrade`; a new install needs the host revoked on the hub first")
+    logs_ok = bool(shutil.which("journalctl")) or os.path.exists("/var/log/auth.log") or os.path.exists("/var/log/syslog")
+    add("ok" if logs_ok else "warn", "system logs available (journald or /var/log)")
+    mem = {}
+    for line in read_file("/proc/meminfo").splitlines():
+        k, _, v = line.partition(":")
+        if v.split():
+            mem[k] = v.split()[0]
+    try:
+        avail_mb = int(mem.get("MemAvailable", "0")) // 1024
+        add("ok" if avail_mb >= 64 else "warn", "available memory %d MB (agent capped at 64 MB)" % avail_mb)
+    except ValueError:
+        pass
+    # options validated here so a typo never wastes an enrollment code
+    probe = configparser.ConfigParser(interpolation=None)
+    for sec, kv in DEFAULTS.items():
+        probe[sec] = dict(kv)
+    for spec in getattr(args, "log", None) or []:
+        try:
+            _apply_log_spec(probe, spec)
+            add("ok", "custom log source %s" % spec.split(":", 1)[0])
+        except SystemExit as e:
+            add("fail", str(e))
+    ep = getattr(args, "docker_endpoint", None)
+    if ep:
+        try:
+            if ep.startswith("http"):
+                DockerAPI(ep)
+            elif not ep.startswith("/"):
+                raise ValueError("expected a socket path or http://127.0.0.1:PORT")
+            add("ok", "docker endpoint %s" % ep)
+        except ValueError as e:
+            add("fail", "docker endpoint: %s" % e)
+    if getattr(args, "docker", False):
+        add("warn", "--docker: the agent user joins the 'docker' group, which is root-equivalent")
+    # the hub, exactly as the agent will reach it
+    url, ca = getattr(args, "hub", None) or "", getattr(args, "ca_file", None) or ""
+    if not url:
+        add("fail", "--hub URL is required")
+        return res
+    if ca:
+        pem = read_file(ca, 1 << 18)
+        if "-----BEGIN CERTIFICATE-----" not in pem:
+            add("fail", "CA file %s is not a PEM certificate" % ca)
+            return res
+    try:
+        t0 = now()
+        ans = Hub(url, ca).get("/healthz")
+        if ans.get("ok") is not True:
+            raise HubError(0, "unexpected answer from %s/healthz" % url)
+        add("ok", "hub reachable over %s (%d ms)" % (urllib.parse.urlparse(url).scheme.upper(), (now() - t0) * 1000))
+        if "server_time" in ans:
+            skew = int(now() - ans["server_time"])
+            add("ok" if abs(skew) <= 120 else "warn", "clock offset vs hub %+ds%s" % (
+                skew, "" if abs(skew) <= 120 else " (fix NTP: log times and TLS depend on it)"))
+    except ValueError as e:
+        add("fail", "hub URL: %s" % e)
+    except (HubError, ssl.SSLError) as e:
+        hint = " (wrong or missing --ca-file?)" if "CERTIFICATE" in str(e).upper() else ""
+        add("fail", "hub not reachable from this machine: %s%s" % (e, hint))
+    return res
+
+
+def print_preflight(res) -> bool:
+    for level, msg in res:
+        print("[%s] %s" % ({"ok": "ok  ", "warn": "warn", "fail": "FAIL"}[level], msg))
+    bad = [m for lv, m in res if lv == "fail"]
+    print("preflight: %s" % ("PASSED" if not bad else "FAILED (%d blocking problem%s)" % (len(bad), "s" if len(bad) > 1 else "")))
+    return not bad
+
+
+def cmd_preflight(args) -> int:
+    return 0 if print_preflight(preflight(args)) else 3
+
+
 def cmd_install(args) -> int:
     dry = args.dry_run
     if os.geteuid() != 0 and not dry:
         log("install needs root")
         return 1
-    if sys.version_info < (3, 8):
-        log("Python >= 3.8 required")
-        return 1
-    existing_token = read_file(TOKEN_PATH, 256).strip()
-    cp = load_config()
-    url = args.hub or cp["hub"].get("url", "")
-    if not url:
-        log("--hub URL is required")
-        return 2
-    ca_pem = ""
-    if args.ca_file:
-        ca_pem = read_file(args.ca_file, 1 << 18)
-    elif os.environ.get("VC_CA_PEM"):
-        ca_pem = os.environ["VC_CA_PEM"]
-    token = existing_token
+    cp = load_config() if not is_v1_config() else load_config("/nonexistent")
+    args.hub = args.hub or cp["hub"].get("url", "")
+    args.ca_file = args.ca_file or (CA_PATH if os.path.exists(CA_PATH) else "")
     code = args.code or os.environ.pop("VC_ENROLL_CODE", "")
     if args.code_file:
         code = read_file(args.code_file, 256).strip()   # a 0600 file never shows up in `ps`
-    if code:
-        if dry:
-            print("+ enroll with the hub at %s as %s" % (url, hostname()))
-        else:
-            tmp_ca = ""
-            if ca_pem:
-                tmp_ca = "/tmp/vc-ca-%d.pem" % os.getpid()
-                fd = os.open(tmp_ca, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                with os.fdopen(fd, "w") as f:
-                    f.write(ca_pem)
-            try:
-                ans = Hub(url, tmp_ca).post("/api/v1/enroll", {
-                    "code": code, "hostname": hostname(), "machine": machine_hash(),
-                    "client_version": VERSION})
-            except (HubError, ValueError) as e:
-                log("enrollment failed: %s" % e)
-                return 1
-            finally:
-                if tmp_ca and os.path.exists(tmp_ca):
-                    os.unlink(tmp_ca)
-            token = ans.get("token", "")
-            if not token:
-                log("hub did not return a valid token")
-                return 1
-    elif not token:
-        log("--code is required for a first install")
+    token = read_file(TOKEN_PATH, 256).strip()
+    if not code and not token:
+        log("--code (or --code-file) is required for a first install")
         return 2
-
-    docker_group = args.docker
-    if dry or subprocess.run(["id", SERVICE_USER], stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL).returncode != 0:
-        sh(["useradd", "--system", "--no-create-home", "--home-dir", "/nonexistent",
-            "--shell", "/usr/sbin/nologin", SERVICE_USER], dry)
-    groups = [g for g in ("adm", "systemd-journal") if _group_exists(g)]
-    if docker_group and _group_exists("docker"):
-        groups.append("docker")
-        print("! WARNING: membership of the 'docker' group is root-equivalent on this host.")
-        print("!          Prefer a read-only docker-socket-proxy and `collect.docker = http://127.0.0.1:PORT`.")
-    if groups:
-        sh(["usermod", "-aG", ",".join(groups), SERVICE_USER], dry)
+    # 1. preflight: nothing is written and no code is used unless every blocking check passes
+    if not print_preflight(preflight(args, need_root=not dry)):
+        if not dry:
+            log("nothing was changed on this machine and the enrollment code was not used")
+            return 3
     if dry:
+        print("+ create user %s, groups adm,systemd-journal%s" % (SERVICE_USER, ",docker" if args.docker else ""))
         print("+ install %s -> %s (root:root 0755), symlink %s" % (os.path.abspath(sys.argv[0]), INSTALL_PATH, BIN_LINK))
-        print("+ write %s, %s (0640 root:%s), systemd units, enable timer" % (CONF_PATH, TOKEN_PATH, SERVICE_USER))
+        print("+ write %s (0640 root:%s)%s" % (CONF_PATH, SERVICE_USER, ", " + CA_PATH if args.ca_file else ""))
+        print("+ enroll with %s as %s, write %s" % (args.hub, hostname(), TOKEN_PATH))
+        print("+ install systemd units, enable timer, run a first report and check it was accepted")
         return 0
-    os.makedirs(INSTALL_DIR, mode=0o755, exist_ok=True)
-    shutil.copyfile(os.path.abspath(sys.argv[0]), INSTALL_PATH + ".new")
-    os.chmod(INSTALL_PATH + ".new", 0o755)
-    os.chown(INSTALL_PATH + ".new", 0, 0)
-    os.replace(INSTALL_PATH + ".new", INSTALL_PATH)
-    if os.path.lexists(BIN_LINK):
-        os.unlink(BIN_LINK)
-    os.symlink(INSTALL_PATH, BIN_LINK)
-    os.makedirs(ETC, mode=0o750, exist_ok=True)
-    gid = grp_gid(SERVICE_USER)
-    os.chown(ETC, 0, gid)
-    os.chmod(ETC, 0o750)
-    cp["hub"]["url"] = url
-    if ca_pem:
-        _write_secret(CA_PATH, ca_pem, 0o644, 0, 0)
-        cp["hub"]["ca"] = CA_PATH
-    if args.docker_endpoint:
-        cp["collect"]["docker"] = args.docker_endpoint
-    for spec in args.log or []:
-        _apply_log_spec(cp, spec)
-    _write_conf(cp)
-    _write_secret(TOKEN_PATH, token + "\n", 0o640, 0, gid)
-    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
-    pw = pwd.getpwnam(SERVICE_USER)
-    os.chown(STATE_DIR, pw.pw_uid, pw.pw_gid)
-    for name, text in (("vigicortex-agent.service", SERVICE_UNIT.format(user=SERVICE_USER, path=INSTALL_PATH)),
-                       ("vigicortex-agent.timer", TIMER_UNIT)):
-        _write_secret(os.path.join(UNIT_DIR, name), text, 0o644, 0, 0)
+    # 2. everything that can fail locally, BEFORE enrolling
+    try:
+        if subprocess.run(["id", SERVICE_USER], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+            sh(["useradd", "--system", "--no-create-home", "--home-dir", "/nonexistent",
+                "--shell", "/usr/sbin/nologin", SERVICE_USER], False)
+        groups = [g for g in ("adm", "systemd-journal") if _group_exists(g)]
+        if args.docker and _group_exists("docker"):
+            groups.append("docker")
+            print("! WARNING: membership of the 'docker' group is root-equivalent on this host.")
+            print("!          Prefer a read-only docker-socket-proxy and `--docker-endpoint http://127.0.0.1:PORT`.")
+        if groups:
+            sh(["usermod", "-aG", ",".join(groups), SERVICE_USER], False)
+        os.makedirs(INSTALL_DIR, mode=0o755, exist_ok=True)
+        src = os.path.abspath(sys.argv[0])
+        if src != INSTALL_PATH:
+            shutil.copyfile(src, INSTALL_PATH + ".new")
+            os.chmod(INSTALL_PATH + ".new", 0o755)
+            os.chown(INSTALL_PATH + ".new", 0, 0)
+            os.replace(INSTALL_PATH + ".new", INSTALL_PATH)
+        if os.path.lexists(BIN_LINK):
+            os.unlink(BIN_LINK)
+        os.symlink(INSTALL_PATH, BIN_LINK)
+        os.makedirs(ETC, mode=0o750, exist_ok=True)
+        gid = grp_gid(SERVICE_USER)
+        os.chown(ETC, 0, gid)
+        os.chmod(ETC, 0o750)
+        cp["hub"]["url"] = args.hub
+        if args.ca_file and os.path.abspath(args.ca_file) != CA_PATH:
+            _write_secret(CA_PATH, read_file(args.ca_file, 1 << 18), 0o644, 0, 0)
+        if args.ca_file:
+            cp["hub"]["ca"] = CA_PATH
+        if args.docker_endpoint:
+            cp["collect"]["docker"] = args.docker_endpoint
+        for spec in args.log or []:
+            _apply_log_spec(cp, spec)
+        _write_conf(cp)
+        os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+        pw = pwd.getpwnam(SERVICE_USER)
+        os.chown(STATE_DIR, pw.pw_uid, pw.pw_gid)
+        for name, text in (("vigicortex-agent.service", SERVICE_UNIT.format(user=SERVICE_USER, path=INSTALL_PATH)),
+                           ("vigicortex-agent.timer", TIMER_UNIT)):
+            _write_secret(os.path.join(UNIT_DIR, name), text, 0o644, 0, 0)
+    except (OSError, KeyError, SystemExit) as e:
+        log("local installation failed before enrollment: %s" % e)
+        log("the enrollment code was NOT used; fix the problem, run `vc-agent uninstall`, then install again")
+        return 4
+    # 3. enroll (consumes the one-time code) and store the token
+    if code:
+        try:
+            ans = Hub(args.hub, CA_PATH if args.ca_file else "").post("/api/v1/enroll", {
+                "code": code, "hostname": hostname(), "machine": machine_hash(), "client_version": VERSION})
+        except (HubError, ValueError) as e:
+            log("enrollment refused by the hub: %s" % e)
+            return 1
+        token = ans.get("token", "")
+        if not token:
+            log("hub did not return a valid token")
+            return 1
+        try:
+            _write_secret(TOKEN_PATH, token + "\n", 0o640, 0, grp_gid(SERVICE_USER))
+        except OSError as e:
+            log("enrolled, but the token could not be saved (%s): revoke this host on the hub and reinstall" % e)
+            return 4
+    # 4. activate, then prove the whole chain with a first real report from inside the sandbox
     sh(["systemctl", "daemon-reload"], False)
-    sh(["systemctl", "enable", "--now", "vigicortex-agent.timer"], False)
-    sh(["systemctl", "start", "--no-block", "vigicortex-agent.service"], False, check=False)
-    print("vc-agent installed. Status: vc-agent status | Logs: journalctl -u vigicortex-agent")
-    return 0
+    sh(["systemctl", "enable", "vigicortex-agent.timer"], False)
+    first = subprocess.run(["systemctl", "start", "--wait", "vigicortex-agent.service"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=330).returncode
+    sh(["systemctl", "start", "vigicortex-agent.timer"], False, check=False)
+    st = load_state()
+    if first == 0 and st.get("last_ok"):
+        print("first report accepted by the hub (%d log event templates)" % st.get("last_events", 0))
+        print("vc-agent installed. Status: vc-agent status | Logs: journalctl -u vigicortex-agent")
+        return 0
+    log("installed and enrolled, but the first report FAILED: %s" % (st.get("last_error") or "see journalctl -u vigicortex-agent"))
+    log("the timer will retry every 15 minutes; run `vc-agent check` to diagnose")
+    return 5
 
 
 def _apply_log_spec(cp, spec: str) -> None:
@@ -1357,15 +1554,18 @@ def cmd_uninstall(args) -> int:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="vc-agent", description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    p = sub.add_parser("install", help="enroll and install (root)")
-    p.add_argument("--hub", help="hub ingest URL, https://...")
-    p.add_argument("--code", help="one-time enrollment code (or env VC_ENROLL_CODE)")
-    p.add_argument("--code-file", help="read the enrollment code from this file (vc-deploy uses it)")
-    p.add_argument("--ca-file", help="PEM CA to pin for the hub certificate")
-    p.add_argument("--docker", action="store_true", help="add the agent user to the docker group (root-equivalent!)")
-    p.add_argument("--docker-endpoint", help="e.g. http://127.0.0.1:2375 (read-only socket proxy)")
-    p.add_argument("--log", action="append", help="custom log source name:type:value[:match]")
-    p.add_argument("--dry-run", action="store_true")
+    for name, hlp in (("install", "preflight, enroll and install (root)"),
+                      ("preflight", "check everything an install needs; changes nothing")):
+        p = sub.add_parser(name, help=hlp)
+        p.add_argument("--hub", help="hub ingest URL, https://...")
+        p.add_argument("--ca-file", help="PEM CA to pin for the hub certificate")
+        p.add_argument("--docker", action="store_true", help="add the agent user to the docker group (root-equivalent!)")
+        p.add_argument("--docker-endpoint", help="e.g. http://127.0.0.1:2375 (read-only socket proxy)")
+        p.add_argument("--log", action="append", help="custom log source name:type:value[:match]")
+        if name == "install":
+            p.add_argument("--code", help="one-time enrollment code (or env VC_ENROLL_CODE)")
+            p.add_argument("--code-file", help="read the enrollment code from this file (vc-deploy uses it)")
+            p.add_argument("--dry-run", action="store_true")
     p = sub.add_parser("uninstall", help="remove everything (root)")
     p.add_argument("--purge-user", action="store_true")
     p.add_argument("--dry-run", action="store_true")
@@ -1390,8 +1590,12 @@ def main(argv=None) -> int:
     ls.add_parser("remove").add_argument("name")
     ls.add_parser("test").add_argument("name")
     args = ap.parse_args(argv)
-    return {"install": cmd_install, "uninstall": cmd_uninstall, "run": cmd_run, "status": cmd_status,
-            "check": cmd_check, "logs": cmd_logs}[args.cmd](args)
+    try:
+        return {"install": cmd_install, "preflight": cmd_preflight, "uninstall": cmd_uninstall, "run": cmd_run,
+                "status": cmd_status, "check": cmd_check, "logs": cmd_logs}[args.cmd](args)
+    except configparser.Error as e:
+        log("invalid %s: %s" % (CONF_PATH, str(e).splitlines()[0]))
+        return 2
 
 
 if __name__ == "__main__":

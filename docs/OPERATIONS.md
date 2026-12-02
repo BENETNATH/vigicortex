@@ -64,6 +64,29 @@ hub asks for them).
   `vc-agent status`, `systemctl list-timers vigicortex-agent.timer`,
   `journalctl -u vigicortex-agent -n 50`.
 
+## Install results (`vc-agent install` / `vc-deploy install`)
+
+| exit | meaning | what was changed |
+|---|---|---|
+| 0 | installed, enrolled, first report accepted | everything |
+| 3 | preflight failed (space, write test, OS, systemd, v1 leftovers, hub unreachable, bad option) | nothing; the code was not used |
+| 4 | local installation failed before enrollment | partial files (`vc-agent uninstall` cleans); the code was not used |
+| 1 | the hub refused the enrollment (expired/used code, name already enrolled) | local files only |
+| 5 | installed and enrolled, but the first report failed | everything; the timer retries every 15 min |
+
+`vc-deploy preflight` runs the checks of exit code 3 on a whole list without changing anything.
+
+## Disk space
+
+| where | guard |
+|---|---|
+| client install | ≥ 5 MB and a write test on each install location; temp upload in the first of `/tmp`, `/var/tmp`, `/dev/shm` with ≥ 2 MB |
+| client runtime | partitions reported every cycle (findings at 90 % / 95 %); a full `/var` makes the run stop cleanly and retry |
+| hub install | 300 MB for the program, ≥ 1 GB (2 GB recommended) for the data directory |
+| hub feeds | refused below 512 MB free (previous data kept, `hub:feed:*` finding); downloaded into the data directory |
+| hub backups | skipped if the disk cannot hold one more copy (`hub:backup` finding); no half-written file left |
+| hub data disk | `hub:disk` finding at 90 % (high at 95 %) |
+
 ## Troubleshooting a client
 
 ```bash

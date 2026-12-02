@@ -121,7 +121,12 @@ git clone <repository-url> vigicortex && cd vigicortex
 sudo ./deploy/install-hub.sh
 ```
 
-The script creates the `vc-hub` user, a virtualenv in `/opt/vigicortex-hub`, the configuration
+It first runs a **preflight** that changes nothing and stops on any blocking problem: Python ≥ 3.10
+and venv, systemd, free space (300 MB for the program, at least 1 GB — 2 GB recommended — for the
+data directory), memory, ports 8780/8781 free, no v1 leftovers, outbound HTTPS to the feeds.
+`sudo ./deploy/install-hub.sh --preflight` runs only these checks.
+
+The script then creates the `vc-hub` user, a virtualenv in `/opt/vigicortex-hub`, the configuration
 `/etc/vigicortex/hub.env` (from [deploy/hub.env.example](deploy/hub.env.example), never
 overwritten on upgrade), the data directory `/var/lib/vigicortex` (mode 0700), the hardened
 `vigicortex-hub` service, and asks for the portal password. It is re-runnable for upgrades.
@@ -140,9 +145,9 @@ Then:
 ## Enroll clients
 
 Enrollment uses single-use codes (15 minutes, bound to the host name). `vc-deploy` does
-everything from **your workstation**: it asks the hub for a code per host through the admin API,
-copies the agent from your checkout, runs the installer with sudo, and removes its temporary
-files. Do not run it on the hub: it handles your SSH password and an admin token, which the hub
+everything from **your workstation**: it copies the agent from your checkout, runs a preflight on
+the host, and only then asks the hub for a code, installs, and checks that the first report was
+accepted. Do not run it on the hub: it handles your SSH password and an admin token, which the hub
 must never see.
 
 ```bash
@@ -151,14 +156,39 @@ export VC_ADMIN_TOKEN=vca_...                        # admin-scope token
 export VC_INGEST_URL=https://hub.example.org         # what clients push to
 export VC_CA=~/vigicortex-ca.pem                     # optional: pin a private CA
 
-cat > hosts.txt <<'EOF'
-web1
-alice@db1:2222
-# comments are fine
-EOF
+printf 'web1\nalice@db1:2222\n' > hosts.txt         # [user@]host[:port], one per line, # comments
 
-client/vc-deploy install --hosts-file hosts.txt --ask-pass
+client/vc-deploy preflight --hosts-file hosts.txt --ask-pass   # check every host, change nothing
+client/vc-deploy install   --hosts-file hosts.txt --ask-pass   # preflight again, then install
 ```
+
+### What is checked, and in which order
+
+An install is built so that a problem is found **before** anything is written or an enrollment
+code is used, and so that a success means the machine really reports:
+
+1. **Workstation**: the admin URL, CA and token are checked once (`GET /api/v1/status`) before any
+   host is contacted.
+2. **Upload** of the agent to a private temporary directory: the first of `/tmp`, `/var/tmp`,
+   `/dev/shm` with at least 2 MB free is used (a small or full `/tmp` is common).
+3. **Preflight on the host** (as root, read-only). Any `FAIL` stops here: nothing changed, no code
+   requested.
+   * Python ≥ 3.8, Debian/Ubuntu, `dpkg-query`, systemd running, user-management tools;
+   * **free space** (≥ 5 MB) on every install location (`/usr/local/lib`, `/etc`, `/var/lib`,
+     `/etc/systemd/system`) **and a real write test** on each (read-only or full filesystems);
+   * no VigiCortex v1 leftovers (otherwise: run `cleanup-v1` first);
+   * syntax of custom log sources and of the Docker endpoint;
+   * the hub reached **from that host** over TLS with the given CA, and the clock offset with the
+     hub (warning above 2 minutes);
+   * warnings: already enrolled, Docker group requested, low memory, no readable system logs.
+4. **Local installation** (user, program, configuration, units). A failure here still has not used
+   the code.
+5. **Enrollment** (the code is consumed) and token written.
+6. **First report**, run inside the agent's sandbox. The install only says `OK` once the hub has
+   accepted it; otherwise the reason is shown (TLS, token, network) and the timer keeps retrying.
+
+Each host is handled independently: one failing host never stops the others, and the summary
+lists them all.
 
 * `--ask-pass` asks **once** for the SSH/sudo password used for the whole list (kept in a 0600
   file in a private tmpfs directory for the run, never on a command line or in the environment,
@@ -174,10 +204,11 @@ Other modes, same host list:
 
 | command | does |
 |---|---|
+| `vc-deploy preflight` | all install checks on each host, changes nothing, needs no admin token |
 | `vc-deploy check` | self-diagnosis on each host (Python, dpkg, logs readable, Docker reachable, custom sources valid, permissions) |
 | `vc-deploy status` | last successful report, last error |
 | `vc-deploy run` | push a report now |
-| `vc-deploy upgrade` | ship the agent from your checkout |
+| `vc-deploy upgrade` | ship the agent from your checkout: checked to run on the host's Python first, swapped atomically, previous version kept as `vc-agent.prev`, then one real report |
 | `vc-deploy uninstall` | remove everything (then revoke the host in the portal) |
 | `vc-deploy cleanup-v1 [--apply]` | remove a VigiCortex v1 client install (dry run by default) |
 | `vc-deploy setup-key` | install the optional restricted key (below) |
@@ -203,9 +234,14 @@ need adjusting.
 ### Manual install of one client
 
 ```bash
+sudo python3 vc-agent preflight --hub https://hub.example.org [--ca-file ca.pem]   # optional, changes nothing
 sudo python3 vc-agent install --hub https://hub.example.org --code VC-XXXX-XXXX-XXXX-XXXX \
      [--ca-file ca.pem] [--docker | --docker-endpoint http://127.0.0.1:2375] [--log ...]
 ```
+
+`install` always runs the same preflight first. Exit codes: `0` installed and first report
+accepted, `3` preflight failed (nothing changed), `4` local installation failed (code not used),
+`1` enrollment refused by the hub, `5` installed but the first report failed.
 
 The code comes from the portal (**Enroll**), `vcctl enroll-code <hostname>`, or
 `sudo vigicortex-hub enroll-code --label <hostname>` on the hub.
@@ -357,6 +393,12 @@ With no channel configured, the hub raises a finding about it.
 
 ## Hygiene and retention
 
+Disk space is watched on both sides: every client reports its partitions (findings at 90 % and
+95 %); the hub watches its own data disk, refuses to download feeds with less than 512 MB free
+(old data is kept, a finding says why), and skips the daily backup rather than filling the disk
+(a `hub:backup` finding stays open until a backup succeeds again). Feeds are downloaded to the
+data directory, never to a RAM-backed `/tmp`.
+
 Hub, daily: purge by retention (log events 14 days, metrics 14 days, resolved findings 90 days,
 digests 180 days, audit 365 days, revoked hosts 30 days, used/expired enrollment codes 7 days),
 `PRAGMA quick_check`, WAL checkpoint, VACUUM when worthwhile, an online SQLite backup in
@@ -365,7 +407,7 @@ checks itself (disk, feed freshness, database integrity, operator password, noti
 channel) and reports problems as findings.
 
 Client: no raw log is ever stored or sent; state is a small JSON of cursors, pruned of files that
-disappeared; the agent reports its own hygiene problems (running as root, world-readable token,
+disappeared; if the state cannot be saved (full `/var`), the run ends cleanly and retries; the agent reports its own hygiene problems (running as root, world-readable token,
 writable program file, Docker group membership, clock skew); `vc-agent uninstall` removes
 everything.
 

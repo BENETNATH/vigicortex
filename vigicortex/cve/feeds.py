@@ -363,9 +363,9 @@ def _set_etag(db_path, name: str, etag: str | None) -> None:
                   "SET value=excluded.value", (f"etag:{name}", etag))
 
 
-def sync_debian(db_path, url: str, suites: tuple[str, ...], fetch=download) -> dict:
+def sync_debian(db_path, url: str, suites: tuple[str, ...], fetch=download, tmp_root: str | None = None) -> dict:
     name = "debian-st"
-    tmpdir = tempfile.mkdtemp(prefix="vc-feed-")
+    tmpdir = tempfile.mkdtemp(prefix="vc-feed-", dir=tmp_root)
     try:
         dest = os.path.join(tmpdir, "st.json")
         r = fetch(url, dest, MAX_ST_BYTES, _etag(db_path, name))
@@ -384,10 +384,10 @@ def sync_debian(db_path, url: str, suites: tuple[str, ...], fetch=download) -> d
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
-def sync_ubuntu(db_path, base: str, codename: str, fetch=download) -> dict:
+def sync_ubuntu(db_path, base: str, codename: str, fetch=download, tmp_root: str | None = None) -> dict:
     name = f"ubuntu-{codename}"
     url = f"{base.rstrip('/')}/com.ubuntu.{codename}.usn.oval.xml.bz2"
-    tmpdir = tempfile.mkdtemp(prefix="vc-feed-")
+    tmpdir = tempfile.mkdtemp(prefix="vc-feed-", dir=tmp_root)
     try:
         dest = os.path.join(tmpdir, "oval.xml.bz2")
         r = fetch(url, dest, MAX_OVAL_BYTES, _etag(db_path, name))
@@ -405,9 +405,30 @@ def sync_ubuntu(db_path, base: str, codename: str, fetch=download) -> dict:
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+MIN_FEED_FREE_BYTES = 512 * 1024 * 1024   # download + staging tables + swap need room; refuse early otherwise
+
+
 def sync_all(settings, fetch=download) -> list[dict]:
+    """Downloads go to the data directory (on disk), never to /tmp: on small VMs /tmp is often a
+    RAM-backed tmpfs and a large feed would eat the hub's memory budget."""
+    names = (["debian-st"] if settings.debian_suites else []) + [f"ubuntu-{cn}" for cn in settings.ubuntu_codenames]
+    tmp_root = os.path.join(str(settings.data_dir), "feeds-tmp")
+    try:
+        os.makedirs(tmp_root, mode=0o700, exist_ok=True)
+        for old in os.listdir(tmp_root):          # leftovers of an interrupted sync
+            shutil.rmtree(os.path.join(tmp_root, old), ignore_errors=True)
+        free = shutil.disk_usage(tmp_root).free
+    except OSError as e:
+        free, err = 0, f"data directory not usable: {e}"
+    else:
+        err = (f"not enough disk space for feeds: {free // 2**20} MB free in {settings.data_dir}, "
+               f"{MIN_FEED_FREE_BYTES // 2**20} MB needed") if free < MIN_FEED_FREE_BYTES else ""
+    if err:   # previous feed data stays in place; the hub raises a 'feed failing' finding
+        for n in names:
+            _meta(settings.db_path, n, False, err)
+        return [{"feed": n, "status": "error", "error": err} for n in names]
     out = [sync_debian(settings.db_path, settings.feed_debian_url,
-                       settings.debian_suites, fetch)] if settings.debian_suites else []
+                       settings.debian_suites, fetch, tmp_root)] if settings.debian_suites else []
     for cn in settings.ubuntu_codenames:
-        out.append(sync_ubuntu(settings.db_path, settings.feed_oval_base, cn, fetch))
+        out.append(sync_ubuntu(settings.db_path, settings.feed_oval_base, cn, fetch, tmp_root))
     return out
