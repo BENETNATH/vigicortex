@@ -5,7 +5,8 @@
 | | |
 |---|---|
 | program | `/opt/vigicortex-hub/venv` (wrappers `/usr/local/bin/vigicortex-hub`, `vcctl`) |
-| configuration | `/etc/vigicortex/hub.env` (root:vc-hub 0640) |
+| configuration | `/etc/vigicortex-hub/hub.env` (root:vc-hub 0640); `deploy.env` and `ca.pem` (0644, not secret) |
+| TLS (layout A) | `/etc/vigicortex-hub/tls/` (0750): `ca.key` root 0600, `hub.key` 0640, `ca.pem`/`hub.pem` |
 | data | `/var/lib/vigicortex/vigicortex.db` (+ `-wal`), `operator.json`, `backups/` — all 0600/0700 |
 | service | `vigicortex-hub.service`, logs in `journalctl -u vigicortex-hub` |
 
@@ -29,6 +30,19 @@ sudo vigicortex-hub enroll-code --label HOSTNAME [--ttl MINUTES]
 The hub reports its own problems as findings of kind `hub` (disk ≥ 90 %, a feed failing or
 older than 48 h, no feed ever loaded, no notification channel, no operator password, database
 integrity failure).
+
+## Portal and TLS (internal network)
+
+* Portal: `ssh -L 8781:127.0.0.1:8781 you@<hub>` then `https://127.0.0.1:8781`. It never listens on
+  the network.
+* Certificate: valid 5 years; a `hub:tls` finding appears 30 days before expiry. Renew with the same
+  CA (nothing to change on clients):
+  `sudo deploy/make-tls.sh --renew --ip <hub address> && sudo systemctl restart vigicortex-hub`.
+  `sudo deploy/make-tls.sh --show` prints what it covers.
+* Hub address changed: `--renew --ip <new address>`, update `VC_INGEST_URL` in
+  `/etc/vigicortex-hub/deploy.env` and `[hub] url` in each client's `/etc/vigicortex/agent.conf`.
+* A new CA (lost `ca.key`) means re-pinning every client: re-run `vc-deploy install` (the agent
+  keeps its token and only takes the new `ca.pem`).
 
 ## Backups and restore
 

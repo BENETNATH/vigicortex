@@ -86,6 +86,16 @@ def maintain(settings) -> dict:
         conn.close()
 
 
+def cert_expiry(path: str) -> float | None:
+    """notAfter of a PEM certificate as a UNIX time (stdlib only), None if unreadable."""
+    import ssl
+    try:
+        info = ssl._ssl._test_decode_cert(path)       # noqa: SLF001 — stable since Python 3.2
+        return ssl.cert_time_to_seconds(info["notAfter"])
+    except (OSError, ValueError, KeyError, AttributeError):
+        return None
+
+
 def self_checks(conn, settings, integrity_ok: bool = True, now: float | None = None,
                 backup_error: str | None = None) -> None:
     """The hub reports its own condition through the same findings pipeline."""
@@ -118,6 +128,15 @@ def self_checks(conn, settings, integrity_ok: bool = True, now: float | None = N
     if settings.feeds_enabled and not conn.execute("SELECT 1 FROM feed_meta LIMIT 1").fetchone() \
             and now - (conn.execute("SELECT MIN(created_at) FROM hosts").fetchone()[0] or now) > DAY:
         flag("hub:feed:none", "medium", "No vulnerability feed has ever been loaded")
+    if settings.tls_cert:
+        exp = cert_expiry(settings.tls_cert)
+        if exp is None:
+            flag("hub:tls", "high", "Hub TLS certificate unreadable: " + str(settings.tls_cert)[:100])
+        elif exp - now < 30 * DAY:
+            days = int((exp - now) // DAY)
+            flag("hub:tls", "critical" if days < 7 else "high",
+                 ("Hub TLS certificate EXPIRED" if days < 0 else f"Hub TLS certificate expires in {days} days")
+                 + " (renew: sudo deploy/make-tls.sh --renew --ip <hub address>, then restart the hub)")
     if not notify.channels(settings):
         flag("hub:no-notify", "low", "No notification channel configured (ntfy / e-mail / webhook)")
     if not settings.operator_password_hash and not settings.operator_file.exists():

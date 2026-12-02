@@ -38,4 +38,4 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: shellcheck -S warning deploy/install-hub.sh deploy/cleanup/cleanup-v1.sh
+      - run: shellcheck -S warning deploy/install-hub.sh deploy/make-tls.sh deploy/cleanup/cleanup-v1.sh

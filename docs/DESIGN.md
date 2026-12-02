@@ -6,7 +6,7 @@
 |---|---|---|---|
 | hub | `vigicortex/` (FastAPI, SQLite) | hub VM | `vc-hub`, systemd `vigicortex-hub.service` |
 | agent | `client/vc-agent` (one file, stdlib, Python ≥ 3.8) | each client | `vigicortex`, systemd timer every 15 min |
-| deployer | `client/vc-deploy` (+ `client/vc-deploy-helper` on clients for the restricted key) | operator workstation | you |
+| deployer | `client/vc-deploy` (+ `client/vc-deploy-helper` on clients for the restricted key) | the hub or your computer | you |
 | CLI | `vigicortex/vcctl.py` (`vcctl`) | anywhere | you / your agent |
 | v1 cleanup | `deploy/cleanup/cleanup-v1.sh` | hub and clients, once | root |
 

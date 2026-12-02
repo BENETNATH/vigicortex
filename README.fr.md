@@ -1,78 +1,120 @@
-# VigiCortex — guide de démarrage (français)
+# VigiCortex — guide en français
 
-La documentation de référence est en anglais ([README.md](README.md)). Ce guide résume
-l'essentiel pour installer et utiliser VigiCortex v2.
+La documentation de référence est en anglais ([README.md](README.md)). Ce guide donne l'essentiel
+et la procédure complète pour le cas courant : hub et clients sur le même réseau interne, accès
+Internet sortant seulement, pas de DNS, connexion en SSH, et tout fait depuis le hub.
 
 ## En bref
 
 VigiCortex surveille une petite flotte de machines Debian/Ubuntu (10 à 50). Chaque machine
-**pousse** toutes les 15 minutes son inventaire (OS, noyau, paquets), ses métriques, ses ports en
-écoute, ses conteneurs et une version **réduite** de ses logs. Le hub répond en quelques secondes
-à « qui est exposé à la CVE-X ? » et « qui a tel paquet en dessous de telle version ? », détecte les
-attaques visibles dans les logs, ouvre des alertes dédupliquées et vous notifie.
-
-Hub = un processus Python + SQLite. Client = un seul fichier Python, sans dépendance.
+**pousse** toutes les 15 minutes son inventaire (OS, noyau, paquets), ses métriques, ses partitions,
+ses ports en écoute, ses conteneurs et une version **réduite** de ses logs. Le hub répond en
+quelques secondes à « qui est exposé à la CVE-X ? » et « qui a tel paquet en dessous de telle
+version ? », détecte les attaques visibles dans les logs, ouvre des alertes dédupliquées et vous
+notifie. Hub = un processus Python + SQLite. Client = un seul fichier Python, sans dépendance.
 
 ## Sécurité, en une phrase par point
 
-* Le hub **ne peut rien faire** sur les clients : aucun canal hub → client, aucune clé SSH sur le hub.
+* Le hub **ne peut rien faire** sur les clients : aucun canal hub → client, aucune clé stockée.
 * Un client compromis ne compromet pas le hub : données validées strictement, port d'ingestion
   séparé du portail, limites de taille et de débit.
-* Le code de l'agent vient de **votre** copie du dépôt (via `vc-deploy`), jamais du hub ; les mises
-  à jour par la clé restreinte doivent être signées par votre clé.
-* Secrets hachés, TLS obligatoire, jeton client lié à la machine (vol détecté), agent sans
-  privilèges dans un service systemd durci, Docker en option seulement (équivalent root, signalé).
-* Les textes venant des clients sont marqués « non fiables » pour qu'un agent IA ne les prenne pas
-  pour des instructions ; un jeton `agent` peut annoter mais jamais fermer ou rétrograder une alerte.
+* TLS partout : le hub a sa propre petite autorité de certification privée, les clients la vérifient.
+* Le portail n'écoute que sur `127.0.0.1` du hub : on y accède par tunnel SSH, il n'est jamais exposé.
+* Secrets hachés, jeton client lié à la machine (vol détecté), agent sans privilèges dans un
+  service systemd durci, Docker en option seulement (équivalent root, signalé).
+* Un jeton `agent` (pour votre IA) peut annoter mais jamais fermer ou rétrograder une alerte.
 
-## Installer le hub
+## Procédure complète (v1 → v2), depuis le hub
+
+`192.0.2.10` = adresse interne du hub, à remplacer.
+
+**0. Préparer** — se connecter au hub en `ssh` simple (**jamais `ssh -A`**) :
 
 ```bash
-git clone -b v2 <url-du-dépôt> vigicortex && cd vigicortex
-sudo ./deploy/install-hub.sh --preflight   # vérifie espace disque, mémoire, ports, systemd, restes v1
-sudo ./deploy/install-hub.sh            # crée l'utilisateur, le service, demande le mot de passe du portail
-sudoedit /etc/vigicortex/hub.env        # VC_PUBLIC_URL, notifications (ntfy, mail, webhook)
-sudo systemctl restart vigicortex-hub
+ssh vous@192.0.2.10
+git clone -b v2 <url-du-dépôt> vigicortex-v2 && cd vigicortex-v2
+nano hosts.txt      # une machine par ligne (web1 ou vous@db1:2222) ; ajoutez le hub s'il doit être surveillé
 ```
 
-Mettre un reverse proxy TLS devant (exemple Caddy : `deploy/Caddyfile.example`) : un nom pour les
-clients (port 8780), un nom pour vous (portail et API, port 8781, idéalement restreint à votre
-réseau d'administration).
-
-Jeton pour déployer les clients : `sudo vigicortex-hub token --label deploy --scope admin`.
-
-## Déployer les clients depuis votre poste
-
-À lancer depuis **votre poste**, pas depuis le hub (le hub ne doit jamais voir vos identifiants).
+**1. Nettoyer les clients (v1)** — mot de passe demandé une seule fois :
 
 ```bash
-export VC_ADMIN_URL=https://hub-admin.example.org VC_ADMIN_TOKEN=vca_... VC_INGEST_URL=https://hub.example.org
-client/vc-deploy install --hosts-file hosts.txt --ask-pass
+client/vc-deploy cleanup-v1 --hosts-file hosts.txt --ask-pass --accept-new-host-keys          # simulation
+client/vc-deploy cleanup-v1 --hosts-file hosts.txt --ask-pass --accept-new-host-keys --apply  # exécution
+```
+
+**2. Nettoyer le hub (v1)** — sauvegarde dans `/root`, `operator.env` conservé :
+
+```bash
+sudo deploy/cleanup/cleanup-v1.sh            # simulation
+sudo deploy/cleanup/cleanup-v1.sh --apply    # taper « yes »
+```
+
+**3. Installer le hub v2** :
+
+```bash
+sudo ./deploy/install-hub.sh --preflight --tls-ip 192.0.2.10   # vérifications seules
+sudo ./deploy/install-hub.sh --tls-ip 192.0.2.10               # installe, demande le mot de passe du portail
+sudoedit /etc/vigicortex-hub/hub.env    # notifications : reprendre /etc/vigicortex/operator.env
+sudo systemctl restart vigicortex-hub
+sudo vigicortex-hub check
+```
+
+`--tls-ip` crée le certificat pour l'adresse IP (pas besoin de DNS), ouvre l'ingestion TLS sur le
+port 8780 (réservée au sous-réseau du hub) et garde le portail sur `127.0.0.1:8781`.
+**Ouvrez le port TCP 8780 des clients vers le hub** sur le pare-feu interne.
+
+**4. Déployer les clients** :
+
+```bash
+sudo vigicortex-hub token --label deploy --scope admin    # copier le jeton vca_... (affiché une seule fois)
+export VC_ADMIN_TOKEN=vca_...
+client/vc-deploy preflight --hosts-file hosts.txt --ask-pass   # vérifie chaque machine, ne change rien
+client/vc-deploy install   --hosts-file hosts.txt --ask-pass   # installe et vérifie le premier rapport
 ```
 
 Avant toute installation, une **vérification préalable** tourne sur chaque machine, sans rien
-modifier et sans consommer de code d'enrôlement : Python ≥ 3.8, Debian/Ubuntu, systemd,
-**liste de toutes les partitions** avec leur espace libre (alerte au-delà de 90 %, celles qui
-reçoivent l'agent sont signalées ; si tout est sur `/`, c'est `/` qui est contrôlé),
-**espace libre (≥ 5 Mo) et test d'écriture réel** sur chaque emplacement d'installation, restes de
-la v1, syntaxe des options, accès au hub en TLS depuis la machine, décalage d'horloge. Le
-répertoire temporaire d'envoi est le premier endroit avec assez de place parmi `/tmp`, `/var/tmp`,
-`/dev/shm`, votre dossier personnel, puis n'importe quelle autre partition accessible en écriture ;
-si aucun ne convient, toutes les partitions sont affichées avec leur espace libre.
-Si un point bloque, rien n'est installé. L'installation n'affiche `OK` qu'une fois le premier
-rapport accepté par le hub. `vc-deploy preflight --hosts-file hosts.txt --ask-pass` lance
-uniquement ces vérifications.
+modifier et sans consommer de code d'enrôlement : Python ≥ 3.8, Debian/Ubuntu, systemd, **liste de
+toutes les partitions** avec leur espace libre (celles qui reçoivent l'agent sont signalées ; si
+tout est sur `/`, c'est `/` qui est contrôlé), **espace libre et test d'écriture réel** sur chaque
+emplacement d'installation, restes de la v1, accès au hub en TLS depuis la machine, horloge. Si un
+point bloque, rien n'est installé. Une machine n'est marquée `OK` qu'une fois son premier rapport
+accepté par le hub.
 
-Le mot de passe SSH/sudo est demandé **une seule fois** pour toute la liste. Autres commandes :
-`check`, `status`, `run`, `upgrade`, `uninstall`, `cleanup-v1 [--apply]`, `setup-key`
-(clé restreinte optionnelle : commande forcée, sudo limité à un seul programme, mises à jour
-signées ; ensuite `--restricted` sans mot de passe).
+**5. Valider** — portail depuis votre ordinateur :
+
+```bash
+ssh -L 8781:127.0.0.1:8781 vous@192.0.2.10
+# puis ouvrir https://127.0.0.1:8781 (accepter une fois le certificat privé), utilisateur admin
+```
+
+Toutes les machines vues il y a moins de 15 min, flux CVE Debian/Ubuntu à `ok` sur la page Status,
+une trentaine d'échecs `ssh inconnu@<client>` doivent ouvrir une alerte SSH,
+`client/vc-deploy check --hosts-file hosts.txt --ask-pass` tout à `ok`.
+
+**6. Basculer `main`** une fois validé :
+`git checkout main && git reset --hard v2 && git push --force-with-lease origin main`,
+puis supprimer `/root/vigicortex-v1-backup-*.tar.gz`.
+
+Détails : [docs/MIGRATION.md](docs/MIGRATION.md).
+
+## Déployer depuis le hub : ce que ça implique
+
+* Le mot de passe SSH/sudo tapé pour `vc-deploy` est utilisé sur le hub pendant le déploiement :
+  quelqu'un qui contrôlerait déjà le hub à ce moment-là pourrait le capter — exactement comme
+  n'importe quel `sudo` tapé sur le hub. Rien n'est conservé ensuite, et le hub ne peut toujours
+  rien faire seul sur les clients.
+* **Jamais `ssh -A` vers le hub** : root sur le hub pourrait utiliser vos clés pendant votre
+  connexion (vc-deploy vous prévient).
+* **`vc-deploy setup-key` est refusé sur le hub** : la clé restreinte et la clé de signature
+  donneraient à qui prend le hub la main sur tous les agents. À faire depuis votre ordinateur.
+* Alternative la plus stricte : lancer `vc-deploy` depuis votre ordinateur avec
+  `--jump vous@192.0.2.10` ; le hub ne fait alors que relayer du SSH chiffré (voir README).
 
 ## Les logs collectés
 
 Sans configuration : journald (ou `/var/log/auth.log`, `syslog`, `kern.log` sans journald) et
-**tous** les conteneurs Docker (si l'agent a accès à Docker). Sources personnalisées par client,
-pour les applications en service ou qui écrivent leurs propres fichiers :
+**tous** les conteneurs Docker (si l'agent a accès à Docker). Sources personnalisées par client :
 
 ```bash
 sudo vc-agent logs add monappli --type file --path '/var/log/monappli/*.log' --all
@@ -86,17 +128,14 @@ Ces sources sont configurées sur le client uniquement : le hub ne peut pas les 
 
 ## Au quotidien
 
-* Portail : flotte, hôte, alertes (acquitter, mettre en sourdine, résoudre), recherche CVE/paquet,
-  requêtes permanentes (« watches »), enrôlement, digests, état du hub.
-* CLI : `vcctl cve CVE-2024-6387`, `vcctl pkg 'openssl<3.0.11'`, `vcctl findings --min-severity high`,
-  `vcctl watch add …`, `vcctl ack 42 --note "corrigé"`.
+* Portail (par tunnel SSH) : flotte, hôte, alertes (acquitter, mettre en sourdine, résoudre),
+  recherche CVE/paquet, requêtes permanentes, enrôlement, digests, état du hub.
+* CLI sur le hub : `export VC_URL=https://127.0.0.1:8781 VC_CA=/etc/vigicortex-hub/ca.pem VC_TOKEN=vca_...`
+  puis `vcctl cve CVE-2024-6387`, `vcctl pkg 'openssl<3.0.11'`, `vcctl findings --min-severity high`.
 * Votre agent IA (Hermes ou autre) : jeton de portée `agent`, `vcctl` ou l'API REST.
-
-## Migration depuis la v1
-
-Voir [docs/MIGRATION.md](docs/MIGRATION.md) : nettoyage des clients puis du hub (simulation par
-défaut, sauvegarde, `operator.env` conservé), installation v2, enrôlement, checklist de
-validation, puis bascule de `main` sur `v2`.
+* Certificat : valable 5 ans ; le hub prévient 30 jours avant ;
+  `sudo deploy/make-tls.sh --renew --ip 192.0.2.10 && sudo systemctl restart vigicortex-hub`
+  (même autorité, rien à changer sur les clients).
 
 ## Pour aller plus loin
 

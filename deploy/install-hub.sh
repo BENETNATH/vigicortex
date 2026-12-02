@@ -4,19 +4,36 @@
 #   sudo ./deploy/install-hub.sh            install / upgrade
 #   sudo ./deploy/install-hub.sh --dry-run  show what would be done
 #   sudo ./deploy/install-hub.sh --preflight only check prerequisites (disk, memory, ports, systemd, v1 leftovers)
-# Re-runnable: configuration (/etc/vigicortex/hub.env) and data are never overwritten.
+#   sudo ./deploy/install-hub.sh --tls-ip 192.0.2.10
+#        internal network without DNS: creates a private CA + certificate for that address
+#        (deploy/make-tls.sh), serves TLS directly on the ingest port for clients, keeps the
+#        portal on 127.0.0.1 (reach it with an SSH tunnel), and writes /etc/vigicortex-hub/deploy.env
+#        so vc-deploy run on this machine needs no other setting. --tls-name NAME adds a DNS name.
+# Re-runnable: configuration (/etc/vigicortex-hub/hub.env) and data are never overwritten.
 set -euo pipefail
 
 DRY=0
-[[ "${1:-}" == "--dry-run" ]] && DRY=1
-# --preflight: only run the checks below
+PREFLIGHT_ONLY=0
+TLS_IPS=()
+TLS_NAMES=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dry-run) DRY=1 ;;
+    --preflight) PREFLIGHT_ONLY=1 ;;
+    --tls-ip) TLS_IPS+=("${2:?--tls-ip needs an address}"); shift ;;
+    --tls-name) TLS_NAMES+=("${2:?--tls-name needs a name}"); shift ;;
+    -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "unknown option: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP=/opt/vigicortex-hub
-ETC=/etc/vigicortex
+ETC=/etc/vigicortex-hub   # hub only: /etc/vigicortex belongs to the client agent (the hub VM can be a client too)
 USER_NAME=vc-hub
 
 run() { echo "+ $*"; if (( ! DRY )); then "$@"; fi; }
-[[ $EUID -eq 0 || $DRY -eq 1 || "${1:-}" == "--preflight" ]] || { echo "run as root (sudo)" >&2; exit 1; }
+[[ $EUID -eq 0 || $DRY -eq 1 || $PREFLIGHT_ONLY -eq 1 ]] || { echo "run as root (sudo)" >&2; exit 1; }
 
 # ---------------------------------------------------------------- preflight (changes nothing)
 FAILS=0
@@ -57,20 +74,86 @@ done
 if command -v python3 >/dev/null && python3 - <<'PY' 2>/dev/null; then chk ok "outbound HTTPS to the vulnerability feeds"; else chk warn "cannot reach security-tracker.debian.org over HTTPS (feeds will fail until fixed)"; fi
 import urllib.request; urllib.request.urlopen("https://security-tracker.debian.org/tracker/", timeout=10).close()
 PY
+if (( ${#TLS_IPS[@]} )); then
+  command -v openssl >/dev/null && chk ok "openssl (private TLS certificate)" || chk fail "openssl is missing (apt install openssl)"
+  for a in "${TLS_IPS[@]}"; do
+    if command -v ip >/dev/null && ip -o addr show | grep -qw "inet6\? $a/[0-9]*"; then chk ok "$a is an address of this machine"
+    else chk warn "$a is not configured on this machine (fine behind NAT; clients must reach it)"; fi
+  done
+fi
 if (( FAILS )); then echo "preflight: FAILED ($FAILS blocking problem(s)); nothing was changed." >&2; exit 3; fi
 echo "preflight: PASSED"
-[[ "${1:-}" == "--preflight" ]] && exit 0
+(( PREFLIGHT_ONLY )) && exit 0
 
 id -u "$USER_NAME" >/dev/null 2>&1 || run useradd --system --no-create-home --home-dir /nonexistent \
   --shell /usr/sbin/nologin "$USER_NAME"
 run install -d -m 0755 "$APP"
 [[ -d "$APP/venv" ]] || run python3 -m venv "$APP/venv"
 run "$APP/venv/bin/pip" install --quiet --upgrade "$SRC"
-run install -d -o root -g "$USER_NAME" -m 0750 "$ETC"
+run install -d -o root -g "$USER_NAME" -m 0755 "$ETC"   # hub.env (0640) and tls/ (0750) protect themselves
+set_env() {   # set_env KEY VALUE: replace "KEY=" or "#KEY=" in hub.env, else append
+  local k="$1" v="$2"
+  echo "+ hub.env: $k=$v"
+  (( DRY )) && return 0
+  if grep -qE "^#?$k=" "$ETC/hub.env"; then
+    python3 - "$ETC/hub.env" "$k" "$v" <<'PY'
+import re, sys
+path, key, val = sys.argv[1:4]
+text = open(path).read()
+text = re.sub(r"(?m)^#?%s=.*$" % re.escape(key), lambda m: "%s=%s" % (key, val), text, count=1)
+open(path, "w").write(text)
+PY
+  else
+    printf '%s=%s\n' "$k" "$v" >> "$ETC/hub.env"
+  fi
+}
+NEW_ENV=0
 if [[ ! -e "$ETC/hub.env" ]]; then
   run install -o root -g "$USER_NAME" -m 0640 "$SRC/deploy/hub.env.example" "$ETC/hub.env"
-  echo "-> edit $ETC/hub.env (public URL, notifications) before exposing the hub"
+  NEW_ENV=1
 fi
+if (( ${#TLS_IPS[@]} )); then
+  TLS_DIR="$ETC/tls"
+  args=()
+  for a in "${TLS_IPS[@]}"; do args+=(--ip "$a"); done
+  for n in "${TLS_NAMES[@]}"; do args+=(--name "$n"); done
+  if [[ -f "$TLS_DIR/ca.key" ]]; then
+    echo "TLS: existing private CA kept ($TLS_DIR); renew with: sudo deploy/make-tls.sh --renew ${args[*]}"
+  else
+    run "$SRC/deploy/make-tls.sh" --dir "$TLS_DIR" --group "$USER_NAME" "${args[@]}"
+  fi
+  INGEST_PORT="$( (set -a; . "$ETC/hub.env" 2>/dev/null; echo "${VC_INGEST_PORT:-8780}") )"
+  ADMIN_PORT="$( (set -a; . "$ETC/hub.env" 2>/dev/null; echo "${VC_ADMIN_PORT:-8781}") )"
+  if (( NEW_ENV )); then
+    set_env VC_TLS_CERT "$TLS_DIR/hub.pem"
+    set_env VC_TLS_KEY "$TLS_DIR/hub.key"
+    set_env VC_INGEST_BIND 0.0.0.0
+    set_env VC_ADMIN_BIND 127.0.0.1
+    set_env VC_PUBLIC_URL "https://127.0.0.1:$ADMIN_PORT"
+    net="$( (ip -o addr show 2>/dev/null || true) | awk -v a="${TLS_IPS[0]}" '{split($4, x, "/"); if (x[1] == a) print $4}' | head -1)"
+    if [[ -n "$net" ]]; then
+      cidr="$(python3 -c 'import ipaddress,sys; print(ipaddress.ip_interface(sys.argv[1]).network)' "$net")"
+      set_env VC_INGEST_ALLOW_CIDRS "$cidr"
+      echo "   (only $cidr may reach the ingest port; edit VC_INGEST_ALLOW_CIDRS if clients live elsewhere)"
+    fi
+  else
+    echo "TLS: $ETC/hub.env already exists and was NOT changed. Make sure it contains:"
+    echo "   VC_TLS_CERT=$TLS_DIR/hub.pem  VC_TLS_KEY=$TLS_DIR/hub.key  VC_INGEST_BIND=0.0.0.0"
+  fi
+  echo "+ write $ETC/deploy.env (non-secret defaults for vc-deploy on this machine)"
+  if (( ! DRY )); then
+    umask 022
+    cat > "$ETC/deploy.env" <<DEP
+# Written by install-hub.sh. Not secret: URLs and the CA clients pin. vc-deploy reads it.
+VC_INGEST_URL=https://${TLS_IPS[0]}:$INGEST_PORT
+VC_ADMIN_URL=https://127.0.0.1:$ADMIN_PORT
+VC_CA=$ETC/ca.pem
+DEP
+    install -m 0644 "$TLS_DIR/ca.pem" "$ETC/ca.pem"     # readable copy for vc-deploy (tls/ is 0750)
+    chmod 0644 "$ETC/deploy.env"
+  fi
+fi
+(( NEW_ENV )) && echo "-> review $ETC/hub.env (notifications) and restart the hub after editing it"
 run install -m 0644 "$SRC/deploy/systemd/vigicortex-hub.service" /etc/systemd/system/vigicortex-hub.service
 # admin wrapper: loads hub.env and always runs as the service user (files stay owned by vc-hub)
 echo "+ write /usr/local/bin/vigicortex-hub (wrapper)"
@@ -100,4 +183,12 @@ fi
 run systemctl enable --now vigicortex-hub
 echo
 echo "Hub installed. Check:  vigicortex-hub check   |  journalctl -u vigicortex-hub -f"
-echo "Next: put TLS in front (deploy/Caddyfile.example), then enroll clients with vc-deploy."
+if (( ${#TLS_IPS[@]} )); then
+  echo "Clients reach the hub at https://${TLS_IPS[0]}:${INGEST_PORT:-8780} (open that port on the internal firewall)."
+  echo "Portal: from your computer   ssh -L 8781:127.0.0.1:${ADMIN_PORT:-8781} <you>@${TLS_IPS[0]}"
+  echo "        then open https://127.0.0.1:8781 (accept the private certificate once)."
+  echo "Deploy: sudo vigicortex-hub token --label deploy --scope admin, export VC_ADMIN_TOKEN=..., then client/vc-deploy."
+else
+  echo "Next: TLS. Internal network without DNS: re-run with --tls-ip <hub address>."
+  echo "      Public names: put a reverse proxy in front (deploy/Caddyfile.example)."
+fi

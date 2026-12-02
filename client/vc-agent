@@ -1410,7 +1410,9 @@ def preflight(args, need_root: bool = True) -> list:
     except ValueError as e:
         add("fail", "hub URL: %s" % e)
     except (HubError, ssl.SSLError) as e:
-        hint = " (wrong or missing --ca-file?)" if "CERTIFICATE" in str(e).upper() else ""
+        hint = " (wrong or missing --ca-file?)" if "CERTIFICATE" in str(e).upper() else \
+            " (this address is not in the hub's VC_INGEST_ALLOW_CIDRS)" if "403" in str(e) else \
+            " (is port 8780 open on the hub's firewall, and VC_INGEST_BIND set?)" if "refused" in str(e).lower() else ""
         add("fail", "hub not reachable from this machine: %s%s" % (e, hint))
     return res
 
@@ -1589,10 +1591,22 @@ def cmd_uninstall(args) -> int:
         print("+ rm %s" % p)
         if not dry and os.path.lexists(p):
             os.unlink(p)
-    for d in (INSTALL_DIR, ETC, STATE_DIR):
+    for d in (INSTALL_DIR, STATE_DIR):
         print("+ rm -r %s" % d)
         if not dry and os.path.isdir(d):
             shutil.rmtree(d)
+    # /etc/vigicortex: remove only what the agent put there, never unknown files (e.g. kept v1 settings)
+    for f in ("agent.conf", "agent.conf.tmp", "token", "token.tmp", "ca.pem", "allowed_signers"):
+        p = os.path.join(ETC, f)
+        if os.path.lexists(p):
+            print("+ rm %s" % p)
+            if not dry:
+                os.unlink(p)
+    if not dry and os.path.isdir(ETC):
+        try:
+            os.rmdir(ETC)
+        except OSError:
+            print("kept %s (it contains files that are not the agent's)" % ETC)
     if not dry:
         sh(["systemctl", "daemon-reload"], False, check=False)
     if args.purge_user:

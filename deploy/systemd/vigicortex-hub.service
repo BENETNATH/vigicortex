@@ -6,7 +6,7 @@ Wants=network-online.target
 [Service]
 User=vc-hub
 Group=vc-hub
-EnvironmentFile=/etc/vigicortex/hub.env
+EnvironmentFile=/etc/vigicortex-hub/hub.env
 ExecStart=/opt/vigicortex-hub/venv/bin/vigicortex-hub serve
 Restart=on-failure
 RestartSec=5

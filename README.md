@@ -108,66 +108,127 @@ Security is the first requirement. The full model is in [SECURITY.md](SECURITY.m
 
 | | |
 |---|---|
-| Hub | Debian 12+/Ubuntu 22.04+ (any Linux with systemd), Python ≥ 3.10 (tested up to 3.15), ~256 MB RAM, a TLS reverse proxy (Caddy, nginx) or a certificate. Outbound HTTPS to `security-tracker.debian.org` and `security-metadata.canonical.com`. |
+| Hub | Debian 12+/Ubuntu 22.04+ (any Linux with systemd), Python ≥ 3.10 (tested up to 3.15), ~256 MB RAM, `openssl` (private TLS on an internal network) or a TLS reverse proxy (public names). Outbound HTTPS to `security-tracker.debian.org` and `security-metadata.canonical.com`. |
 | Clients | Debian 11/12/13 or Ubuntu 20.04/22.04/24.04, Python ≥ 3.8 (already installed), systemd. Outbound HTTPS to the hub's ingest name. Nothing listening. |
-| Operator workstation | Python ≥ 3.8, OpenSSH client, this repository. |
+| Where you run `vc-deploy` | the hub itself, or your computer (Python ≥ 3.8, OpenSSH client, this repository). |
 
 ## Install the hub
 
-On the hub VM:
+Two network layouts are supported. Pick yours.
+
+### A. Internal network, reached by IP, no DNS (typical)
+
+Hub and clients sit on the same internal network, nothing is reachable from the Internet (only
+outbound access), you log in with SSH. The hub serves TLS itself with a **private CA** created for
+its IP address, clients pin that CA, and the portal stays on `127.0.0.1`, reached through an SSH
+tunnel. No reverse proxy, no DNS, nothing exposed. Do not publish VigiCortex through your
+Internet-facing proxy.
+
+On the hub VM (`192.0.2.10` stands for its internal address):
 
 ```bash
-git clone <repository-url> vigicortex && cd vigicortex
-sudo ./deploy/install-hub.sh
+git clone -b v2 <repository-url> vigicortex && cd vigicortex
+sudo ./deploy/install-hub.sh --preflight --tls-ip 192.0.2.10   # checks only
+sudo ./deploy/install-hub.sh --tls-ip 192.0.2.10
 ```
 
-It first runs a **preflight** that changes nothing and stops on any blocking problem: Python ≥ 3.10
-and venv, systemd, free space (300 MB for the program, at least 1 GB — 2 GB recommended — for the
-data directory), memory, ports 8780/8781 free, no v1 leftovers, outbound HTTPS to the feeds.
-`sudo ./deploy/install-hub.sh --preflight` runs only these checks.
+This also:
+* creates `/etc/vigicortex-hub/tls/` with the private CA (`ca.key` root 0600, never leaves the hub)
+  and a certificate for `192.0.2.10`, `127.0.0.1` and `localhost`, valid 5 years
+  ([deploy/make-tls.sh](deploy/make-tls.sh); renew with `--renew`, same CA, clients unchanged; the
+  hub raises a finding 30 days before expiry);
+* configures the ingest listener on `0.0.0.0:8780` with TLS, restricted to the hub's own subnet
+  (`VC_INGEST_ALLOW_CIDRS`), and keeps the admin listener on `127.0.0.1:8781`;
+* writes `/etc/vigicortex-hub/deploy.env` and `/etc/vigicortex-hub/ca.pem` (not secret) so that
+  `vc-deploy` run on the hub needs no other setting than the admin token.
 
-The script then creates the `vc-hub` user, a virtualenv in `/opt/vigicortex-hub`, the configuration
-`/etc/vigicortex/hub.env` (from [deploy/hub.env.example](deploy/hub.env.example), never
-overwritten on upgrade), the data directory `/var/lib/vigicortex` (mode 0700), the hardened
+Open TCP 8780 from the clients' network to the hub on your internal firewall.
+
+Portal, from your computer:
+
+```bash
+ssh -L 8781:127.0.0.1:8781 you@192.0.2.10
+# then open https://127.0.0.1:8781 and accept the private certificate once
+```
+
+### B. Public names behind a reverse proxy
+
+`sudo ./deploy/install-hub.sh` without `--tls-ip`; both listeners stay on loopback; put a TLS
+reverse proxy in front ([deploy/Caddyfile.example](deploy/Caddyfile.example): one name for the
+clients, one for you, restricted by source address) and set `VC_TRUSTED_PROXIES=127.0.0.1`.
+
+### In both cases
+
+The installer first runs a **preflight** that changes nothing and stops on any blocking problem:
+Python ≥ 3.10 and venv, systemd, every partition listed with its free space (300 MB for the program,
+at least 1 GB — 2 GB recommended — for the data), memory, ports 8780/8781 free, no v1 leftovers,
+outbound HTTPS to the feeds, openssl and the address for `--tls-ip`.
+
+It then creates the `vc-hub` user, a virtualenv in `/opt/vigicortex-hub`, the configuration
+`/etc/vigicortex-hub/hub.env` (from [deploy/hub.env.example](deploy/hub.env.example), never
+overwritten on upgrade), the data directory `/var/lib/vigicortex` (0700), the hardened
 `vigicortex-hub` service, and asks for the portal password. It is re-runnable for upgrades.
+The hub's files live under `/etc/vigicortex-hub`; `/etc/vigicortex` belongs to the client agent,
+so the hub VM can also be monitored as a client.
 
 Then:
 
-1. **Edit `/etc/vigicortex/hub.env`**: at least `VC_PUBLIC_URL` and one notification channel.
-2. **Put TLS in front.** Both listeners bind to loopback by default. With Caddy, see
-   [deploy/Caddyfile.example](deploy/Caddyfile.example): one public name for clients (ingest),
-   one for you (admin, restricted by source address). Set `VC_TRUSTED_PROXIES=127.0.0.1`.
-3. **Check**: `sudo vigicortex-hub check` and `journalctl -u vigicortex-hub -f`.
-   The first vulnerability feed download starts within a minute.
-4. **Create an admin token for deployments** (shown once, stored hashed):
+1. **Notifications**: `sudoedit /etc/vigicortex-hub/hub.env` (e-mail, ntfy or webhook reachable
+   from the hub), then `sudo systemctl restart vigicortex-hub`.
+2. **Check**: `sudo vigicortex-hub check` and `journalctl -u vigicortex-hub -f`. The first
+   vulnerability feed download starts within a minute.
+3. **Admin token for deployments** (shown once, stored hashed):
    `sudo vigicortex-hub token --label deploy --scope admin`
 
 ## Enroll clients
 
-Enrollment uses single-use codes (15 minutes, bound to the host name). `vc-deploy` does
-everything from **your workstation**: it copies the agent from your checkout, runs a preflight on
-the host, and only then asks the hub for a code, installs, and checks that the first report was
-accepted. Do not run it on the hub: it handles your SSH password and an admin token, which the hub
-must never see.
+Enrollment uses single-use codes (15 minutes, bound to the host name). `vc-deploy` copies the agent
+from your checkout, runs a preflight on each host, and only then asks the hub for a code, installs,
+and checks that the first report was accepted.
+
+### From the hub (layout A)
 
 ```bash
-export VC_ADMIN_URL=https://hub-admin.example.org   # admin listener
-export VC_ADMIN_TOKEN=vca_...                        # admin-scope token
-export VC_INGEST_URL=https://hub.example.org         # what clients push to
-export VC_CA=~/vigicortex-ca.pem                     # optional: pin a private CA
-
-printf 'web1\nalice@db1:2222\n' > hosts.txt         # [user@]host[:port], one per line, # comments
-
-client/vc-deploy preflight --hosts-file hosts.txt --ask-pass   # check every host, change nothing
-client/vc-deploy install   --hosts-file hosts.txt --ask-pass   # preflight again, then install
+cd ~/vigicortex                                   # the same checkout on the hub
+export VC_ADMIN_TOKEN=vca_...                     # the token from the step above
+printf 'web1\nbenoit@db1:2222\n' > hosts.txt      # [user@]host[:port], one per line, # comments
+client/vc-deploy preflight --hosts-file hosts.txt --ask-pass --accept-new-host-keys
+client/vc-deploy install   --hosts-file hosts.txt --ask-pass
 ```
+
+URLs and CA come from `/etc/vigicortex-hub/deploy.env`. What this costs, and the two rules that
+keep it safe:
+
+* The SSH/sudo password you type is used on the hub for the duration of the run. Someone who
+  already controlled the hub at that moment could capture it — exactly as when you type `sudo` on
+  the hub, so if you use the same password everywhere the exposure does not change. Nothing is kept
+  after the run, and the hub still has no way to act on clients by itself.
+* **Never connect to the hub with `ssh -A`** (agent forwarding): root on the hub could then use your
+  keys while you are logged in. `vc-deploy` warns if it sees a forwarded agent.
+* **`vc-deploy setup-key` is refused on the hub**: the restricted deploy key and the signing key
+  would let whoever takes the hub run and upgrade agents everywhere. Create them on your computer.
+
+### From your computer
+
+Same commands, with the hub as an SSH jump host — the hub then only relays encrypted SSH and never
+sees your password or keys — and the admin API through a tunnel:
+
+```bash
+scp you@192.0.2.10:/etc/vigicortex-hub/ca.pem ~/vigicortex-ca.pem
+ssh -N -L 8781:127.0.0.1:8781 you@192.0.2.10 &                  # admin API tunnel
+export VC_ADMIN_URL=https://127.0.0.1:8781 VC_INGEST_URL=https://192.0.2.10:8780
+export VC_CA=~/vigicortex-ca.pem VC_ADMIN_TOKEN=vca_...
+client/vc-deploy install --hosts-file hosts.txt --ask-pass --jump you@192.0.2.10
+```
+
+(Layout B: set `VC_ADMIN_URL`/`VC_INGEST_URL` to your public names; `--jump` only if needed.)
 
 ### What is checked, and in which order
 
 An install is built so that a problem is found **before** anything is written or an enrollment
 code is used, and so that a success means the machine really reports:
 
-1. **Workstation**: the admin URL, CA and token are checked once (`GET /api/v1/status`) before any
+1. **Where vc-deploy runs**: the admin URL, CA and token are checked once (`GET /api/v1/status`) before any
    host is contacted.
 2. **Upload** of the agent to a private temporary directory: the first place with at least 2 MB
    free among `/tmp`, `/var/tmp`, `/dev/shm`, your home, then **any other mounted partition** you
@@ -326,8 +387,9 @@ Collector settings (`[collect]` section):
 
 ### Portal
 
-`https://hub-admin.example.org`, HTTP basic auth (user `admin` by default, password set at
-install; change it with `sudo vigicortex-hub set-password`).
+Layout A: `ssh -L 8781:127.0.0.1:8781 you@<hub>` then `https://127.0.0.1:8781`; layout B: your
+admin name. HTTP basic auth (user `admin` by default, password set at install; change it with
+`sudo vigicortex-hub set-password`).
 
 | page | |
 |---|---|
@@ -344,7 +406,8 @@ install; change it with `sudo vigicortex-hub set-password`).
 Installed on the hub, usable from anywhere with `pip install .`:
 
 ```bash
-export VC_URL=https://hub-admin.example.org VC_TOKEN=vca_... [VC_CA=ca.pem]
+# on the hub (layout A); elsewhere use your tunnel or admin name
+export VC_URL=https://127.0.0.1:8781 VC_CA=/etc/vigicortex-hub/ca.pem VC_TOKEN=vca_...
 vcctl cve CVE-2024-6387                 # who is exposed
 vcctl pkg 'openssl<3.0.11'              # who runs an old openssl
 vcctl findings --min-severity high
@@ -419,7 +482,7 @@ everything.
 
 ## Configuration reference
 
-The hub is configured **only through environment variables** (`/etc/vigicortex/hub.env`); the
+The hub is configured **only through environment variables** (`/etc/vigicortex-hub/hub.env`); the
 repository contains no site-specific value. See [deploy/hub.env.example](deploy/hub.env.example)
 for every variable with its default. Most used:
 
@@ -445,7 +508,7 @@ Hub administration on the hub VM: `sudo vigicortex-hub {check|set-password|token
 * Client: `sudo vc-agent uninstall [--purge-user]` (or `vc-deploy uninstall`), then revoke the
   host in the portal or with `vcctl revoke <name>`.
 * Hub: `sudo systemctl disable --now vigicortex-hub`, then remove `/opt/vigicortex-hub`,
-  `/etc/vigicortex`, `/var/lib/vigicortex`, `/etc/systemd/system/vigicortex-hub.service`,
+  `/etc/vigicortex-hub`, `/var/lib/vigicortex`, `/etc/systemd/system/vigicortex-hub.service`,
   `/usr/local/bin/{vigicortex-hub,vcctl}` and the `vc-hub` user.
 
 ## Development
@@ -470,7 +533,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 | [docs/AUDIT.md](docs/AUDIT.md) | every requirement mapped to code and tests, with known limits |
 | [docs/DESIGN.md](docs/DESIGN.md) | architecture, data model, CVE matching, log pipeline |
 | [docs/OPERATIONS.md](docs/OPERATIONS.md) | running the hub: backups, restore, upgrades, troubleshooting |
-| [docs/MIGRATION.md](docs/MIGRATION.md) | from v1 to v2 |
+| [docs/MIGRATION.md](docs/MIGRATION.md) | from v1 to v2, step by step |
 | [SECURITY.md](SECURITY.md) | threat model and reporting vulnerabilities |
 | [README.fr.md](README.fr.md) | guide de démarrage en français |
 

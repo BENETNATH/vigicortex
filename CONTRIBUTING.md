@@ -39,7 +39,7 @@ vigicortex/          hub (FastAPI + SQLite)
   cve/               feeds, version ordering, matching
   web/               portal templates and static files (no inline script)
 client/vc-agent      the agent (single file)
-client/vc-deploy     SSH deployment from the operator workstation
+client/vc-deploy     SSH deployment (from the hub or your computer)
 deploy/              hub install script, systemd unit, env example, reverse proxy example, v1 cleanup
 docs/                SPEC, AUDIT, DESIGN, OPERATIONS, MIGRATION
 tests/               pytest suite

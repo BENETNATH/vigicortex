@@ -42,7 +42,10 @@ def create_app(settings: Settings) -> FastAPI:
         return add_security_headers(resp, https)
 
     @app.get("/healthz")
-    async def healthz():
+    async def healthz(request: Request):
+        # same source filter as enroll/report, so a client's preflight sees a refusal BEFORE enrolling
+        if not ip_allowed(client_ip(request, settings.trusted_proxies), settings.ingest_allow_cidrs):
+            return json_error(403, "forbidden")
         return {"ok": True, "server_time": int(time.time())}   # lets clients check their clock
 
     @app.post("/api/v1/enroll")

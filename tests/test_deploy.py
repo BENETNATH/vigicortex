@@ -375,3 +375,34 @@ def test_upgrade_script_really_is_atomic_and_verified(tmp_path):
     assert r.returncode == 5 and "previous version kept" in r.stdout
     (lib / "vc-agent").unlink()
     assert run().returncode == 2                                                    # not installed: refuse
+
+
+def test_jump_host_and_hub_defaults(dep, fake_env, monkeypatch, tmp_path):
+    env = tmp_path / "deploy.env"
+    env.write_text("# comment\nVC_INGEST_URL=https://192.0.2.10:8780\nVC_ADMIN_URL=https://127.0.0.1:8781\n"
+                   "VC_CA=/etc/vigicortex-hub/ca.pem\nVC_ADMIN_TOKEN=must-not-be-read\nVC_EVIL=$(id)\n")
+    for k in ("VC_INGEST_URL", "VC_ADMIN_URL", "VC_CA", "VC_ADMIN_TOKEN"):
+        monkeypatch.delenv(k, raising=False)
+    dep.load_deploy_env(str(env))
+    assert os.environ["VC_INGEST_URL"] == "https://192.0.2.10:8780" and os.environ["VC_CA"].endswith("ca.pem")
+    assert "VC_ADMIN_TOKEN" not in os.environ and "VC_EVIL" not in os.environ   # only the 3 non-secret keys
+    monkeypatch.setenv("VC_INGEST_URL", "https://explicit.example.org")
+    dep.load_deploy_env(str(env))
+    assert os.environ["VC_INGEST_URL"] == "https://explicit.example.org"       # explicit settings win
+    assert dep.main(["status", "vm-a", "--jump", "benoit@192.0.2.10"]) == 0
+    argv = eval(fake_env["log"].read_text().splitlines()[0])["argv"]
+    assert argv[argv.index("-J") + 1] == "benoit@192.0.2.10"
+    with pytest.raises(SystemExit):
+        dep.main(["status", "vm-a", "--jump", "x;id"])
+
+
+def test_on_hub_guards(dep, fake_env, monkeypatch, tmp_path, capsys):
+    marker = tmp_path / "hub.env"
+    marker.write_text("x")
+    monkeypatch.setattr(dep, "HUB_MARKERS", (str(marker),))
+    with pytest.raises(SystemExit) as e:
+        dep.main(["setup-key", "vm-a"])
+    assert "ON THE HUB" in str(e.value)
+    monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/agent.sock")
+    assert dep.main(["status", "vm-a"]) == 0
+    assert "SSH agent" in capsys.readouterr().err

@@ -331,3 +331,14 @@ def test_container_restart_loop_is_a_finding(hub):
     with dbm.reader(hub.db_path) as c:
         titles = [r["title"] for r in c.execute("SELECT title FROM findings WHERE status='open'")]
     assert any("api" in t and "unstable" in t for t in titles) and not any("ok unstable" in t for t in titles)
+
+
+def test_healthz_obeys_ingest_allowlist(tmp_path, monkeypatch):
+    monkeypatch.setenv("VC_DATA_DIR", str(tmp_path / "d"))
+    monkeypatch.setenv("VC_ALLOW_INSECURE_HTTP", "1")
+    monkeypatch.setenv("VC_INGEST_ALLOW_CIDRS", "192.0.2.0/24")
+    s = config.load()
+    s.data_dir.mkdir(parents=True)
+    dbm.init(s.db_path)
+    c = TestClient(app_ingest.create_app(s))                                  # TestClient source is "testclient"
+    assert c.get("/healthz").status_code == 403                                # refused before any enrollment

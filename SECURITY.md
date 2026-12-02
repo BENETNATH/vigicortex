@@ -18,11 +18,11 @@ Please do not open a public issue. Use the repository's private vulnerability re
 | portal password | hub, scrypt hash in `operator.json` (0600) | lockout after 5 failures / 10 min |
 | API tokens, client tokens | hub stores SHA-256 only; clients keep theirs in `/etc/vigicortex/token` (0640 root:vigicortex) | revocable, scoped, machine-bound (clients) |
 | enrollment codes | hub stores SHA-256 only | single use, 15 min default, bound to a host name, lockout |
-| your SSH credentials, admin deploy token | **your workstation only** | never sent to the hub; password kept in a private tmpfs file during a run |
-| deploy signing key | your workstation (keep offline) | required for upgrades through the restricted key |
+| your SSH credentials, admin deploy token | wherever you run `vc-deploy` (the hub or your computer), only during a run | password in a private tmpfs file deleted at exit; never stored by the hub service; never in argv/env |
+| deploy signing key | your computer only (`setup-key` is refused on the hub) | required for upgrades through the restricted key |
 
 Three boundaries: client → hub (ingest listener), operator/agent → hub (admin listener),
-operator workstation → clients (SSH, out of band).
+operator → clients (SSH, out of band; from the hub or from your computer through the hub as a jump host).
 
 ## Threats and answers
 
@@ -92,7 +92,12 @@ ack, mute, resolve or re-grade a finding: a manipulated agent cannot silence an 
 
 ### Deployment credentials (F11)
 
-* `vc-deploy` runs on your workstation. With `--ask-pass` the password is typed once, written to
+* `vc-deploy` can run on the hub or on your computer. On the hub, the password you type exists
+  there during the run: an attacker who already controls the hub at that moment could capture it,
+  exactly as with any `sudo` you type on the hub. Never use `ssh -A` to the hub (vc-deploy warns),
+  and `vc-deploy setup-key` refuses to run on the hub. From your computer with `--jump <hub>`, the
+  hub only relays encrypted SSH and sees neither password nor keys.
+* With `--ask-pass` the password is typed once, written to
   a 0600 file in a 0700 directory under `/dev/shm`, given to `ssh` through an `SSH_ASKPASS` helper
   that answers password prompts only (never host-key questions), and passed to `sudo -S` on stdin.
   It never appears on a command line or in the environment, and is deleted at exit.

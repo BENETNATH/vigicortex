@@ -2,12 +2,15 @@
 # SPDX-License-Identifier: MIT
 """vc-deploy: install / upgrade / check / uninstall the VigiCortex agent on many machines over SSH.
 
-Run it from YOUR WORKSTATION (not from the hub): it needs your SSH credentials and an admin API
-token, and the hub must never hold either. The agent program is shipped from this checkout, never
-downloaded from the hub.
+Run it on the hub or on your computer. Your SSH/sudo password and the admin token are used only
+for the duration of a run and never stored by the hub service. With --jump <you@hub> from your
+computer, the hub only relays encrypted SSH. The agent program is shipped from this checkout,
+never downloaded from the hub.
 
-  export VC_ADMIN_URL=https://hub-admin.example.org   VC_ADMIN_TOKEN=vca_...   (admin-scope token)
-  export VC_INGEST_URL=https://hub.example.org        VC_CA=/path/to/ca.pem    (optional pin)
+On the hub (after `install-hub.sh --tls-ip ADDR`) URLs and CA come from /etc/vigicortex-hub/deploy.env:
+  export VC_ADMIN_TOKEN=vca_...
+Elsewhere:
+  export VC_ADMIN_URL=https://127.0.0.1:8781 (SSH tunnel)  VC_INGEST_URL=https://ADDR:8780  VC_CA=ca.pem
   vc-deploy preflight --hosts-file hosts.txt --ask-pass     checks every host, changes nothing
   vc-deploy install --hosts-file hosts.txt --ask-pass       preflight + enroll + first report verified
   vc-deploy cleanup-v1 --hosts-file hosts.txt --ask-pass [--apply]     remove VigiCortex v1 from clients
@@ -40,6 +43,8 @@ CLEANUP_FILE = os.path.join(HERE, "..", "deploy", "cleanup", "cleanup-v1.sh")
 KEY_DIR = os.path.join(os.path.expanduser("~"), ".config", "vigicortex")
 DEPLOY_KEY = os.path.join(KEY_DIR, "deploy_ed25519")
 SIGN_KEY = os.path.join(KEY_DIR, "sign_ed25519")
+DEPLOY_ENV = os.environ.get("VC_DEPLOY_ENV", "/etc/vigicortex-hub/deploy.env")
+HUB_MARKERS = ("/etc/vigicortex-hub/hub.env", "/etc/systemd/system/vigicortex-hub.service")
 HOST_RE = re.compile(r"^(?:([A-Za-z0-9._-]{1,32})@)?([A-Za-z0-9._-]{1,253}|\[[0-9A-Fa-f:]+\])(?::(\d{1,5}))?$")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
 REMOTE_TMP_KB = 2048        # agent + CA + code are < 200 KB
@@ -49,6 +54,24 @@ print_lock = threading.Lock()
 def say(host: str, msg: str) -> None:
     with print_lock:
         print("%-28s %s" % (host, msg), flush=True)
+
+
+def load_deploy_env(path: str = DEPLOY_ENV) -> None:
+    """On the hub, install-hub.sh --tls-ip writes the non-secret defaults (ingest URL, admin URL, CA).
+    Explicit environment variables and command-line options always win."""
+    try:
+        with open(path) as f:
+            lines = f.read(8192).splitlines()
+    except OSError:
+        return
+    for line in lines:
+        k, sep, v = line.strip().partition("=")
+        if sep and k in ("VC_INGEST_URL", "VC_ADMIN_URL", "VC_CA") and re.match(r"^[A-Za-z0-9:/._\[\]-]+$", v):
+            os.environ.setdefault(k, v)
+
+
+def on_hub() -> bool:
+    return any(os.path.exists(p) for p in HUB_MARKERS)
 
 
 def parse_hosts(items: list, hosts_file: str = "") -> list:
@@ -108,6 +131,8 @@ class Remote:
              "-o", "NumberOfPasswordPrompts=1" if self.creds.password else "BatchMode=yes"]
         if self.key:
             a += ["-i", self.key, "-o", "IdentitiesOnly=yes", "-o", "PasswordAuthentication=no"]
+        if self.args.jump:
+            a += ["-J", self.args.jump]        # end-to-end SSH through the jump host: it sees only ciphertext
         if self.h["port"]:
             a += ["-p", self.h["port"]]
         a.append(("%s@%s" % (self.h["user"], self.h["host"])) if self.h["user"] else self.h["host"])
@@ -369,6 +394,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--accept-new-host-keys", action="store_true",
                     help="trust host keys of machines never seen before (default: refuse)")
     ap.add_argument("--parallel", type=int, default=4)
+    ap.add_argument("--jump", help="reach the hosts through this SSH jump host ([user@]host[:port]), e.g. the hub")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--apply", action="store_true", help="cleanup-v1: really delete (default: list only)")
     ap.add_argument("--verbose", action="store_true")
@@ -384,9 +410,23 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
+    load_deploy_env()
     args = build_parser().parse_args(argv)
     args.admin_token = os.environ.get("VC_ADMIN_TOKEN", "")
     hosts = parse_hosts(args.hosts, args.hosts_file or "")
+    if args.jump and not HOST_RE.match(args.jump):
+        raise SystemExit("invalid --jump host: %r" % args.jump)
+    if on_hub():
+        if args.mode == "setup-key":
+            raise SystemExit(
+                "refusing to create the restricted deploy key and the signing key ON THE HUB: whoever takes\n"
+                "the hub would then be able to run and upgrade agents on every client, which is exactly what\n"
+                "VigiCortex forbids. Run `vc-deploy setup-key` from your own computer (optionally with\n"
+                "--jump <you>@<hub>).")
+        if os.environ.get("SSH_AUTH_SOCK"):
+            print("warning: an SSH agent is available in this session on the hub (ssh -A?). While you are\n"
+                  "         connected, root on the hub could use your keys. Prefer `ssh` without -A and --ask-pass.",
+                  file=sys.stderr)
     if args.mode == "install" and not args.dry_run:
         if not (args.hub_url and args.admin_url and args.admin_token):
             raise SystemExit("install needs --hub-url (VC_INGEST_URL), --admin-url (VC_ADMIN_URL) and an admin "

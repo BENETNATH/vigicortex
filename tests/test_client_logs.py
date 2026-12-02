@@ -674,3 +674,21 @@ def test_preflight_lists_all_partitions_and_marks_targets(agent, monkeypatch, tm
 def test_mount_point_resolution(agent, tmp_path):
     assert agent.mount_point("/proc/self") == "/proc"
     assert agent.mount_point(str(tmp_path / "does" / "not" / "exist")) in ("/", agent.mount_point(str(tmp_path)))
+
+
+def test_uninstall_removes_only_agent_files(agent, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(agent.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(agent, "sh", lambda *a, **k: 0)
+    for name, rel in (("INSTALL_DIR", "lib"), ("UNIT_DIR", "units")):
+        monkeypatch.setattr(agent, name, str(tmp_path / rel))
+    monkeypatch.setattr(agent, "BIN_LINK", str(tmp_path / "link"))
+    for f in ("agent.conf", "token", "ca.pem", "operator.env"):
+        with open(os.path.join(agent.ETC, f), "w") as fh:
+            fh.write("x")
+    assert agent.main(["uninstall"]) == 0
+    assert sorted(os.listdir(agent.ETC)) == ["operator.env"]                 # foreign file kept
+    assert "kept" in capsys.readouterr().out
+    os.unlink(os.path.join(agent.ETC, "operator.env"))
+    with open(os.path.join(agent.ETC, "token"), "w") as fh:
+        fh.write("x")
+    assert agent.main(["uninstall"]) == 0 and not os.path.exists(agent.ETC)

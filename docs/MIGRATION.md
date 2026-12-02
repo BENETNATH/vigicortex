@@ -7,23 +7,32 @@ within 15 minutes; vulnerability feeds are downloaded again).
 
 The v2 code lives on the `v2` branch until you have validated it; `main` keeps v1.
 
-## 0. Before you start
+This guide follows the usual layout: hub and clients on the same internal network, outbound
+Internet only, no DNS names, you log in with SSH and **do everything from the hub**.
+`192.0.2.10` stands for the hub's internal address. (Running the client steps from your own
+computer instead is described in the README, "Enroll clients".)
 
-* Note your v1 settings worth keeping (mail, ntfy…): they are in `/etc/vigicortex/operator.env`
-  on the hub. The cleanup keeps that file and `/root/vigicortex-hub-secrets.env`.
-* Have the list of client machines in a `hosts.txt` (`[user@]host[:port]`, one per line).
-* On your **workstation**: `git clone -b v2 <repository-url> vigicortex-v2 && cd vigicortex-v2`.
+## 0. Prepare (on the hub)
+
+```bash
+ssh you@192.0.2.10                 # plain ssh, NOT ssh -A
+git clone -b v2 <repository-url> vigicortex-v2 && cd vigicortex-v2
+nano hosts.txt                     # one client per line: web1  or  you@db1:2222
+                                   # add the hub's own address too if it must be monitored
+```
+
+Note your v1 notification settings (mail, ntfy…): they are in `/etc/vigicortex/operator.env`,
+which the cleanup keeps.
 
 ## 1. Clean the clients
 
-From your workstation, one password for the whole list:
-
 ```bash
-client/vc-deploy cleanup-v1 --hosts-file hosts.txt --ask-pass            # dry run: lists actions
-client/vc-deploy cleanup-v1 --hosts-file hosts.txt --ask-pass --apply    # does it
+client/vc-deploy cleanup-v1 --hosts-file hosts.txt --ask-pass --accept-new-host-keys          # dry run
+client/vc-deploy cleanup-v1 --hosts-file hosts.txt --ask-pass --accept-new-host-keys --apply  # do it
 ```
 
-Or on one machine: `sudo deploy/cleanup/cleanup-v1.sh` (dry run), then `--apply`.
+The SSH/sudo password is asked once for the whole list. `--accept-new-host-keys` is needed the
+first time the hub connects to each client (it records their SSH host keys; later runs check them).
 
 Removed on clients: the v1 systemd units (`vigicortex-collect`, `vigicortex-sync`,
 `vigicortex-alloy`, … any `vigicortex-*` unit that is not a v2 unit), `/opt/vigicortex`,
@@ -33,79 +42,79 @@ key=value `agent.conf`, …) and the v1 `vigicortex` user. Unknown files are lis
 
 ## 2. Clean the hub
 
-On the hub VM, from the v2 checkout:
-
 ```bash
 sudo deploy/cleanup/cleanup-v1.sh            # dry run
 sudo deploy/cleanup/cleanup-v1.sh --apply    # asks you to type "yes"
 ```
 
 It stops and removes the v1 Docker stack (project `vigicortex-hub`: `vc-loki`, `vc-gateway`, the
-`loki-data` volume and network), all v1 timers and services (alert, analyze, collect, dashboard,
-digest, disk-alert, enrollment, gateway-reconcile, report-mail, retention, sync,
-vulns-data-refresh, vulns-detect…), `/opt/vigicortex`, and archives v1 data and configuration to
-`/root/vigicortex-v1-backup-<date>.tar.gz` (0600) first.
-
-Options: `--keep-data` (keep `/opt/vigicortex/hub/data` and the Loki volume), `--no-backup`,
-`--prune-images` (also remove the `grafana/loki` and `nginx` images), `--keep-user`,
-`--role hub|client`. If the hub VM was also a v1 client, both roles are detected and cleaned.
+`loki-data` volume and network), all v1 timers and services, `/opt/vigicortex`, and archives v1
+data and configuration to `/root/vigicortex-v1-backup-<date>.tar.gz` (0600) first.
+Options: `--keep-data`, `--no-backup`, `--prune-images`, `--keep-user`, `--role hub|client`.
+If the hub was also a v1 client, both roles are cleaned.
 
 ## 3. Install the v2 hub
 
 ```bash
-sudo ./deploy/install-hub.sh --preflight   # disk, memory, ports, systemd, v1 leftovers: changes nothing
-sudo ./deploy/install-hub.sh
-sudoedit /etc/vigicortex/hub.env      # VC_PUBLIC_URL, notifications (copy from operator.env)
+sudo ./deploy/install-hub.sh --preflight --tls-ip 192.0.2.10   # checks only, changes nothing
+sudo ./deploy/install-hub.sh --tls-ip 192.0.2.10               # asks for the portal password
+sudoedit /etc/vigicortex-hub/hub.env      # notifications: copy from /etc/vigicortex/operator.env
 sudo systemctl restart vigicortex-hub
+sudo vigicortex-hub check
 ```
 
-Put TLS in front (v1's nginx gateway is gone): see `deploy/Caddyfile.example`. v2 listens on
-loopback `8780` (clients) and `8781` (portal/API); v1 ports 8790/8792/8794 are no longer used —
-close them in your firewall.
-
-Create the deployment token: `sudo vigicortex-hub token --label deploy --scope admin`.
+`--tls-ip` creates a private CA and a certificate for that address (no DNS, no Let's Encrypt
+needed), serves TLS on port 8780 for the clients (only from the hub's subnet), keeps the portal on
+`127.0.0.1:8781`, and writes `/etc/vigicortex-hub/deploy.env` for `vc-deploy`.
+**Open TCP 8780 from the clients to the hub** on your internal firewall. v1 ports 8790/8792/8794
+are no longer used.
 
 ## 4. Enroll the clients
 
-From your workstation:
-
 ```bash
-export VC_ADMIN_URL=https://hub-admin.example.org VC_ADMIN_TOKEN=vca_... VC_INGEST_URL=https://hub.example.org
+sudo vigicortex-hub token --label deploy --scope admin    # copy the vca_... token (shown once)
+export VC_ADMIN_TOKEN=vca_...
 client/vc-deploy preflight --hosts-file hosts.txt --ask-pass   # every host checked, nothing changed
-client/vc-deploy install --hosts-file hosts.txt --ask-pass [--docker-endpoint http://127.0.0.1:2375]
+client/vc-deploy install   --hosts-file hosts.txt --ask-pass   # installs, enrolls, checks the 1st report
 ```
 
-The preflight blocks a host that still has v1 leftovers, lacks free space or cannot reach the
-hub; fix what it reports and run it again. `install` repeats the preflight and only reports `OK`
-once the host's first report has been accepted by the hub.
+The preflight blocks a host that still has v1 leftovers, lacks space, cannot write its install
+locations or cannot reach `https://192.0.2.10:8780`; fix what it says and run it again. A host is
+only reported `OK` once its first report has been accepted.
 
 Re-declare the application logs you had in v1 (`log-sources.conf`) as custom sources:
-`--log name:file:/var/log/app/*.log` at install, or `vc-agent logs add` on the client.
+`--log name:file:/var/log/app/*.log` at install, or `sudo vc-agent logs add` on the client.
 
 ## 5. Validate
 
-- [ ] Portal → Fleet: every host present, *last seen* < 15 min, OS/kernel correct.
-- [ ] Portal → Status: Debian and Ubuntu feeds `ok`, last cycle recent, a notification channel.
-- [ ] `vcctl cve <a CVE you know affects one host>` lists that host as exposed.
-- [ ] `vcctl pkg 'openssl<99'` lists every host.
-- [ ] A test alert: `ssh nosuchuser@<client>` a few dozen times → `ssh-auth-fail` finding.
-- [ ] `client/vc-deploy check --hosts-file hosts.txt --ask-pass` all `ok`.
+Portal, from your own computer:
+
+```bash
+ssh -L 8781:127.0.0.1:8781 you@192.0.2.10
+# open https://127.0.0.1:8781 (accept the private certificate once), log in as admin
+```
+
+- [ ] Fleet: every host present, *last seen* < 15 min, OS and kernel correct.
+- [ ] Status: Debian and Ubuntu feeds `ok` (the first download takes a few minutes), a
+      notification channel listed.
+- [ ] On the hub: `export VC_URL=https://127.0.0.1:8781 VC_CA=/etc/vigicortex-hub/ca.pem VC_TOKEN=$VC_ADMIN_TOKEN`
+      then `vcctl pkg 'openssl<99'` lists every host and `vcctl cve <a CVE you know>` the exposed ones.
+- [ ] A test alert: about thirty failed `ssh nosuchuser@<client>` → an `ssh-auth-fail` finding.
+- [ ] `client/vc-deploy check --hosts-file hosts.txt --ask-pass`: everything `ok`.
 - [ ] The daily digest arrives the next morning.
-- [ ] Once happy: delete `/root/vigicortex-v1-backup-*.tar.gz` and, if you do not reuse them,
+- [ ] Then delete `/root/vigicortex-v1-backup-*.tar.gz` and, if you no longer need them,
       `/etc/vigicortex/operator.env` and `/root/vigicortex-hub-secrets.env`.
 
 ## 6. Make v2 the main line
 
 ```bash
-git checkout main
-git reset --hard v2          # main now equals v2 (v1 stays in history)
-git push --force-with-lease origin main
+git checkout main && git reset --hard v2 && git push --force-with-lease origin main
 ```
 
-(or merge `v2` into `main` through a pull request if you prefer to keep a merge commit).
+(or merge `v2` into `main` through a pull request to keep a merge commit).
 
 ## Rolling back
 
-v1 stays on `main` until step 6. To go back: run `sudo vc-agent uninstall` on clients and
-`sudo systemctl disable --now vigicortex-hub` on the hub, then redeploy v1 from `main` (and
-restore `/opt/vigicortex/hub/data` from the backup archive if needed).
+v1 stays on `main` until step 6: run `sudo vc-agent uninstall` on clients and
+`sudo systemctl disable --now vigicortex-hub` on the hub, then redeploy v1 from `main`
+(restore `/opt/vigicortex/hub/data` from the backup archive if needed).
