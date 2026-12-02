@@ -5,7 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SKIP_DIRS = {".git", "__pycache__", ".pytest_cache", "fixtures", "venv", ".venv"}
-TEXT_EXT = {".py", ".md", ".sh", ".toml", ".txt", ".html", ".css", ".js", ".service", ".timer", ".example", ""}
+TEXT_EXT = {".py", ".md", ".sh", ".toml", ".txt", ".html", ".css", ".js", ".service", ".timer", ".example", ".yml", ""}
 ALLOWED_NETS = [ipaddress.ip_network(n) for n in (
     "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",        # private / loopback examples
     "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "0.0.0.0/32",    # RFC 5737 documentation ranges

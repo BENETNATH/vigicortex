@@ -26,6 +26,9 @@ pip install -e '.[dev]'
 pytest -q
 ```
 
+Tests need no network. GitHub Actions runs them on Python 3.10–3.15 (hub) and 3.8 (client),
+plus `shellcheck` on the shell scripts; a pull request must be green.
+
 Tests need no network. Some use `ssh-keygen` and `dpkg` when present (Debian/Ubuntu); they are
 skipped or degrade gracefully otherwise.
 

@@ -108,7 +108,7 @@ Security is the first requirement. The full model is in [SECURITY.md](SECURITY.m
 
 | | |
 |---|---|
-| Hub | Debian 12+/Ubuntu 22.04+ (any Linux with systemd), Python ≥ 3.10, ~256 MB RAM, a TLS reverse proxy (Caddy, nginx) or a certificate. Outbound HTTPS to `security-tracker.debian.org` and `security-metadata.canonical.com`. |
+| Hub | Debian 12+/Ubuntu 22.04+ (any Linux with systemd), Python ≥ 3.10 (tested up to 3.15), ~256 MB RAM, a TLS reverse proxy (Caddy, nginx) or a certificate. Outbound HTTPS to `security-tracker.debian.org` and `security-metadata.canonical.com`. |
 | Clients | Debian 11/12/13 or Ubuntu 20.04/22.04/24.04, Python ≥ 3.8 (already installed), systemd. Outbound HTTPS to the hub's ingest name. Nothing listening. |
 | Operator workstation | Python ≥ 3.8, OpenSSH client, this repository. |
 

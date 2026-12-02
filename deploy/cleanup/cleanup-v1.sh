@@ -118,13 +118,16 @@ step_hub() {
     say "  (docker not available: skipped)"
   fi
   if (( BACKUP && ! KEEP_DATA )) && [[ -d "$OPT/hub/data" || -d "$ETC" ]]; then
-    local b="$ROOT/root/vigicortex-v1-backup-$(date +%F).tar.gz"
+    local b stamp
+    stamp="$(date +%F)"
+    b="$ROOT/root/vigicortex-v1-backup-$stamp.tar.gz"
+    local -a what=()
+    [[ -d "$OPT/hub/data" ]] && what+=("${OPT#"$ROOT"/}/hub/data")
+    [[ -d "$ETC" ]] && what+=("${ETC#"$ROOT"/}")
     act "archive v1 hub data and config to $b (mode 600; delete it once v2 is validated)"
     if (( APPLY )); then
       mkdir -p "$(dirname "$b")"
-      ( umask 077; tar czf "$b" -C "${ROOT:-/}" \
-          $( [[ -d "$OPT/hub/data" ]] && echo "${OPT#"$ROOT"/}/hub/data" ) \
-          $( [[ -d "$ETC" ]] && echo "${ETC#"$ROOT"/}" ) ) || { say "backup FAILED, aborting"; exit 1; }
+      ( umask 077; tar czf "$b" -C "${ROOT:-/}" "${what[@]}" ) || { say "backup FAILED, aborting"; exit 1; }
     fi
   fi
   if (( KEEP_DATA )); then say "  keeping $OPT/hub/data (--keep-data)"; fi
