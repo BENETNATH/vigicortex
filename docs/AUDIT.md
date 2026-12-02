@@ -5,8 +5,8 @@ For each: where it is implemented, which tests prove it, and the verdict. Limits
 are stated, not hidden.
 
 * Date: 2026-12-02 · Version 2.0.0
-* Test suite: 156 tests, all passing on Python 3.13 (hub + client); client, deployment and
-  cleanup tests (65) also passing on **Python 3.8** (oldest supported client, Ubuntu 20.04).
+* Test suite: 159 tests, all passing on Python 3.13 (hub + client); client, deployment and
+  cleanup tests (68) also passing on **Python 3.8** (oldest supported client, Ubuntu 20.04).
 * Test files: `test_hub.py` (H), `test_core.py` (C), `test_cve.py` (V), `test_client_logs.py` (L),
   `test_e2e_agent.py` (E), `test_deploy.py` (D), `test_cleanup.py` (K), `test_repo_hygiene.py` (R).
 
