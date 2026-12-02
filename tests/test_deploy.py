@@ -38,7 +38,7 @@ if cmd == "hostname":
     print("vm-a.example.org")
 elif "mktemp -d" in cmd:
     if os.environ.get("FAKE_NO_TMP"):
-        sys.stderr.write("/tmp: 100 KB free\n/var/tmp: 50 KB free\n/dev/shm: 0 KB free\n")
+        sys.stderr.write("no writable place with 2048 KB free; partitions:\n/ 0 MB free (100% used)\n/data 1 MB free (99% used)\n")
         sys.exit(1)
     print(os.environ.get("FAKE_TMP", "/tmp/vc-deploy.AbC123"))
 elif cmd.startswith("umask 077; cat >"):
@@ -286,38 +286,62 @@ def test_temp_dir_fallback_and_full_disks(dep, fake_env, monkeypatch, capsys):
     cmds = [eval(l)["cmd"] for l in fake_env["log"].read_text().splitlines()]
     assert any("/var/tmp/vc-deploy.XyZ789/vc-agent" in c for c in cmds)
     mk = next(c for c in cmds if "mktemp -d" in c)
-    assert "/tmp /var/tmp /dev/shm" in mk and "df -Pk" in mk
+    assert "/tmp /var/tmp /dev/shm" in mk and "$HOME" in mk and "$others" in mk
     monkeypatch.setenv("FAKE_NO_TMP", "1")
     assert dep.main(["upgrade", "vm-a"]) == 1
     out = capsys.readouterr().out
-    assert "no writable temp dir" in out and "/var/tmp: 50 KB free" in out
+    assert "no writable temp dir" in out and "/data 1 MB free" in out and "/ 0 MB free" in out
 
 
-def test_remote_temp_script_really_selects_by_free_space(tmp_path, monkeypatch):
-    """Run the exact shell snippet locally with a fake `df` to prove the selection logic."""
-    dep = load_deploy()
+def _run_tmp_snippet(dep, tmp_path, free, home):
+    """Run the exact remote snippet with a fake `df` whose free space per mount comes from `free`."""
     calls = {}
 
     class R:
         def run(self, command, stdin=b"", timeout=300):
             calls["cmd"] = command
-            return subprocess.run(["sh", "-c", command], capture_output=True, env=env)
-    bindir = tmp_path / "bin"
-    bindir.mkdir()
-    (bindir / "df").write_text('#!/bin/sh\ncase "$2" in /tmp) a=100 ;; *) a=999999 ;; esac\n'
-                                'printf "Filesystem 1024-blocks Used Available Capacity Mounted\\nx 1 1 %s 1%% %s\\n" "$a" "$2"\n')
-    (bindir / "df").chmod(0o755)
-    real_mktemp = __import__("shutil").which("mktemp")
-    (bindir / "mktemp").write_text('#!/bin/sh\necho "$2" | sed "s/XXXXXX/QwE456/"\n')
-    (bindir / "mktemp").chmod(0o755)
-    env = dict(os.environ, PATH=str(bindir) + os.pathsep + os.environ["PATH"])
-    monkeypatch.setattr(dep, "Remote", None, raising=False)
+            return subprocess.CompletedProcess([], 1, b"", b"")
     try:
         dep.upload_dir(R(), {})
     except RuntimeError:
         pass
-    p = subprocess.run(["sh", "-c", calls["cmd"]], capture_output=True, env=env, text=True)
-    assert p.stdout.strip() == "/var/tmp/vc-deploy.QwE456" and "/tmp: 100 KB free" in p.stderr
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    table = "\n".join("%s %d" % kv for kv in free.items())
+    (bindir / "df").write_text(
+        "#!/bin/sh\n"
+        "table='%s'\n"
+        'if [ -z "$2" ]; then echo "Filesystem 1024-blocks Used Available Capacity Mounted on"; '
+        'echo "$table" | while read m a; do echo "dev 1 1 $a 50%% $m"; done; exit 0; fi\n'
+        'a=$(echo "$table" | awk -v m="$2" \'$1==m {print $2}\')\n'
+        'echo "Filesystem 1024-blocks Used Available Capacity Mounted on"; echo "dev 1 1 ${a:-0} 50%% $2"\n' % table)
+    (bindir / "df").chmod(0o755)
+    env = dict(os.environ, PATH=str(bindir) + os.pathsep + os.environ["PATH"], HOME=str(home))
+    return subprocess.run(["sh", "-c", calls["cmd"]], capture_output=True, env=env, text=True)
+
+
+def test_remote_temp_script_really_selects_by_free_space(tmp_path):
+    dep = load_deploy()
+    home, big = tmp_path / "home", tmp_path / "bigdisk"
+    home.mkdir()
+    big.mkdir()
+    # everything small except one extra partition: the snippet must find it among ALL partitions
+    free = {"/tmp": 100, "/var/tmp": 100, "/dev/shm": 0, str(home): 100, str(big): 999999, "/": 50}
+    p = _run_tmp_snippet(dep, tmp_path, free, home)
+    assert p.returncode == 0 and p.stdout.strip().startswith(str(big) + "/vc-deploy."), p.stderr
+    # everything on /, /tmp on that same root filesystem with room: /tmp is used
+    p = _run_tmp_snippet(dep, tmp_path, {"/tmp": 5000000, "/var/tmp": 5000000, "/": 5000000}, home)
+    assert p.returncode == 0 and p.stdout.strip().startswith("/tmp/vc-deploy.")
+    import shutil
+    shutil.rmtree(p.stdout.strip())
+    # small tmpfs /tmp, real space on / -> /var/tmp (on /)
+    p = _run_tmp_snippet(dep, tmp_path, {"/tmp": 10, "/var/tmp": 800000, "/": 800000}, home)
+    assert p.returncode == 0 and p.stdout.strip().startswith("/var/tmp/vc-deploy.")
+    shutil.rmtree(p.stdout.strip())
+    # nothing anywhere: every partition is listed with its free space
+    p = _run_tmp_snippet(dep, tmp_path, {"/tmp": 10, "/": 20, "/data": 30}, home)
+    assert p.returncode == 1 and "/ 0 MB free" in p.stderr and "/data 0 MB free" in p.stderr
+
 
 
 def test_upgrade_script_really_is_atomic_and_verified(tmp_path):

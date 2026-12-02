@@ -161,15 +161,25 @@ def admin_check(url: str, token: str, ca: str) -> None:
 
 def upload_dir(r: Remote, files: dict) -> str:
     """Create a private temp dir on the host and copy small files into it. Returns its path."""
-    # first of /tmp, /var/tmp, /dev/shm with enough free space (small /tmp tmpfs or a full / are common)
-    p = r.run("umask 077; for t in /tmp /var/tmp /dev/shm; do "
-              "a=$(df -Pk \"$t\" 2>/dev/null | awk 'NR==2 {print $4}'); "
-              "[ \"${a:-0}\" -ge %d ] && d=$(mktemp -d \"$t/vc-deploy.XXXXXX\" 2>/dev/null) && echo \"$d\" && exit 0; "
-              "echo \"$t: ${a:-?} KB free\" >&2; done; exit 1" % REMOTE_TMP_KB)
+    # Where to put the uploaded files: the usual temp dirs first, then the user's home, then ANY
+    # other mounted partition the SSH user can write to, largest free space first. Machines with a
+    # small tmpfs /tmp, a full /var, or everything on / are all handled; if nothing fits, every
+    # partition is listed with its free space.
+    p = r.run(
+        "umask 077; need=%d; "
+        "others=$(df -Pk 2>/dev/null | awk 'NR>1 && $6 ~ /^\\// {print $4\" \"$6}' | sort -rn | awk '{print $2}'); "
+        "for t in /tmp /var/tmp /dev/shm \"$HOME\" $others; do "
+        "[ -d \"$t\" ] && [ -w \"$t\" ] || continue; "
+        "a=$(df -Pk \"$t\" 2>/dev/null | awk 'NR==2 {print $4}'); "
+        "if [ \"${a:-0}\" -ge \"$need\" ]; then d=$(mktemp -d \"${t%%/}/vc-deploy.XXXXXX\" 2>/dev/null) && "
+        "{ echo \"$d\"; exit 0; }; fi; done; "
+        "echo \"no writable place with $need KB free; partitions:\" >&2; "
+        "df -Pk 2>/dev/null | awk 'NR>1 && $6 ~ /^\\// {printf \"%%s %%d MB free (%%s used)\\n\", $6, $4/1024, $5}' >&2; "
+        "exit 1" % REMOTE_TMP_KB)
     d = p.stdout.decode().strip()
-    if p.returncode != 0 or not re.match(r"^/(tmp|var/tmp|dev/shm)/vc-deploy\.[A-Za-z0-9]{6}$", d):
+    if p.returncode != 0 or not re.match(r"^/(?:[A-Za-z0-9._-]+/)*vc-deploy\.[A-Za-z0-9]{6}$", d) or "/../" in d:
         raise RuntimeError("no writable temp dir with %d KB free (%s)" % (
-            REMOTE_TMP_KB, p.stderr.decode(errors="replace").strip().replace("\n", ", ")[:200]))
+            REMOTE_TMP_KB, p.stderr.decode(errors="replace").strip().replace("\n", ", ")[:400]))
     for name, data in files.items():
         q = r.run("umask 077; cat > %s/%s" % (d, name), data)
         if q.returncode != 0:

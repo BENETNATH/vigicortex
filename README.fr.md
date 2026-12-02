@@ -52,9 +52,13 @@ client/vc-deploy install --hosts-file hosts.txt --ask-pass
 
 Avant toute installation, une **vérification préalable** tourne sur chaque machine, sans rien
 modifier et sans consommer de code d'enrôlement : Python ≥ 3.8, Debian/Ubuntu, systemd,
+**liste de toutes les partitions** avec leur espace libre (alerte au-delà de 90 %, celles qui
+reçoivent l'agent sont signalées ; si tout est sur `/`, c'est `/` qui est contrôlé),
 **espace libre (≥ 5 Mo) et test d'écriture réel** sur chaque emplacement d'installation, restes de
 la v1, syntaxe des options, accès au hub en TLS depuis la machine, décalage d'horloge. Le
-répertoire temporaire d'envoi est choisi parmi `/tmp`, `/var/tmp`, `/dev/shm` selon la place libre.
+répertoire temporaire d'envoi est le premier endroit avec assez de place parmi `/tmp`, `/var/tmp`,
+`/dev/shm`, votre dossier personnel, puis n'importe quelle autre partition accessible en écriture ;
+si aucun ne convient, toutes les partitions sont affichées avec leur espace libre.
 Si un point bloque, rien n'est installé. L'installation n'affiche `OK` qu'une fois le premier
 rapport accepté par le hub. `vc-deploy preflight --hosts-file hosts.txt --ask-pass` lance
 uniquement ces vérifications.

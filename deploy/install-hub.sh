@@ -21,6 +21,7 @@ run() { echo "+ $*"; if (( ! DRY )); then "$@"; fi; }
 # ---------------------------------------------------------------- preflight (changes nothing)
 FAILS=0
 chk()  { if [[ "$1" == ok ]]; then echo "[ok  ] $2"; elif [[ "$1" == warn ]]; then echo "[warn] $2"; else echo "[FAIL] $2"; FAILS=$((FAILS+1)); fi; }
+mnt_of()  { local p="$1"; while [[ ! -e "$p" ]]; do p="$(dirname "$p")"; done; df -P "$p" | awk 'NR==2 {print $6}'; }
 free_mb() { local p="$1"; while [[ ! -e "$p" ]]; do p="$(dirname "$p")"; done; df -Pm "$p" | awk 'NR==2 {print $4}'; }
 
 if command -v python3 >/dev/null && python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
@@ -34,6 +35,15 @@ m=$(free_mb "$APP"); (( ${m:-0} >= 300 )) && chk ok "$APP: ${m} MB free (300 MB 
 m=$(free_mb "$DATA_DIR"); if (( ${m:-0} >= 2048 )); then chk ok "$DATA_DIR: ${m} MB free"
 elif (( ${m:-0} >= 1024 )); then chk warn "$DATA_DIR: ${m} MB free (2 GB recommended: feeds, database, 7 backups)"
 else chk fail "$DATA_DIR: ${m:-?} MB free, at least 1 GB needed (feeds, database, backups)"; fi
+# every real partition, so a full /, /var or /boot is seen before installing (the hub VM is
+# often a single-partition machine where program, data and backups all land on /)
+while read -r mnt avail pct; do
+  used=${pct%%%}
+  where=""; [[ "$(mnt_of "$APP")" == "$mnt" ]] && where=" <- program"
+  [[ "$(mnt_of "$DATA_DIR")" == "$mnt" ]] && where="$where <- data"
+  if (( used >= 90 )); then chk warn "partition $mnt: $((avail/1024)) MB free, $pct used$where"
+  else chk ok "partition $mnt: $((avail/1024)) MB free, $pct used$where"; fi
+done < <(df -Pk -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2>/dev/null | awk 'NR>1 {print $6, $4, $5}')
 mem=$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo)
 (( ${mem:-0} >= 300 )) && chk ok "available memory ${mem} MB" || chk warn "available memory ${mem:-?} MB (hub capped at 512 MB, ~250 MB used)"
 for port in "${VC_INGEST_PORT:-8780}" "${VC_ADMIN_PORT:-8781}"; do

@@ -169,13 +169,18 @@ code is used, and so that a success means the machine really reports:
 
 1. **Workstation**: the admin URL, CA and token are checked once (`GET /api/v1/status`) before any
    host is contacted.
-2. **Upload** of the agent to a private temporary directory: the first of `/tmp`, `/var/tmp`,
-   `/dev/shm` with at least 2 MB free is used (a small or full `/tmp` is common).
+2. **Upload** of the agent to a private temporary directory: the first place with at least 2 MB
+   free among `/tmp`, `/var/tmp`, `/dev/shm`, your home, then **any other mounted partition** you
+   can write to (largest first). If none fits, every partition is listed with its free space.
 3. **Preflight on the host** (as root, read-only). Any `FAIL` stops here: nothing changed, no code
    requested.
    * Python ≥ 3.8, Debian/Ubuntu, `dpkg-query`, systemd running, user-management tools;
+   * **every partition** of the host is listed with its free space and usage (warning above
+     90 %), the ones that will receive the agent are marked — on a single-partition machine
+     everything is on `/` and that is what is checked;
    * **free space** (≥ 5 MB) on every install location (`/usr/local/lib`, `/etc`, `/var/lib`,
-     `/etc/systemd/system`) **and a real write test** on each (read-only or full filesystems);
+     `/etc/systemd/system`), whatever partition it is on, **and a real write test** on each
+     (read-only or full filesystems);
    * no VigiCortex v1 leftovers (otherwise: run `cleanup-v1` first);
    * syntax of custom log sources and of the Docker endpoint;
    * the hub reached **from that host** over TLS with the given CA, and the clock offset with the
@@ -393,7 +398,8 @@ With no channel configured, the hub raises a finding about it.
 
 ## Hygiene and retention
 
-Disk space is watched on both sides: every client reports its partitions (findings at 90 % and
+Disk space is watched on both sides: every client reports all its partitions (the root
+filesystem whatever its type, `/boot`, data disks…) (findings at 90 % and
 95 %); the hub watches its own data disk, refuses to download feeds with less than 512 MB free
 (old data is kept, a finding says why), and skips the daily backup rather than filling the disk
 (a `hub:backup` finding stays open until a backup succeeds again). Feeds are downloaded to the

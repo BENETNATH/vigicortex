@@ -637,3 +637,40 @@ def test_install_reports_a_failed_first_report(sandbox_install, capsys):
     state["first_ok"] = False
     rc = agent.main(["install", "--hub", "https://hub.example.org", "--code", "VC-AAAA-BBBB-CCCC-DDDD"])
     assert rc == 5 and "certificate verify failed" in capsys.readouterr().err
+
+
+
+def test_disks_cover_every_partition_including_odd_root(agent, monkeypatch):
+    mounts = ("rootfs / rootfs rw 0 0\n"
+              "/dev/mapper/vg-root / xfs rw 0 0\n"
+              "/dev/sda1 /boot ext4 rw 0 0\n"
+              "/dev/sda1 /mnt/bind ext4 rw 0 0\n"
+              "tmpfs /tmp tmpfs rw 0 0\n"
+              "/dev/sdb1 /data ext4 rw 0 0\n"
+              "proc /proc proc rw 0 0\n")
+    monkeypatch.setattr(agent, "read_file", lambda p, limit=1 << 20: mounts if p == "/proc/mounts" else "")
+    St = type("St", (), {"f_blocks": 100, "f_frsize": 1024 * 1024, "f_bavail": 40, "f_bfree": 45})
+    monkeypatch.setattr(agent.os, "statvfs", lambda m: St)
+    assert [d["mount"] for d in agent.collect_disks()] == ["/", "/boot", "/data"]
+    mounts2 = "overlay / overlay rw 0 0\n/dev/vdb /srv ext4 rw 0 0\n"           # VPS image: overlay root
+    monkeypatch.setattr(agent, "read_file", lambda p, limit=1 << 20: mounts2 if p == "/proc/mounts" else "")
+    assert [d["mount"] for d in agent.collect_disks()] == ["/", "/srv"]
+
+
+def test_preflight_lists_all_partitions_and_marks_targets(agent, monkeypatch, tmp_path):
+    monkeypatch.setattr(agent, "collect_disks", lambda: [
+        {"mount": "/", "used_pct": 95.0, "avail_mb": 300}, {"mount": "/data", "used_pct": 10.0, "avail_mb": 90000}])
+    monkeypatch.setattr(agent, "mount_point", lambda p: "/")                    # everything on /
+    rep = agent.partition_report()
+    text = "\n".join(m for _, m in rep)
+    assert "partition /: 300 MB free, 95% used <- agent goes here" in text
+    assert "partition /data: 90000 MB free, 10% used" in text and "/data: 90000 MB free, 10% used <-" not in text
+    assert ("warn" in [lv for lv, m in rep if m.startswith("partition /:")])
+    assert "all install locations are on the same partition (/)" in text
+    res = agent.preflight(pf_args(hub="https://127.0.0.1:1"), need_root=False)
+    assert any("partition /data" in m for _, m in res)
+
+
+def test_mount_point_resolution(agent, tmp_path):
+    assert agent.mount_point("/proc/self") == "/proc"
+    assert agent.mount_point(str(tmp_path / "does" / "not" / "exist")) in ("/", agent.mount_point(str(tmp_path)))

@@ -191,10 +191,53 @@ def free_kb(path: str) -> int:
     return st.f_bavail * st.f_frsize // 1024
 
 
+def mount_point(path: str) -> str:
+    """Mount point holding `path` (or its nearest existing parent)."""
+    p = os.path.realpath(path)
+    while not os.path.exists(p) and p != "/":
+        p = os.path.dirname(p)
+    while not os.path.ismount(p) and p != "/":
+        p = os.path.dirname(p)
+    return p
+
+
+def install_locations() -> tuple:
+    return (INSTALL_DIR, ETC, STATE_DIR, UNIT_DIR)
+
+
+def partition_report() -> list:
+    """[(level, message)] for EVERY real partition, marking the ones that will receive the agent."""
+    targets = {}
+    for path in install_locations():
+        try:
+            targets.setdefault(mount_point(path), []).append(path)
+        except OSError:
+            pass
+    out, listed = [], set()
+    for d in collect_disks():
+        listed.add(d["mount"])
+        what = targets.get(d["mount"])
+        level = "warn" if d["used_pct"] >= 90 else "ok"
+        out.append((level, "partition %s: %d MB free, %.0f%% used%s%s" % (
+            d["mount"], d["avail_mb"], d["used_pct"],
+            " <- agent goes here (%s)" % ", ".join(what) if what else "",
+            " (above 90%: the hub will raise a disk finding)" if level == "warn" else "")))
+    for mnt, paths in targets.items():         # e.g. an install location on a filesystem type we do not list
+        if mnt not in listed:
+            try:
+                out.append(("ok", "partition %s: %d MB free <- agent goes here (%s)" % (
+                    mnt, free_kb(mnt) // 1024, ", ".join(paths))))
+            except OSError as e:
+                out.append(("fail", "partition %s: cannot be inspected (%s)" % (mnt, e)))
+    if len(targets) == 1:
+        out.append(("ok", "all install locations are on the same partition (%s)" % next(iter(targets))))
+    return out
+
+
 def space_problems(need_kb: int = MIN_FREE_KB) -> list:
     """One line per install location (program, configuration, state) with too little free space."""
     out, seen = [], set()
-    for path in (INSTALL_DIR, ETC, STATE_DIR, UNIT_DIR):
+    for path in install_locations():
         try:
             p = os.path.abspath(path)
             while not os.path.exists(p) and p != "/":
@@ -350,13 +393,20 @@ REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "vfat", "jfs",
 
 
 def collect_disks() -> list:
-    disks, seen = [], set()
+    """Every real partition (all of them, not only the install locations). The root filesystem is
+    always included whatever its type (LVM, ZFS, overlay on some VPS images...)."""
+    disks, seen_dev, seen_mount = [], set(), set()
     for line in read_file("/proc/mounts").splitlines():
         p = line.split()
-        if len(p) < 3 or p[2] not in REAL_FS or p[0] in seen:
+        if len(p) < 3:
             continue
-        seen.add(p[0])
         mount = p[1].replace("\\040", " ")[:64]
+        if p[2] == "rootfs" or mount in seen_mount or (p[2] not in REAL_FS and mount != "/"):
+            continue
+        if p[0] in seen_dev and mount != "/":
+            continue                       # same device mounted twice (bind mounts, btrfs subvolumes)
+        seen_dev.add(p[0])
+        seen_mount.add(mount)
         try:
             st = os.statvfs(mount)
         except OSError:
@@ -1284,10 +1334,12 @@ def preflight(args, need_root: bool = True) -> list:
     add("fail" if tools else "ok", "user management tools" + (": missing " + ", ".join(tools) if tools else ""))
     if need_root:
         add("ok" if os.geteuid() == 0 else "fail", "running as root")
+    for level, line in partition_report():
+        add(level, line)
     for line in space_problems():
         add("fail", "disk space: " + line)
     if not space_problems():
-        add("ok", "free disk space on install locations (>= %d KB each)" % MIN_FREE_KB)
+        add("ok", "free disk space on every install location (>= %d KB each)" % MIN_FREE_KB)
     if os.geteuid() == 0:
         wp = writable_problems()
         for line in wp:

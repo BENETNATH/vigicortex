@@ -80,9 +80,9 @@ hub asks for them).
 
 | where | guard |
 |---|---|
-| client install | ≥ 5 MB and a write test on each install location; temp upload in the first of `/tmp`, `/var/tmp`, `/dev/shm` with ≥ 2 MB |
+| client install | all partitions listed (warning ≥ 90 %), install targets marked; ≥ 5 MB and a write test on each install location; temp upload in the first place with ≥ 2 MB among `/tmp`, `/var/tmp`, `/dev/shm`, home, then any writable partition |
 | client runtime | partitions reported every cycle (findings at 90 % / 95 %); a full `/var` makes the run stop cleanly and retry |
-| hub install | 300 MB for the program, ≥ 1 GB (2 GB recommended) for the data directory |
+| hub install | all partitions listed (program/data marked, warning ≥ 90 %); 300 MB for the program, ≥ 1 GB (2 GB recommended) for the data directory |
 | hub feeds | refused below 512 MB free (previous data kept, `hub:feed:*` finding); downloaded into the data directory |
 | hub backups | skipped if the disk cannot hold one more copy (`hub:backup` finding); no half-written file left |
 | hub data disk | `hub:disk` finding at 90 % (high at 95 %) |
