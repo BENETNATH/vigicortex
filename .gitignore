@@ -1,28 +1,15 @@
-# Python
 __pycache__/
 *.pyc
-.pytest_cache/
-.venv/
-
-# Données générées (pushs d'enregistrement, état Kuma/Loki, SQLite)
-hub/enrollment/data/
 *.db
-
-# Résultats Vuls (un fichier par scan — jamais dans git ; la DB 15 Go non plus)
-hub/vuls/vuls-data/results/
-
-# Secrets (env du hub — jamais dans le repo)
-.env
+*.db-wal
+*.db-shm
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
 *.env
-
-# Clé privée de signature du manifeste client (S1 — spec 2026-11-23
-# client-manifest-signing) : secret hub 600, jamais dans git — le repo ne
-# porte que la PUBLIQUE (client/client-manifest.pub, embarquée dans le
-# bootstrap)
-hub/tls/client-manifest.key
-
-# Divers
-.DS_Store
-*.log
-hub/data/
-rebuild_vigicortex.py
+!deploy/hub.env.example
+*.pem
+*.key

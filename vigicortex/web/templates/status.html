@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>Hub</h1>
+<p class="meta">Last cycle {{ last_cycle|ago }} · notification channels: {{ channels|join(', ') or 'none configured' }}</p>
+<h2>Vulnerability feeds</h2>
+<table><thead><tr><th>Feed</th><th>Last sync</th><th>Status</th><th>Detail</th></tr></thead><tbody>
+{% for f in feeds %}<tr><td>{{ f.name }}</td><td>{{ f.fetched_at|ago }}</td><td>{{ 'ok' if f.ok else 'FAILED' }}</td><td>{{ f.detail }}</td></tr>{% else %}<tr><td colspan="4" class="empty">No feed loaded yet.</td></tr>{% endfor %}
+</tbody></table>
+<h2>API tokens <small>for agents, CLI and vc-deploy; created with <code>vigicortex-hub token</code> or the API</small></h2>
+<table><thead><tr><th>Label</th><th>Scope</th><th>Created</th><th>Last used</th><th>Revoked</th></tr></thead><tbody>
+{% for t in tokens %}<tr><td>{{ t.label }}</td><td>{{ t.scope }}</td><td>{{ t.created_at|ts }}</td><td>{{ t.last_used|ago }}</td><td>{{ 'yes' if t.revoked else '' }}</td></tr>{% else %}<tr><td colspan="5" class="empty">none</td></tr>{% endfor %}
+</tbody></table>
+<h2>Audit trail</h2>
+<table><thead><tr><th>When</th><th>Who</th><th>Action</th><th>Detail</th></tr></thead><tbody>
+{% for a in audit %}<tr><td>{{ a.ts|ts }}</td><td>{{ a.actor }}</td><td>{{ a.action }}</td><td>{{ a.detail }}</td></tr>{% endfor %}
+</tbody></table>
+{% endblock %}

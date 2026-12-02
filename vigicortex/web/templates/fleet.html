@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>Fleet <small>{{ hosts|length }} host{{ '' if hosts|length == 1 else 's' }}</small></h1>
+<div class="pills">
+  {% for s in ['critical','high','medium','low'] %}
+    <a class="pill sev-{{ s }}" href="/findings?min_severity={{ s }}">{{ summary[s] }} {{ s }}</a>
+  {% endfor %}
+</div>
+{% if not hosts %}
+<p class="empty">No host enrolled yet. <a href="/enroll">Enroll the first one</a>.</p>
+{% else %}
+<table>
+<thead><tr><th>Host</th><th>State</th><th>OS / kernel</th><th>Open findings</th><th>Security updates</th><th>Disk</th><th>Load</th><th>Last report</th></tr></thead>
+<tbody>
+{% for h in hosts %}
+<tr>
+  <td><a href="/hosts/{{ h.name }}"><strong>{{ h.name }}</strong></a></td>
+  <td><span class="dot {{ h.state }}"></span> {{ h.state }}{% if h.reboot %} <span class="tag">reboot</span>{% endif %}</td>
+  <td>{{ h.os }}<br><small>{{ h.kernel }}</small></td>
+  <td>{% for s in ['critical','high','medium','low'] %}{% if h.findings.get(s) %}<span class="pill sev-{{ s }}">{{ h.findings[s] }}</span> {% endif %}{% endfor %}{% if not h.findings %}<small>none</small>{% endif %}</td>
+  <td>{% if h.pending_updates %}<span class="tag warn">{{ h.pending_updates }} package{{ '' if h.pending_updates == 1 else 's' }}</span>{% else %}<small>-</small>{% endif %}</td>
+  <td>{{ '%.0f%%'|format(h.disk_max) if h.disk_max is not none else '-' }}</td>
+  <td>{{ '%.1f'|format(h.load5) if h.load5 is not none else '-' }}</td>
+  <td title="{{ h.last_seen|ts }}">{{ h.last_seen|ago }}</td>
+</tr>
+{% endfor %}
+</tbody></table>
+{% endif %}
+{% endblock %}

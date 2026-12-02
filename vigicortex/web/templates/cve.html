@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>Who is exposed?</h1>
+<form method="get" class="inline big">
+  <input name="q" value="{{ q }}" placeholder="CVE-2025-12345   or   openssl&lt;3.0.11" maxlength="128" autofocus>
+  <button>Query the fleet</button>
+</form>
+<p class="meta">Answered from the inventories the hosts pushed (no connection to any host). A CVE too new for the feeds is reported as unknown, never as "nobody affected".</p>
+{% if error %}<div class="notice warn">{{ error }}</div>{% endif %}
+{% if result and result.cve %}
+  {% if not result.known %}<div class="notice warn"><strong>{{ result.cve }} is unknown to the loaded feeds.</strong> Debian and Ubuntu may not have published it yet. Use a package query (e.g. <code>openssl&lt;3.0.11</code>) or add a watch below.</div>{% endif %}
+  <p>{% for k, v in result.counts.items() %}<span class="pill st-{{ k }}">{{ v }} {{ k }}</span> {% endfor %}</p>
+  <table><thead><tr><th>Host</th><th>State</th><th>Package</th><th>Installed</th><th>Fixed in</th><th>Severity</th></tr></thead><tbody>
+  {% for h in result.hosts %}<tr><td><a href="/hosts/{{ h.host }}">{{ h.host }}</a></td><td><span class="pill st-{{ h.state }}">{{ h.state }}</span></td>
+  <td>{{ h.package or '-' }}</td><td>{{ h.installed or '-' }}</td><td>{{ h.fixed or '-' }}</td><td>{{ h.severity or '-' }}</td></tr>{% endfor %}
+  </tbody></table>
+{% elif result and result.package_query %}
+  {% set pq = result.package_query %}
+  <p>{{ pq.matching|length }} of {{ pq.hosts_checked }} host(s) match <code>{{ pq.target }}</code>.</p>
+  <table><thead><tr><th>Host</th><th>Package</th><th>Version</th><th>Matches</th></tr></thead><tbody>
+  {% for d in pq.details %}<tr><td><a href="/hosts/{{ d.host }}">{{ d.host }}</a></td><td>{{ d.package }}</td><td>{{ d.version }}</td><td>{{ 'yes' if d.matches else 'no' }}</td></tr>{% endfor %}
+  </tbody></table>
+{% endif %}
+
+<h2>Standing queries (watches) <small>re-evaluated every cycle, they raise and resolve findings by themselves</small></h2>
+<table><thead><tr><th>Name</th><th>Kind</th><th>Target</th><th>Severity</th><th>Last run</th><th></th></tr></thead><tbody>
+{% for w in watches %}<tr><td>{{ w.name }}</td><td>{{ w.kind }}</td><td><code>{{ w.target }}</code></td><td>{{ w.severity }}</td><td>{{ w.last_run|ago }}</td>
+<td><button class="danger" data-delete="/api/v1/watches/{{ w.id }}" data-confirm="Delete this watch?">Delete</button></td></tr>{% endfor %}
+</tbody></table>
+<form class="inline" data-json-post="/api/v1/watches">
+  <input name="name" placeholder="name" maxlength="80" required>
+  <select name="kind"><option value="cve">CVE</option><option value="package">package</option></select>
+  <input name="target" placeholder="CVE-… or openssl&lt;3.0.11" maxlength="128" required>
+  <select name="severity"><option>high</option><option>critical</option><option>medium</option><option>low</option></select>
+  <button>Add watch</button>
+</form>
+{% endblock %}

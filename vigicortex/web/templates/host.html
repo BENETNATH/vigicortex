@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}{{ h.name }} · VigiCortex{% endblock %}
+{% block body %}
+<h1>{{ h.name }} <small>{{ h.os }} · {{ h.kernel }}</small></h1>
+<p class="meta">Last report {{ h.last_seen|ago }} from {{ h.last_ip or '-' }} · client {{ h.client_version or '?' }} · inventory {{ h.inventory_at|ago }}
+{% if h.reboot %} · <span class="tag">reboot required</span>{% endif %}
+{% if h.status == 'active' %}<button class="danger" data-delete="/api/v1/hosts/{{ h.name }}" data-confirm="Revoke {{ h.name }}? Its token stops working immediately." data-then="/">Revoke host</button>{% endif %}
+</p>
+{% if h.coverage.status != 'ok' %}
+<div class="notice warn">CVE coverage is <strong>unavailable</strong> for this host: unsupported OS/release ({{ h.coverage.family }} {{ h.coverage.suite or '?' }}). It is not "clean": it is simply not assessed.</div>
+{% elif not h.coverage.feed_loaded %}
+<div class="notice warn">Vulnerability feed for {{ h.coverage.suite }} is not loaded yet.</div>
+{% endif %}
+
+<h2>Findings</h2>
+{% if h.findings %}
+<table><thead><tr><th>Severity</th><th>Finding</th><th>Status</th><th>Since</th><th></th></tr></thead><tbody>
+{% for f in h.findings %}
+<tr><td><span class="pill sev-{{ f.severity }}">{{ f.severity }}</span></td>
+<td><a href="/findings/{{ f.id }}">{{ f.title }}</a></td><td>{{ f.status }}</td><td>{{ f.first_seen|ago }}</td>
+<td>{% if f.status == 'open' %}<button data-post="/api/v1/findings/{{ f.id }}/ack">Ack</button>{% endif %}</td></tr>
+{% endfor %}</tbody></table>
+{% else %}<p class="empty">No open finding.</p>{% endif %}
+
+{% if h.pending_updates %}
+<h2>Pending security updates</h2>
+<table><thead><tr><th>Package</th><th>Installed</th><th>Fixed in</th><th>CVEs</th><th>Max severity</th></tr></thead><tbody>
+{% for p in h.pending_updates %}<tr><td>{{ p.package }}</td><td>{{ p.installed }}</td><td>{{ p.fixed }}</td><td>{{ p.n }}</td><td>{{ p.severity or '-' }}</td></tr>{% endfor %}
+</tbody></table>
+{% endif %}
+
+<div class="grid2">
+<div><h2>Resources</h2>
+<table><tbody>
+<tr><td>Load 1/5/15</td><td>{{ h.metrics.get('load1','-') }} / {{ h.metrics.get('load5','-') }} / {{ h.metrics.get('load15','-') }}</td></tr>
+<tr><td>Memory</td><td>{{ h.metrics.get('mem_pct','-') }}%</td></tr>
+<tr><td>Uptime</td><td>{{ ((h.metrics.get('uptime_s') or 0) / 86400)|round(1) }} days</td></tr>
+{% for d in h.disks %}<tr><td>Disk {{ d.mount }}</td><td>{{ '%.0f'|format(d.used_pct) }}% used · {{ d.avail_mb }} MB free</td></tr>{% endfor %}
+</tbody></table></div>
+<div><h2>Containers <small>{{ h.containers|length }}</small></h2>
+{% if h.containers %}<table><tbody>{% for c in h.containers %}
+<tr><td>{{ c.name }}</td><td>{{ c.state }}{% if c.health %} ({{ c.health }}){% endif %}</td><td>{{ c.restarts }} restarts</td></tr>{% endfor %}</tbody></table>
+{% else %}<p class="empty">none reported</p>{% endif %}</div>
+</div>
+
+<h2>Listening ports <small>{{ h.ports|length }}</small></h2>
+<p>{% for p in h.ports %}<span class="tag">{{ p.port }}/{{ p.proto }} {{ p.proc }}</span> {% endfor %}</p>
+
+<h2>Top log patterns, 24h <small>untrusted text, reduced by the client</small></h2>
+{% if h.untrusted_log_templates %}
+<table><thead><tr><th>Source</th><th>Pattern</th><th>Level</th><th>Count</th></tr></thead><tbody>
+{% for e in h.untrusted_log_templates %}<tr><td>{{ e.source }}</td><td><code>{{ e.template }}</code></td><td>{{ e.severity }}</td><td>{{ e.n }}</td></tr>{% endfor %}
+</tbody></table>{% else %}<p class="empty">No notable log events.</p>{% endif %}
+
+<h2>Packages <small>{{ h.package_total }}</small></h2>
+<form method="get" class="inline"><input name="q" value="{{ q }}" placeholder="filter packages…" maxlength="64"><button>Filter</button></form>
+<table><thead><tr><th>Package</th><th>Version</th><th>Source</th></tr></thead><tbody>
+{% for p in h.packages %}<tr><td>{{ p.name }}</td><td>{{ p.version }}</td><td>{{ p.source }}</td></tr>{% endfor %}
+</tbody></table>
+{% if h.package_total > h.packages|length %}<p class="meta">Showing {{ h.packages|length }}; use the filter.</p>{% endif %}
+{% endblock %}

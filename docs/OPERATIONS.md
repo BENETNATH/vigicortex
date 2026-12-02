@@ -1,0 +1,91 @@
+# Operations
+
+## Where things are (hub)
+
+| | |
+|---|---|
+| program | `/opt/vigicortex-hub/venv` (wrappers `/usr/local/bin/vigicortex-hub`, `vcctl`) |
+| configuration | `/etc/vigicortex/hub.env` (root:vc-hub 0640) |
+| data | `/var/lib/vigicortex/vigicortex.db` (+ `-wal`), `operator.json`, `backups/` — all 0600/0700 |
+| service | `vigicortex-hub.service`, logs in `journalctl -u vigicortex-hub` |
+
+`sudo vigicortex-hub …` loads `hub.env` and runs as `vc-hub`, so files keep the right owner.
+
+## Routine
+
+Nothing is required: the scheduler syncs feeds, runs the 15-minute cycle and the daily hygiene.
+Useful commands:
+
+```bash
+sudo vigicortex-hub check          # configuration sanity (TLS policy, operator, channels)
+sudo vigicortex-hub feeds-sync     # force a vulnerability feed refresh now
+sudo vigicortex-hub cycle          # run one analysis cycle now
+sudo vigicortex-hub daily          # purge + maintenance + backup + digest now
+sudo vigicortex-hub set-password   # change the portal password
+sudo vigicortex-hub token --label NAME --scope read|agent|admin
+sudo vigicortex-hub enroll-code --label HOSTNAME [--ttl MINUTES]
+```
+
+The hub reports its own problems as findings of kind `hub` (disk ≥ 90 %, a feed failing or
+older than 48 h, no feed ever loaded, no notification channel, no operator password, database
+integrity failure).
+
+## Backups and restore
+
+A consistent online copy is written daily to `/var/lib/vigicortex/backups/vigicortex-YYYYMMDD.db`
+(last `VC_BACKUP_KEEP`, default 7). Copy that directory off the VM with your usual backup tool.
+
+Restore:
+
+```bash
+sudo systemctl stop vigicortex-hub
+sudo -u vc-hub cp /var/lib/vigicortex/backups/vigicortex-YYYYMMDD.db /var/lib/vigicortex/vigicortex.db
+sudo rm -f /var/lib/vigicortex/vigicortex.db-wal /var/lib/vigicortex/vigicortex.db-shm
+sudo systemctl start vigicortex-hub
+```
+
+Clients keep pushing: their state is complete again after one cycle (inventories after the
+hub asks for them).
+
+## Upgrades
+
+* Hub: `git pull && sudo ./deploy/install-hub.sh` (configuration and data are kept; the schema is
+  created idempotently).
+* Clients: `client/vc-deploy upgrade --hosts-file hosts.txt --ask-pass`, or with the restricted
+  key `client/vc-deploy upgrade --hosts-file hosts.txt --restricted` (signed).
+
+## Hosts
+
+* Rename or rebuild a machine: revoke the old host (`vcctl revoke NAME` or portal), uninstall the
+  agent, enroll again. A revoked name can be re-enrolled immediately.
+* `security:token-reuse` finding: the token was used from another machine (cloned VM image, or
+  stolen token). Revoke the host, investigate, re-enroll.
+* `host:silent`: no report for longer than `VC_STALE_AFTER_MIN`. On the client:
+  `vc-agent status`, `systemctl list-timers vigicortex-agent.timer`,
+  `journalctl -u vigicortex-agent -n 50`.
+
+## Troubleshooting a client
+
+```bash
+vc-agent status                         # last success / last error
+sudo -u vigicortex vc-agent check       # diagnostics as the agent user
+sudo -u vigicortex vc-agent run --dry-run | less   # exactly what would be sent
+sudo vc-agent logs test <source>        # what a custom log source produces
+```
+
+| symptom | cause |
+|---|---|
+| `HTTP 401` | token revoked or wrong; re-enroll |
+| `HTTP 403 machine identity mismatch` | `/etc/machine-id` changed (clone) — revoke and re-enroll |
+| `HTTP 429` | rate limited (more than 30 reports/hour) |
+| `certificate verify failed` | pin the CA: `--ca-file` at install, or `[hub] ca = /etc/vigicortex/ca.pem` |
+| no system logs | agent user not in `adm` / `systemd-journal` (re-run install) |
+| Docker listed but no logs | `docker = off`, socket not readable, or container log driver `none` |
+| custom file not read | path under `/home` (hidden by the sandbox) or not readable by `vigicortex` |
+
+## Tuning
+
+Retention, thresholds and channels are environment variables (see
+[deploy/hub.env.example](../deploy/hub.env.example)); restart the service after a change.
+Client collection settings live in `/etc/vigicortex/agent.conf` on each client and take effect at
+the next run.

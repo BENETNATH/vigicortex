@@ -1,0 +1,212 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Remove everything VigiCortex v1 installed on a hub VM and/or a client VM, so v2 starts clean.
+#
+#   cleanup-v1.sh                       dry run: lists what WOULD be done (default, changes nothing)
+#   cleanup-v1.sh --apply               do it (asks you to type "yes" first)
+#   cleanup-v1.sh --apply --yes         do it without the question (for vc-deploy / automation)
+#
+# Options
+#   --role hub|client|auto   what to clean (default: auto = detect from what is installed)
+#   --keep-data              keep v1 hub data (/opt/vigicortex/hub/data) and the Loki Docker volume
+#   --no-backup              do not archive v1 hub data and config before deleting them
+#   --prune-images           also remove the grafana/loki and nginx images v1 pulled
+#   --keep-user              do not delete the v1 'vigicortex' system user
+#
+# Never touched: /etc/vigicortex/operator.env, /root/vigicortex-hub-secrets.env (your operator
+# settings and generated secrets: they are listed, never deleted), and any file this script does not
+# know to be v1's. A VigiCortex v2 agent/hub installed on the same machine is left alone.
+set -euo pipefail
+
+ROOT="${VC_CLEANUP_ROOT:-}"        # test hook: prefix for every path
+APPLY=0; YES=0; ROLE=auto; KEEP_DATA=0; BACKUP=1; PRUNE=0; KEEP_USER=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --apply) APPLY=1 ;;
+    --yes) YES=1 ;;
+    --role) ROLE="${2:-}"; shift ;;
+    --keep-data) KEEP_DATA=1 ;;
+    --no-backup) BACKUP=0 ;;
+    --prune-images) PRUNE=1 ;;
+    --keep-user) KEEP_USER=1 ;;
+    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "unknown option: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+[[ "$ROLE" =~ ^(auto|hub|client)$ ]] || { echo "--role must be hub, client or auto" >&2; exit 2; }
+if [[ -z "$ROOT" && $EUID -ne 0 ]]; then echo "run as root (sudo)" >&2; exit 1; fi
+
+OPT="$ROOT/opt/vigicortex"
+ETC="$ROOT/etc/vigicortex"
+UNITS="$ROOT/etc/systemd/system"
+COMPOSE_PROJECT="vigicortex-hub"
+V1_USER="vigicortex"
+UNIT_GLOBS=("vigicortex-*.service" "vigicortex-*.timer" "vigicortex-*.path")
+# v2 unit names must survive a cleanup run on a machine that already has v2:
+V2_UNITS=("vigicortex-agent.service" "vigicortex-agent.timer" "vigicortex-hub.service")
+# files v1 put in /etc/vigicortex (agent.conf is only v1's when it is not v2's INI)
+V1_ETC_FILES=(ca.crt alloy.hcl alloy.hcl.new log-sources.conf client-manifest.pub fingerprint fingerprints
+              enroll.env token agent.conf.v1)
+V1_BINS=("$ROOT/usr/local/bin/alloy" "$ROOT/usr/local/bin/vc-genlogs")
+V1_STATE=("$ROOT/var/lib/vigicortex-alloy")
+
+ACTIONS=0
+say()  { printf '%s\n' "$*"; }
+act()  { ACTIONS=$((ACTIONS+1)); if (( APPLY )); then say "  -> $*"; else say "  would: $*"; fi; }
+run()  { act "$*"; if (( APPLY )); then "$@" || say "     (failed, continuing)"; fi; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+is_v2_unit() { local u; for u in "${V2_UNITS[@]}"; do [[ "$1" == "$u" ]] && return 0; done; return 1; }
+
+detect_roles() {
+  local r=()
+  [[ -d "$OPT/hub" ]] && r+=(hub)
+  if [[ -d "$OPT/client" || -f "$UNITS/vigicortex-collect.timer" || -f "$UNITS/vigicortex-alloy.service" \
+        || -f "$UNITS/vigicortex-sync.timer" ]]; then r+=(client); fi
+  if [[ -f "$UNITS/vigicortex-enrollment.service" ]] && ! [[ " ${r[*]:-} " == *" hub "* ]]; then r+=(hub); fi
+  echo "${r[*]:-}"
+}
+
+if [[ "$ROLE" == auto ]]; then ROLES="$(detect_roles)"; else ROLES="$ROLE"; fi
+if [[ -z "$ROLES" ]]; then say "No VigiCortex v1 installation detected here. Nothing to do."; exit 0; fi
+
+say "VigiCortex v1 cleanup — roles: $ROLES — mode: $( ((APPLY)) && echo APPLY || echo DRY-RUN )"
+say
+
+list_v1_units() {
+  local g f u
+  for g in "${UNIT_GLOBS[@]}"; do
+    for f in "$UNITS"/$g; do
+      [[ -e "$f" ]] || continue
+      u="$(basename "$f")"; is_v2_unit "$u" && continue
+      echo "$u"
+    done
+  done | sort -u
+}
+
+step_units() {
+  say "[systemd] v1 units"
+  local u any=0
+  while read -r u; do
+    [[ -n "$u" ]] || continue; any=1
+    run systemctl disable --now "$u"
+    run rm -f "$UNITS/$u"
+  done < <(list_v1_units)
+  if (( ! any )); then say "  (none)"; else run systemctl daemon-reload; run systemctl reset-failed; fi
+}
+
+step_hub() {
+  say "[hub] Docker stack and data"
+  if have docker && docker compose version >/dev/null 2>&1; then
+    if [[ -f "$OPT/hub/docker-compose.yml" ]]; then
+      if (( KEEP_DATA )); then run docker compose -p "$COMPOSE_PROJECT" -f "$OPT/hub/docker-compose.yml" down
+      else run docker compose -p "$COMPOSE_PROJECT" -f "$OPT/hub/docker-compose.yml" down -v; fi
+    fi
+    local c
+    for c in vc-loki vc-gateway; do
+      if docker inspect "$c" >/dev/null 2>&1; then run docker rm -f "$c"; fi
+    done
+    if (( ! KEEP_DATA )) && docker volume inspect "${COMPOSE_PROJECT}_loki-data" >/dev/null 2>&1; then
+      run docker volume rm "${COMPOSE_PROJECT}_loki-data"
+    fi
+    if docker network inspect "${COMPOSE_PROJECT}_default" >/dev/null 2>&1; then
+      run docker network rm "${COMPOSE_PROJECT}_default"
+    fi
+    if (( PRUNE )); then run docker image rm grafana/loki:3.4 nginx:alpine; fi
+  else
+    say "  (docker not available: skipped)"
+  fi
+  if (( BACKUP && ! KEEP_DATA )) && [[ -d "$OPT/hub/data" || -d "$ETC" ]]; then
+    local b="$ROOT/root/vigicortex-v1-backup-$(date +%F).tar.gz"
+    act "archive v1 hub data and config to $b (mode 600; delete it once v2 is validated)"
+    if (( APPLY )); then
+      mkdir -p "$(dirname "$b")"
+      ( umask 077; tar czf "$b" -C "${ROOT:-/}" \
+          $( [[ -d "$OPT/hub/data" ]] && echo "${OPT#"$ROOT"/}/hub/data" ) \
+          $( [[ -d "$ETC" ]] && echo "${ETC#"$ROOT"/}" ) ) || { say "backup FAILED, aborting"; exit 1; }
+    fi
+  fi
+  if (( KEEP_DATA )); then say "  keeping $OPT/hub/data (--keep-data)"; fi
+  return 0
+}
+
+step_opt() {
+  say "[files] $OPT"
+  if [[ -d "$OPT" ]]; then
+    if (( KEEP_DATA )) && [[ -d "$OPT/hub/data" ]]; then
+      local d
+      for d in "$OPT"/* "$OPT"/.[!.]*; do
+        [[ -e "$d" ]] || continue
+        [[ "$d" == "$OPT/hub" ]] && continue
+        run rm -rf "$d"
+      done
+      for d in "$OPT/hub"/* "$OPT/hub"/.[!.]*; do
+        [[ -e "$d" ]] || continue
+        [[ "$d" == "$OPT/hub/data" ]] && continue
+        run rm -rf "$d"
+      done
+    else
+      run rm -rf "$OPT"
+    fi
+  else
+    say "  (absent)"
+  fi
+  return 0
+}
+
+step_client_files() {
+  say "[files] client leftovers"
+  local b s f
+  for b in "${V1_BINS[@]}"; do if [[ -e "$b" ]]; then run rm -f "$b"; fi; done
+  for s in "${V1_STATE[@]}"; do if [[ -e "$s" ]]; then run rm -rf "$s"; fi; done
+  # agent.conf: v1 = shell-style KEY=VALUE; v2 = INI with a [hub] section (kept)
+  if [[ -f "$ETC/agent.conf" ]] && ! grep -q '^\[hub\]' "$ETC/agent.conf" 2>/dev/null; then
+    run rm -f "$ETC/agent.conf"
+  fi
+  for f in "${V1_ETC_FILES[@]}"; do if [[ -e "$ETC/$f" ]]; then run rm -f "$ETC/$f"; fi; done
+}
+
+step_user() {
+  if (( KEEP_USER )); then say "[user] kept (--keep-user)"; return 0; fi
+  if [[ -x "$ROOT/usr/local/lib/vigicortex/vc-agent" ]]; then
+    say "[user] '$V1_USER' kept: a v2 agent is installed and uses it"; return 0
+  fi
+  if id -u "$V1_USER" >/dev/null 2>&1; then
+    say "[user] v1 system user"
+    run userdel "$V1_USER"
+  fi
+}
+
+step_report_remaining() {
+  say; say "[left alone]"
+  local found=0 f
+  for f in "$ETC/operator.env" "$ROOT/root/vigicortex-hub-secrets.env"; do
+    if [[ -e "$f" ]]; then say "  kept: ${f#"$ROOT"}  (operator settings/secrets; reuse or delete yourself)"; found=1; fi
+  done
+  if [[ -d "$ETC" ]]; then
+    while IFS= read -r f; do
+      [[ "$f" == "$ETC/operator.env" ]] && continue
+      say "  unknown file kept: ${f#"$ROOT"}"; found=1
+    done < <(find "$ETC" -maxdepth 1 -type f 2>/dev/null | sort)
+  fi
+  if (( ! found )); then say "  (nothing)"; fi
+  return 0
+}
+
+if (( APPLY && ! YES )); then
+  say "This will permanently remove the VigiCortex v1 installation described above."
+  read -r -p 'Type "yes" to continue: ' ans
+  [[ "$ans" == yes ]] || { say "aborted."; exit 1; }
+fi
+
+if [[ " $ROLES " == *" hub "* ]]; then step_hub; fi
+step_units
+if [[ " $ROLES " == *" client "* ]]; then step_client_files; fi
+step_opt
+step_user
+step_report_remaining
+
+say
+if (( APPLY )); then say "Done ($ACTIONS actions). Next: deploy v2 (docs/MIGRATION.md)."
+else say "Dry run: $ACTIONS actions listed, nothing changed. Re-run with --apply to execute."; fi

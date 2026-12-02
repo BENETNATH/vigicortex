@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>Enroll a host</h1>
+<div class="notice">
+<strong>Recommended:</strong> run <code>vc-deploy</code> from your <em>admin workstation</em> (not from this hub). It asks for your SSH login once, creates the one-time codes through the API and installs the agent on every host of your list. The agent code is shipped from your own checkout, never downloaded from the hub.
+</div>
+<h2>Manual enrollment code</h2>
+<form class="inline" data-code-form>
+  <input name="label" placeholder="host name (must match hostname)" maxlength="63" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*">
+  <select name="ttl_minutes"><option value="15">valid 15 min</option><option value="60">valid 1 h</option><option value="1440">valid 24 h</option></select>
+  <button>Create one-time code</button>
+</form>
+<pre id="code-out" hidden></pre>
+<p class="meta">Then, on the host: copy <code>vc-agent</code> there and run <code>sudo ./vc-agent install --hub {{ public_url or 'https://HUB' }} --code CODE --ca ca.crt</code>. A code works once, expires, and is stored hashed.</p>
+{% endblock %}

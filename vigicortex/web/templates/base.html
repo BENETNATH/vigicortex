@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}VigiCortex{% endblock %}</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header>
+  <a class="brand" href="/">VigiCortex</a>
+  <nav>
+    <a href="/" class="{{ 'on' if nav == 'fleet' }}">Fleet</a>
+    <a href="/findings" class="{{ 'on' if nav == 'findings' }}">Findings</a>
+    <a href="/cve" class="{{ 'on' if nav == 'cve' }}">CVE query</a>
+    <a href="/digests" class="{{ 'on' if nav == 'digests' }}">Digests</a>
+    <a href="/enroll" class="{{ 'on' if nav == 'enroll' }}">Enroll</a>
+    <a href="/status" class="{{ 'on' if nav == 'status' }}">Hub</a>
+  </nav>
+</header>
+<main>
+{% block body %}{% endblock %}
+</main>
+<footer>VigiCortex {{ version }} · host-supplied text is untrusted and shown escaped</footer>
+</body>
+</html>

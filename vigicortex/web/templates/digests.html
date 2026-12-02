@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>Digests</h1>
+<div class="grid2 wide">
+<div><ul class="list">{% for d in digests %}<li class="{{ 'on' if current and current.id == d.id }}"><a href="/digests?id={{ d.id }}">{{ d.title }}</a><br><small>{{ d.ts|ts }} · {{ d.kind }} · {{ d.author }}</small></li>{% else %}<li class="empty">No digest yet.</li>{% endfor %}</ul></div>
+<div>{% if current %}<h2>{{ current.title }}</h2><pre class="digest">{{ current.body }}</pre>{% endif %}</div>
+</div>
+{% endblock %}

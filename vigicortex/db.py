@@ -1,0 +1,187 @@
+"""SQLite storage. One short-lived connection per unit of work (WAL mode)."""
+from __future__ import annotations
+
+import sqlite3
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+SCHEMA_VERSION = 1
+
+SCHEMA = """
+CREATE TABLE hosts(
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  token_hash TEXT NOT NULL UNIQUE,
+  machine_hash TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'active',      -- active | revoked
+  created_at REAL NOT NULL,
+  revoked_at REAL,
+  last_seen REAL,
+  last_ip TEXT NOT NULL DEFAULT '',
+  client_version TEXT NOT NULL DEFAULT '',
+  os_id TEXT NOT NULL DEFAULT '', os_like TEXT NOT NULL DEFAULT '',
+  os_version TEXT NOT NULL DEFAULT '', os_codename TEXT NOT NULL DEFAULT '',
+  os_pretty TEXT NOT NULL DEFAULT '', kernel TEXT NOT NULL DEFAULT '',
+  reboot_required INTEGER NOT NULL DEFAULT 0,
+  inventory_hash TEXT NOT NULL DEFAULT '',
+  inventory_at REAL,
+  tags TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE enroll_codes(
+  code_hash TEXT PRIMARY KEY,
+  label TEXT NOT NULL DEFAULT '',
+  created_at REAL NOT NULL,
+  expires_at REAL NOT NULL,
+  used_at REAL,
+  used_by TEXT
+);
+CREATE TABLE packages(
+  host_id INTEGER NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, version TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT '', srcversion TEXT NOT NULL DEFAULT '',
+  arch TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(host_id, name)
+);
+CREATE INDEX packages_name ON packages(name);
+CREATE TABLE host_state(
+  host_id INTEGER PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
+  updated_at REAL NOT NULL,
+  metrics TEXT NOT NULL DEFAULT '{}', disks TEXT NOT NULL DEFAULT '[]',
+  containers TEXT NOT NULL DEFAULT '[]', ports TEXT NOT NULL DEFAULT '[]',
+  hygiene TEXT NOT NULL DEFAULT '[]'
+);
+CREATE TABLE metrics_hist(
+  host_id INTEGER NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+  ts REAL NOT NULL, load1 REAL, mem_pct REAL, disk_pct REAL
+);
+CREATE INDEX metrics_hist_idx ON metrics_hist(host_id, ts);
+CREATE TABLE log_events(
+  id INTEGER PRIMARY KEY,
+  host_id INTEGER NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+  ts REAL NOT NULL, source TEXT NOT NULL, tpl_hash TEXT NOT NULL,
+  template TEXT NOT NULL, severity TEXT NOT NULL, count INTEGER NOT NULL,
+  ips TEXT NOT NULL DEFAULT '{}', sample TEXT NOT NULL DEFAULT '',
+  first_ts REAL, last_ts REAL
+);
+CREATE INDEX log_events_idx ON log_events(host_id, ts);
+CREATE TABLE findings(
+  id INTEGER PRIMARY KEY,
+  host_id INTEGER REFERENCES hosts(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL, key TEXT NOT NULL, severity TEXT NOT NULL,
+  title TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'open',        -- open | acked | muted | resolved
+  first_seen REAL NOT NULL, last_seen REAL NOT NULL,
+  occurrences INTEGER NOT NULL DEFAULT 1,
+  resolved_at REAL, acked_at REAL, ack_note TEXT NOT NULL DEFAULT '',
+  muted_until REAL, notified_sev TEXT NOT NULL DEFAULT '',
+  agent_notes TEXT NOT NULL DEFAULT '[]',
+  UNIQUE(host_id, key)
+);
+CREATE INDEX findings_status ON findings(status, severity);
+CREATE TABLE digests(
+  id INTEGER PRIMARY KEY, ts REAL NOT NULL, kind TEXT NOT NULL,
+  title TEXT NOT NULL, body TEXT NOT NULL, author TEXT NOT NULL
+);
+CREATE TABLE cve_matches(
+  host_id INTEGER NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+  cve TEXT NOT NULL, package TEXT NOT NULL, installed TEXT NOT NULL,
+  fixed TEXT, severity TEXT, classification TEXT NOT NULL,
+  PRIMARY KEY(host_id, cve, package)
+);
+CREATE INDEX cve_matches_cve ON cve_matches(cve);
+CREATE TABLE st_entries(
+  source TEXT NOT NULL, cve TEXT NOT NULL, suite TEXT NOT NULL,
+  status TEXT, sec TEXT, arc TEXT, fver TEXT, urgency TEXT, nodsa TEXT,
+  PRIMARY KEY(source, cve, suite)
+) WITHOUT ROWID;
+CREATE INDEX st_entries_cve ON st_entries(cve);
+CREATE TABLE oval_entries(
+  pkg TEXT NOT NULL, cve TEXT NOT NULL, codename TEXT NOT NULL,
+  sec TEXT NOT NULL, sev TEXT,
+  PRIMARY KEY(pkg, cve, codename)
+) WITHOUT ROWID;
+CREATE INDEX oval_entries_cve ON oval_entries(cve);
+CREATE TABLE feed_meta(
+  name TEXT PRIMARY KEY, fetched_at REAL, ok INTEGER NOT NULL DEFAULT 0,
+  detail TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE watches(
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL,                          -- cve | package
+  target TEXT NOT NULL,                        -- CVE-YYYY-N | pkg or pkg<ver
+  severity TEXT NOT NULL DEFAULT 'high',
+  enabled INTEGER NOT NULL DEFAULT 1, created_at REAL NOT NULL,
+  last_run REAL, last_result TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE api_tokens(
+  token_hash TEXT PRIMARY KEY, label TEXT NOT NULL, scope TEXT NOT NULL,
+  created_at REAL NOT NULL, last_used REAL, revoked INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE audit(
+  id INTEGER PRIMARY KEY, ts REAL NOT NULL, actor TEXT NOT NULL,
+  action TEXT NOT NULL, detail TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"""
+
+
+def connect(path: Path | str) -> sqlite3.Connection:
+    conn = sqlite3.connect(str(path), timeout=30, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA busy_timeout=30000")
+    return conn
+
+
+def init(path: Path | str) -> None:
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    conn = connect(p)
+    try:
+        ver = conn.execute("PRAGMA user_version").fetchone()[0]
+        if ver == 0:
+            conn.executescript(SCHEMA)
+            conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        elif ver > SCHEMA_VERSION:
+            raise RuntimeError(f"database schema {ver} is newer than this code")
+    finally:
+        conn.close()
+    try:
+        p.chmod(0o600)
+    except OSError:
+        pass
+
+
+@contextmanager
+def session(path: Path | str):
+    """Connection with an explicit transaction: commit on success, else rollback."""
+    conn = connect(path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        yield conn
+        conn.execute("COMMIT")
+    except BaseException:
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+        raise
+    finally:
+        conn.close()
+
+
+@contextmanager
+def reader(path: Path | str):
+    conn = connect(path)
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+def audit(conn: sqlite3.Connection, actor: str, action: str, detail: str = "") -> None:
+    conn.execute("INSERT INTO audit(ts, actor, action, detail) VALUES(?,?,?,?)",
+                 (time.time(), actor, action, detail[:500]))

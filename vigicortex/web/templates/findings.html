@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>Findings</h1>
+<form method="get" class="inline">
+  <select name="status">{% for s in ['open','acked','muted','resolved',''] %}<option value="{{ s }}" {{ 'selected' if s == status }}>{{ s or 'any status' }}</option>{% endfor %}</select>
+  <select name="min_severity">{% for s in ['info','low','medium','high','critical'] %}<option {{ 'selected' if s == min_severity }}>{{ s }}</option>{% endfor %}</select>
+  <input name="host" value="{{ host }}" placeholder="host" maxlength="63">
+  <select name="kind"><option value="">any kind</option>{% for k in ['cve','watch','log','health','ports','host','hygiene','coverage','security','hub'] %}<option {{ 'selected' if k == kind }}>{{ k }}</option>{% endfor %}</select>
+  <button>Filter</button>
+</form>
+{% if findings %}
+<table><thead><tr><th>Severity</th><th>Host</th><th>Finding</th><th>Kind</th><th>Seen</th><th>Status</th><th></th></tr></thead><tbody>
+{% for f in findings %}
+<tr><td><span class="pill sev-{{ f.severity }}">{{ f.severity }}</span></td>
+<td>{% if f.host %}<a href="/hosts/{{ f.host }}">{{ f.host }}</a>{% else %}hub{% endif %}</td>
+<td><a href="/findings/{{ f.id }}">{{ f.title }}</a></td><td>{{ f.kind }}</td>
+<td title="first {{ f.first_seen|ts }}">{{ f.last_seen|ago }}{% if f.occurrences > 1 %} <small>×{{ f.occurrences }}</small>{% endif %}</td>
+<td>{{ f.status }}</td>
+<td>{% if f.status == 'open' %}<button data-post="/api/v1/findings/{{ f.id }}/ack">Ack</button> <button data-post="/api/v1/findings/{{ f.id }}/mute" data-body='{"hours":168}'>Mute 7d</button>{% elif f.status != 'resolved' %}<button data-post="/api/v1/findings/{{ f.id }}/reopen">Reopen</button>{% endif %}</td></tr>
+{% endfor %}</tbody></table>
+{% else %}<p class="empty">Nothing matches.</p>{% endif %}
+{% endblock %}

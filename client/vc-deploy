@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""vc-deploy: install / upgrade / check / uninstall the VigiCortex agent on many machines over SSH.
+
+Run it from YOUR WORKSTATION (not from the hub): it needs your SSH credentials and an admin API
+token, and the hub must never hold either. The agent program is shipped from this checkout, never
+downloaded from the hub.
+
+  export VC_ADMIN_URL=https://hub-admin.example.org   VC_ADMIN_TOKEN=vca_...   (admin-scope token)
+  export VC_INGEST_URL=https://hub.example.org        VC_CA=/path/to/ca.pem    (optional pin)
+  vc-deploy install --hosts-file hosts.txt --ask-pass
+  vc-deploy cleanup-v1 --hosts-file hosts.txt --ask-pass [--apply]     remove VigiCortex v1 from clients
+
+hosts.txt: one `[user@]host[:port]` per line, `#` comments. With --ask-pass you type the SSH/sudo
+password ONCE for the whole list (key or agent authentication needs no password at all).
+"""
+import argparse
+import atexit
+import concurrent.futures
+import getpass
+import json
+import os
+import re
+import shlex
+import ssl
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import urllib.error
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+AGENT_FILE = os.path.join(HERE, "vc-agent")
+HELPER_FILE = os.path.join(HERE, "vc-deploy-helper")
+CLEANUP_FILE = os.path.join(HERE, "..", "deploy", "cleanup", "cleanup-v1.sh")
+KEY_DIR = os.path.join(os.path.expanduser("~"), ".config", "vigicortex")
+DEPLOY_KEY = os.path.join(KEY_DIR, "deploy_ed25519")
+SIGN_KEY = os.path.join(KEY_DIR, "sign_ed25519")
+HOST_RE = re.compile(r"^(?:([A-Za-z0-9._-]{1,32})@)?([A-Za-z0-9._-]{1,253}|\[[0-9A-Fa-f:]+\])(?::(\d{1,5}))?$")
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
+print_lock = threading.Lock()
+
+
+def say(host: str, msg: str) -> None:
+    with print_lock:
+        print("%-28s %s" % (host, msg), flush=True)
+
+
+def parse_hosts(items: list, hosts_file: str = "") -> list:
+    raw = list(items)
+    if hosts_file:
+        with open(hosts_file) as f:
+            raw += [ln.split("#", 1)[0].strip() for ln in f]
+    out = []
+    for r in raw:
+        if not r:
+            continue
+        m = HOST_RE.match(r)
+        if not m:
+            raise SystemExit("invalid host entry: %r" % r)
+        out.append({"spec": r, "user": m.group(1) or "", "host": m.group(2), "port": m.group(3) or ""})
+    if not out:
+        raise SystemExit("no hosts given (positional or --hosts-file)")
+    return out
+
+
+class Credentials:
+    """One password for the whole run, handed to ssh through an askpass helper (never argv/env)."""
+
+    def __init__(self, ask: bool):
+        self.password = getpass.getpass("SSH/sudo password (asked once): ") if ask else ""
+        self.dir = ""
+        self.env = dict(os.environ)
+        if self.password:
+            base = "/dev/shm" if os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK) else None
+            self.dir = tempfile.mkdtemp(prefix="vcd-", dir=base)
+            os.chmod(self.dir, 0o700)
+            pw = os.path.join(self.dir, "pw")
+            fd = os.open(pw, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(self.password)
+            helper = os.path.join(self.dir, "askpass")
+            with open(helper, "w") as f:
+                f.write('#!/bin/sh\ncase "$1" in *assword*) cat "%s" ;; *) exit 1 ;; esac\n' % pw)
+            os.chmod(helper, 0o700)
+            self.env.update(SSH_ASKPASS=helper, SSH_ASKPASS_REQUIRE="force", DISPLAY=self.env.get("DISPLAY", "none"))
+            atexit.register(self.close)
+
+    def close(self) -> None:
+        if self.dir and os.path.isdir(self.dir):
+            shutil.rmtree(self.dir, ignore_errors=True)
+        self.dir = ""
+
+
+class Remote:
+    def __init__(self, h: dict, creds: Credentials, args, key: str = ""):
+        self.h, self.creds, self.args, self.key = h, creds, args, key
+        self.label = h["spec"]
+
+    def _base(self) -> list:
+        a = ["ssh", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=20",
+             "-o", "StrictHostKeyChecking=" + ("accept-new" if self.args.accept_new_host_keys else "yes"),
+             "-o", "NumberOfPasswordPrompts=1" if self.creds.password else "BatchMode=yes"]
+        if self.key:
+            a += ["-i", self.key, "-o", "IdentitiesOnly=yes", "-o", "PasswordAuthentication=no"]
+        if self.h["port"]:
+            a += ["-p", self.h["port"]]
+        a.append(("%s@%s" % (self.h["user"], self.h["host"])) if self.h["user"] else self.h["host"])
+        return a
+
+    def run(self, command: str, stdin: bytes = b"", timeout: int = 300) -> subprocess.CompletedProcess:
+        return subprocess.run(self._base() + [command], input=stdin, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=timeout, env=self.creds.env, check=False)
+
+    def sudo(self, command: str, timeout: int = 300) -> subprocess.CompletedProcess:
+        """Run as root: directly if already root, `sudo -n` if passwordless, else `sudo -S` with the password."""
+        if self.creds.password:
+            return self.run("sudo -S -p '' sh -c %s" % shlex.quote(command),
+                            (self.creds.password + "\n").encode(), timeout)
+        return self.run("sudo -n sh -c %s" % shlex.quote(command), b"", timeout)
+
+
+def admin_enroll_code(url: str, token: str, label: str, ttl: int, ca: str) -> str:
+    import ssl
+    from urllib.parse import urlparse
+    u = urlparse(url)
+    if u.scheme != "https" and not (u.scheme == "http" and u.hostname in ("127.0.0.1", "::1", "localhost")):
+        raise RuntimeError("admin URL must be https:// (the admin token travels in it)")
+    ctx = None
+    if u.scheme == "https":
+        ctx = ssl.create_default_context(cafile=ca) if ca else ssl.create_default_context()
+    req = urllib.request.Request(url.rstrip("/") + "/api/v1/enroll-codes",
+                                 data=json.dumps({"label": label, "ttl_minutes": ttl}).encode(),
+                                 headers={"Authorization": "Bearer " + token, "Content-Type": "application/json",
+                                          "X-VC-CSRF": "1"}, method="POST")
+    with urllib.request.urlopen(req, timeout=20, context=ctx) as r:
+        code = json.loads(r.read(4096)).get("code", "")
+    if not re.match(r"^VC-[A-Z0-9]{4}(-[A-Z0-9]{4}){3}$", code):
+        raise RuntimeError("hub returned an unexpected enrollment code")
+    return code
+
+
+def upload_dir(r: Remote, files: dict) -> str:
+    """Create a private temp dir on the host and copy small files into it. Returns its path."""
+    p = r.run("umask 077; mktemp -d /tmp/vc-deploy.XXXXXX")
+    d = p.stdout.decode().strip()
+    if p.returncode != 0 or not re.match(r"^/tmp/vc-deploy\.[A-Za-z0-9]{6}$", d):
+        raise RuntimeError("cannot create remote temp dir: %s" % p.stderr.decode(errors="replace").strip()[:200])
+    for name, data in files.items():
+        q = r.run("umask 077; cat > %s/%s" % (d, name), data)
+        if q.returncode != 0:
+            raise RuntimeError("upload of %s failed" % name)
+    return d
+
+
+def install_one(h: dict, creds: Credentials, args) -> bool:
+    r = Remote(h, creds, args)
+    name_p = r.run("hostname")
+    name = name_p.stdout.decode().strip().split(".")[0]
+    if name_p.returncode != 0 or not NAME_RE.match(name):
+        say(r.label, "FAILED cannot log in or read hostname: %s" % name_p.stderr.decode(errors="replace").strip()[:200])
+        return False
+    agent_cmd = ["python3", "{d}/vc-agent", args.mode, "--hub", args.hub_url]
+    if args.mode == "install":
+        agent_cmd += ["--code-file", "{d}/code", "--ca-file", "{d}/ca.pem"] if args.ca else ["--code-file", "{d}/code"]
+        if args.docker:
+            agent_cmd.append("--docker")
+        if args.docker_endpoint:
+            agent_cmd += ["--docker-endpoint", args.docker_endpoint]
+        for spec in args.log or []:
+            agent_cmd += ["--log", spec]
+    if args.dry_run:
+        say(r.label, "DRY-RUN would enroll as '%s' and run: %s" % (name, " ".join(agent_cmd)))
+        return True
+    files = {"vc-agent": open(AGENT_FILE, "rb").read()}
+    try:
+        if args.mode == "install":
+            files["code"] = (admin_enroll_code(args.admin_url, args.admin_token, name, 15, args.ca) + "\n").encode()
+            if args.ca:
+                files["ca.pem"] = open(args.ca, "rb").read()
+        d = upload_dir(r, files)
+        try:
+            cmd = " ".join(shlex.quote(a.replace("{d}", d)) for a in agent_cmd)
+            p = r.sudo(cmd)
+        finally:
+            r.run("rm -rf %s" % shlex.quote(d))
+    except (RuntimeError, urllib.error.URLError, OSError, ssl.SSLError, subprocess.TimeoutExpired) as e:
+        say(r.label, "FAILED %s" % e)
+        return False
+    ok = p.returncode == 0
+    tail = (p.stdout + p.stderr).decode(errors="replace").strip().splitlines()[-1:] or [""]
+    say(r.label, ("OK  enrolled as '%s'" % name) if ok else "FAILED %s" % tail[0][:200])
+    return ok
+
+
+def simple_one(h: dict, creds: Credentials, args) -> bool:
+    r = Remote(h, creds, args, key=DEPLOY_KEY if args.restricted else "")
+    if args.restricted:
+        verb = {"check": "check", "status": "status", "run": "run"}.get(args.mode, "")
+        if args.mode == "upgrade":
+            sig = sign_agent()
+            p = r.run("upgrade", ("%d\n" % len(sig)).encode() + sig + open(AGENT_FILE, "rb").read())
+        else:
+            p = r.run(verb)
+    elif args.mode == "upgrade":
+        d = upload_dir(r, {"vc-agent": open(AGENT_FILE, "rb").read()})
+        try:
+            p = r.sudo("install -o root -g root -m 0755 %s/vc-agent /usr/local/lib/vigicortex/vc-agent && "
+                       "systemctl start --no-block vigicortex-agent.service" % shlex.quote(d))
+        finally:
+            r.run("rm -rf %s" % shlex.quote(d))
+    elif args.mode == "uninstall":
+        d = upload_dir(r, {"vc-agent": open(AGENT_FILE, "rb").read()})
+        try:
+            p = r.sudo("python3 %s/vc-agent uninstall" % shlex.quote(d))
+        finally:
+            r.run("rm -rf %s" % shlex.quote(d))
+        say(r.label, "reminder: revoke this host in the hub portal")
+    elif args.mode == "cleanup-v1":
+        d = upload_dir(r, {"cleanup-v1.sh": open(CLEANUP_FILE, "rb").read()})
+        try:
+            flags = "--apply --yes" if args.apply else ""
+            p = r.sudo("bash %s/cleanup-v1.sh --role client %s" % (shlex.quote(d), flags))
+        finally:
+            r.run("rm -rf %s" % shlex.quote(d))
+    elif args.mode == "run":   # inside the agent's systemd sandbox, like the timer
+        p = r.sudo("systemctl start --wait vigicortex-agent.service && "
+                   "runuser -u vigicortex -- /usr/bin/python3 /usr/local/lib/vigicortex/vc-agent status")
+    else:   # check / status via the installed agent
+        p = r.sudo("runuser -u vigicortex -- /usr/bin/python3 /usr/local/lib/vigicortex/vc-agent " + args.mode)
+    out = (p.stdout + p.stderr).decode(errors="replace").strip().splitlines()
+    say(r.label, ("OK  " if p.returncode == 0 else "FAILED ") + (out[-1][:200] if out else ""))
+    for line in (out[:-1] if args.mode == "cleanup-v1" and not args.apply else out[:-1][:12]) \
+            if (args.verbose or args.mode == "cleanup-v1") else []:
+        say("", "  " + line)
+    return p.returncode == 0
+
+
+def sign_agent() -> bytes:
+    sig = AGENT_FILE + ".sig"
+    try:
+        subprocess.run(["ssh-keygen", "-Y", "sign", "-f", SIGN_KEY, "-n", "vigicortex", AGENT_FILE],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        with open(sig, "rb") as f:
+            return f.read()
+    finally:
+        if os.path.exists(sig):
+            os.unlink(sig)
+
+
+def setup_key_one(h: dict, creds: Credentials, args) -> bool:
+    """Install the restricted deploy key (forced command + sudoers entries + allowed_signers)."""
+    r = Remote(h, creds, args)
+    pub = open(DEPLOY_KEY + ".pub").read().strip()
+    signers = "vigicortex " + open(SIGN_KEY + ".pub").read().strip()
+    user_p = r.run("id -un")
+    user = user_p.stdout.decode().strip()
+    if user_p.returncode != 0 or not re.match(r"^[a-z_][a-z0-9_-]{0,31}$", user):
+        say(r.label, "FAILED cannot log in")
+        return False
+    opts = ('command="/usr/local/lib/vigicortex/vc-deploy-helper",restrict,no-pty,no-port-forwarding,'
+            'no-agent-forwarding,no-X11-forwarding')
+    if args.from_ip:
+        opts += ',from="%s"' % args.from_ip
+    sudoers = "".join("%s ALL=(root) NOPASSWD: /usr/local/lib/vigicortex/vc-deploy-helper %s\n" % (user, v)
+                      for v in ("check", "status", "run", "upgrade"))
+    if args.dry_run:
+        say(r.label, "DRY-RUN would install a forced-command key for user %s" % user)
+        return True
+    d = upload_dir(r, {"helper": open(HELPER_FILE, "rb").read(), "key": (opts + " " + pub + "\n").encode(),
+                       "signers": (signers + "\n").encode(), "sudoers": sudoers.encode()})
+    script = (
+        "set -e; D=%(d)s; mkdir -p /usr/local/lib/vigicortex /etc/vigicortex; "
+        "install -o root -g root -m 0755 $D/helper /usr/local/lib/vigicortex/vc-deploy-helper; "
+        "install -o root -g root -m 0644 $D/signers /etc/vigicortex/allowed_signers; "
+        "visudo -cf $D/sudoers >/dev/null && install -o root -g root -m 0440 $D/sudoers /etc/sudoers.d/vigicortex-deploy; "
+        "H=$(getent passwd %(u)s | cut -d: -f6); mkdir -p $H/.ssh; touch $H/.ssh/authorized_keys; "
+        "grep -qF \"$(cut -d' ' -f2- $D/key | awk '{print $2}')\" $H/.ssh/authorized_keys || cat $D/key >> $H/.ssh/authorized_keys; "
+        "chown -R %(u)s: $H/.ssh; chmod 700 $H/.ssh; chmod 600 $H/.ssh/authorized_keys"
+    ) % {"d": shlex.quote(d), "u": user}
+    try:
+        p = r.sudo(script)
+    finally:
+        r.run("rm -rf %s" % shlex.quote(d))
+    say(r.label, "OK  restricted key installed for %s" % user if p.returncode == 0 else
+        "FAILED %s" % ((p.stdout + p.stderr).decode(errors="replace").strip()[-200:]))
+    return p.returncode == 0
+
+
+def ensure_keys() -> None:
+    os.makedirs(KEY_DIR, mode=0o700, exist_ok=True)
+    for path, comment in ((DEPLOY_KEY, "vigicortex-deploy"), (SIGN_KEY, "vigicortex-signing")):
+        if not os.path.exists(path):
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", path], check=True)
+            print("created %s (keep the signing key offline if you can)" % path)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="vc-deploy", description=__doc__.split("\n\n")[0])
+    ap.add_argument("mode", choices=["install", "upgrade", "uninstall", "check", "status", "run", "setup-key",
+                                        "cleanup-v1"])
+    ap.add_argument("hosts", nargs="*", help="[user@]host[:port] ...")
+    ap.add_argument("--hosts-file")
+    ap.add_argument("--ask-pass", action="store_true", help="prompt once for the SSH/sudo password")
+    ap.add_argument("--accept-new-host-keys", action="store_true",
+                    help="trust host keys of machines never seen before (default: refuse)")
+    ap.add_argument("--parallel", type=int, default=4)
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--apply", action="store_true", help="cleanup-v1: really delete (default: list only)")
+    ap.add_argument("--verbose", action="store_true")
+    ap.add_argument("--restricted", action="store_true", help="use the restricted deploy key (check/status/run/upgrade)")
+    ap.add_argument("--from-ip", help="setup-key: restrict the key to this source address/CIDR")
+    ap.add_argument("--hub-url", default=os.environ.get("VC_INGEST_URL", ""), help="ingest URL the clients push to")
+    ap.add_argument("--ca", default=os.environ.get("VC_CA", ""), help="PEM CA file to pin on clients and for the admin API")
+    ap.add_argument("--admin-url", default=os.environ.get("VC_ADMIN_URL", ""))
+    ap.add_argument("--docker", action="store_true", help="add the agent user to the docker group (root-equivalent)")
+    ap.add_argument("--docker-endpoint")
+    ap.add_argument("--log", action="append", help="custom log source name:type:value[:match]")
+    return ap
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    args.admin_token = os.environ.get("VC_ADMIN_TOKEN", "")
+    hosts = parse_hosts(args.hosts, args.hosts_file or "")
+    if args.mode == "install" and not args.dry_run:
+        if not (args.hub_url and args.admin_url and args.admin_token):
+            raise SystemExit("install needs --hub-url (VC_INGEST_URL), --admin-url (VC_ADMIN_URL) and an admin "
+                             "token in VC_ADMIN_TOKEN")
+    if args.mode == "install" and not args.hub_url:
+        raise SystemExit("--hub-url is required")
+    if args.mode == "setup-key" and not args.dry_run:
+        ensure_keys()
+    if args.mode == "upgrade" and args.restricted and not os.path.exists(SIGN_KEY):
+        raise SystemExit("no signing key: run `vc-deploy setup-key` first")
+    creds = Credentials(args.ask_pass and not args.restricted)
+    fn = {"install": install_one, "setup-key": setup_key_one}.get(args.mode, simple_one)
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(args.parallel, 16))) as ex:
+            results = list(ex.map(lambda h: fn(h, creds, args), hosts))
+    finally:
+        creds.close()
+    bad = results.count(False)
+    print("\n%d ok, %d failed" % (results.count(True), bad))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

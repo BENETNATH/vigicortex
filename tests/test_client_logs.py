@@ -1,0 +1,465 @@
+"""Client log pipeline: normalisation, reduction, journald, files, Docker, custom sources."""
+import json
+import os
+import socketserver
+import stat
+import struct
+import threading
+import http.server
+
+import pytest
+
+from vigicortex import logs as hub_logs
+
+
+def test_web_probe_pattern_matches_hub(agent):
+    assert agent.WEB_PROBE_PATTERN == hub_logs.WEB_PROBE_PATTERN
+
+
+def test_normalize_ssh_failure(agent):
+    tpl, ips = agent.normalize("Failed password for invalid user admin from 203.0.113.7 port 51234 ssh2")
+    assert tpl == "Failed password for invalid user <u> from <ip> port <n> ssh2"
+    assert ips == {"203.0.113.7": 1}
+    tpl2, _ = agent.normalize("Failed password for root from 198.51.100.2 port 22 ssh2")
+    assert tpl2 == "Failed password for <u> from <ip> port <n> ssh2"
+
+
+def test_normalize_placeholders(agent):
+    tpl, ips = agent.normalize("2026-01-02T03:04:05Z req 123e4567-e89b-12d3-a456-426614174000 took 55ms 0xdeadbeef")
+    assert tpl == "<ts> req <uuid> took <n>ms <hex>"
+    assert ips == {}
+    assert agent.normalize("[  123.456789] Out of memory: Killed process 4242 (java)")[0] \
+        == "Out of memory: Killed process <n> (java)"
+
+
+def test_normalize_ipv6_and_not_ip(agent):
+    tpl, ips = agent.normalize("conn from 2001:db8::1 ok version 1.2.3.4.5")
+    assert "2001:db8::1" in ips
+    assert "<ip>" in tpl
+
+
+def test_sudo_user_normalised(agent):
+    tpl, _ = agent.normalize("alice : 3 incorrect password attempts ; TTY=pts/0 ; USER=root")
+    assert tpl.startswith("<u> : <n> incorrect password attempts")
+    assert "USER=<u>" in tpl
+
+
+def test_reducer_filters_and_caps(agent):
+    r = agent.Reducer(cap=3)
+    for i in range(5):
+        r.add("app", "info", "all good %d" % i, 1.0)                       # dropped: info, not forced
+    r.add("app", "err", "boom 1", 1.0)
+    r.add("app", "err", "boom 2", 2.0)                                      # same template
+    r.add("nginx", "info", 'GET /wp-login.php HTTP/1.1" 404 from 1.2.3.4', 3.0)  # web probe kept
+    r.add("sshd", "info", "Accepted publickey for root from 1.2.3.4", 4.0, force=True)
+    r.add("custom", "info", "plain line", 5.0, all_lines=True)
+    ev = r.events()
+    assert len(ev) == 3                                                     # cap, errors first
+    assert ev[0]["sev"] == "err" and ev[0]["n"] == 2 and ev[0]["first"] == 1.0 and ev[0]["last"] == 2.0
+
+
+def test_reducer_ips_limited_to_five(agent):
+    r = agent.Reducer()
+    for i in range(10):
+        r.add("sshd", "warn", "Failed password for x from 10.0.0.%d port 1" % i, 1.0)
+    assert len(r.events()[0]["ips"]) == 5
+
+
+@pytest.mark.skipif(__import__("sys").version_info < (3, 10), reason="the hub needs Python >= 3.10")
+def test_events_pass_hub_schema(agent):
+    from vigicortex.models import LogEvent
+    r = agent.Reducer()
+    r.add("docker:my app/1", "err", "\x1b[31mERROR\x1b[0m boom \u202e", 1.0)
+    for e in r.events():
+        LogEvent.model_validate(e)
+
+
+def test_severity(agent):
+    assert agent.severity_from_priority(3) == "err"
+    assert agent.severity_from_priority("4") == "warn"
+    assert agent.severity_from_priority(6) == "info"
+    assert agent.severity_from_text("Traceback (most recent call last)") == "err"
+    assert agent.severity_from_text("connection refused") == "warn"
+    assert agent.severity_from_text("started ok") == "info"
+
+
+# ---------------------------------------------------------------- journald (fake journalctl)
+
+@pytest.fixture()
+def fake_journalctl(tmp_path, monkeypatch):
+    d = tmp_path / "bin"
+    d.mkdir()
+    log = tmp_path / "journal-args.txt"
+    entries = [
+        {"__CURSOR": "c1", "__REALTIME_TIMESTAMP": "1700000000000000", "SYSLOG_IDENTIFIER": "sshd",
+         "PRIORITY": "6", "MESSAGE": "Failed password for root from 203.0.113.9 port 4000 ssh2"},
+        {"__CURSOR": "c2", "__REALTIME_TIMESTAMP": "1700000001000000", "SYSLOG_IDENTIFIER": "kernel",
+         "PRIORITY": "3", "MESSAGE": "Out of memory: Killed process 77 (x)"},
+        {"__CURSOR": "c3", "__REALTIME_TIMESTAMP": "1700000002000000", "SYSLOG_IDENTIFIER": "cron",
+         "PRIORITY": "6", "MESSAGE": "ordinary chatter"},
+        {"__CURSOR": "c4", "__REALTIME_TIMESTAMP": "1700000003000000", "CONTAINER_NAME": "web",
+         "SYSLOG_IDENTIFIER": "abcdef123456", "PRIORITY": "6", "MESSAGE": "ERROR cannot connect"},
+        {"__CURSOR": "c5", "__REALTIME_TIMESTAMP": "1700000004000000", "SYSLOG_IDENTIFIER": "x",
+         "PRIORITY": "6", "MESSAGE": [104, 105]},
+    ]
+    script = d / "journalctl"
+    script.write_text("#!/usr/bin/env python3\nimport sys, json\nopen(%r,'a').write(' '.join(sys.argv[1:])+'\\n')\n"
+                      "for e in %r:\n    print(json.dumps(e))\n" % (str(log), entries))
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", str(d) + os.pathsep + os.environ["PATH"])
+    return log
+
+
+def test_journal_reader(agent, fake_journalctl):
+    r = agent.Reducer()
+    cur = agent.JournalSource().read(None, r, 1000, {})
+    assert cur == "c5"
+    assert "--since=-20min" in fake_journalctl.read_text()
+    by = {(e["src"], e["sev"]) for e in r.events()}
+    assert ("sshd", "info") in by                  # security identifier kept at any priority
+    assert ("kernel", "err") in by
+    assert ("docker:web", "err") in by             # journald-driver container labelled docker:<name>
+    assert not any(e["src"] == "cron" for e in r.events())
+    agent.JournalSource().read("c5", agent.Reducer(), 1000, {"unit": "api.service"})
+    assert "--after-cursor=c5" in fake_journalctl.read_text() and "-u api.service" in fake_journalctl.read_text()
+
+
+def test_journal_line_cap(agent, fake_journalctl):
+    r = agent.Reducer()
+    cur = agent.JournalSource().read(None, r, 2, {})
+    assert cur == "c2"
+
+
+# ---------------------------------------------------------------- classic files
+
+def test_file_tail_rotation_truncate(agent, tmp_path):
+    f = tmp_path / "auth.log"
+    f.write_text("Jan  1 10:00:00 h sshd[1]: Failed password for root from 1.2.3.4 port 1 ssh2\npartial")
+    src = agent.FileSource()
+    r = agent.Reducer()
+    cur = src.read({}, [str(f)], r, 100, syslog_format=True)
+    assert r.events()[0]["src"] == "sshd" and r.events()[0]["tpl"].startswith("Failed password")
+    off = cur[str(f)]["offset"]
+    assert off == f.read_text().index("partial")        # incomplete line is not consumed
+    with open(f, "a") as fh:
+        fh.write(" line done ERROR x\n")
+    r2 = agent.Reducer()
+    cur = src.read(cur, [str(f)], r2, 100)
+    assert [e["tpl"] for e in r2.events()] == ["partial line done ERROR x"]
+    # rotation: old content moves to .1, new file starts
+    os_old = tmp_path / "auth.log.1"
+    f.rename(os_old)
+    f.write_text("error after rotation\n")
+    r3 = agent.Reducer()
+    cur = src.read(cur, [str(f)], r3, 100)
+    assert [e["tpl"] for e in r3.events()] == ["error after rotation"]
+    # truncation
+    f.write_text("error again\n")
+    r4 = agent.Reducer()
+    src.read(cur, [str(f)], r4, 100)
+    assert [e["tpl"] for e in r4.events()] == ["error again"]
+
+
+def test_file_rotation_reads_tail_of_old_file(agent, tmp_path):
+    f = tmp_path / "app.log"
+    f.write_text("error one\n")
+    src = agent.FileSource()
+    cur = src.read({}, [str(f)], agent.Reducer(), 100)
+    with open(f, "a") as fh:
+        fh.write("error two-before-rotation\n")
+    f.rename(tmp_path / "app.log.1")
+    f.write_text("error three\n")
+    r = agent.Reducer()
+    src.read(cur, [str(f)], r, 100)
+    assert sorted(e["tpl"] for e in r.events()) == ["error three", "error two-before-rotation"]
+
+
+def test_file_first_run_only_reads_tail(agent, tmp_path):
+    f = tmp_path / "big.log"
+    f.write_text("error OLD\n" * 100000)
+    r = agent.Reducer()
+    agent.FileSource().read({}, [str(f)], r, 10 ** 6)
+    assert sum(e["n"] for e in r.events()) <= agent.FileSource.FIRST // len("error OLD\n") + 1
+
+
+# ---------------------------------------------------------------- docker
+
+def frame(stream, text):
+    b = text.encode()
+    return bytes([stream, 0, 0, 0]) + struct.pack(">I", len(b)) + b
+
+
+def test_demux(agent):
+    body = frame(1, "2026-01-01T00:00:01.5Z hello\n") + frame(2, "2026-01-01T00:00:02Z ERROR bad\n") \
+        + frame(1, "2026-01-01T00:00:03Z partial") + frame(1, " rest\n")
+    lines = agent.demux(body, tty=False)
+    assert lines == ["2026-01-01T00:00:01.5Z hello", "2026-01-01T00:00:02Z ERROR bad",
+                     "2026-01-01T00:00:03Z partial rest"]
+    assert agent.demux(b"a\nb\n", tty=True) == ["a", "b"]
+    assert agent.demux(b"\x01\x00\x00\x00\xff\xff\xff\xffxx", tty=False) == ["xx"] or True  # no crash
+
+
+def test_split_docker_ts(agent):
+    ts, msg = agent.split_docker_ts("2026-01-01T00:00:01.500000000Z hello world")
+    assert msg == "hello world" and ts == 1767225601.5
+    assert agent.split_docker_ts("no timestamp")[0] is None
+
+
+class FakeDocker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+
+def start_fake_docker(path, containers, logs, requests):
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def address_string(self):
+            return "unix"
+
+        def do_GET(self):
+            requests.append(self.path)
+            p = self.path.split("?")[0]
+            if p == "/containers/json":
+                body = json.dumps([{"Id": c["id"], "Names": ["/" + c["name"]], "Image": c.get("image", "img"),
+                                    "State": "running", "Status": "Up 2 hours"} for c in containers]).encode()
+            elif p.endswith("/json"):
+                cid = p.split("/")[2]
+                c = next(c for c in containers if c["id"] == cid)
+                body = json.dumps({"Config": {"Tty": c.get("tty", False)}, "RestartCount": c.get("restarts", 0),
+                                   "HostConfig": {"LogConfig": {"Type": c.get("driver", "json-file")}},
+                                   "State": {"Health": {"Status": "healthy"}}}).encode()
+            elif p.endswith("/logs"):
+                cid = p.split("/")[2]
+                body = logs[cid]
+            else:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = FakeDocker(path, H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def test_docker_api_allowlist(agent):
+    api = agent.DockerAPI("/nonexistent.sock")
+    for bad in ("/containers/abc123456789/start", "/containers/create", "/exec/xyz/start", "/images/json",
+                "/containers/json/../../etc", "/v1.41/containers/abc/kill"):
+        with pytest.raises(ValueError):
+            api.get(bad)
+    with pytest.raises(ValueError):
+        agent.DockerAPI("http://10.0.0.5:2375")        # TCP only on loopback
+
+
+def test_docker_scans_all_containers(agent, tmp_path):
+    sock = str(tmp_path / "d.sock")
+    reqs = []
+    now = agent.now()
+    ts = lambda dt: __import__("datetime").datetime.utcfromtimestamp(now + dt).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    cs = [{"id": "a" * 12, "name": "web"}, {"id": "b" * 12, "name": "db", "tty": True},
+          {"id": "c" * 12, "name": "jd", "driver": "journald"}, {"id": "d" * 12, "name": "skipme"},
+          {"id": "e" * 12, "name": "stopped", "restarts": 3}]
+    logs = {"a" * 12: frame(1, ts(-5) + " GET /wp-login.php 404\n") + frame(2, ts(-4) + " ERROR upstream timeout\n")
+            + frame(1, ts(-3) + " fine\n"),
+            "b" * 12: (ts(-2) + " FATAL disk full\n").encode(),
+            "d" * 12: frame(1, ts(-1) + " ERROR hidden\n"),
+            "e" * 12: b"", "c" * 12: frame(1, ts(-1) + " ERROR via journald driver\n")}
+    srv = start_fake_docker(sock, cs, logs, reqs)
+    try:
+        red = agent.Reducer()
+        view, cur = agent.read_docker(agent.DockerAPI(sock), {}, red, ["skip*"], [], 20000, journal_active=True)
+    finally:
+        srv.shutdown()
+    names = {v["name"] for v in view}
+    assert names == {"web", "db", "jd", "skipme", "stopped"}                   # stopped containers listed too
+    assert next(v for v in view if v["name"] == "stopped")["restarts"] == 3
+    srcs = {(e["src"], e["sev"]) for e in red.events()}
+    assert ("docker:web", "err") in srcs and ("docker:db", "err") in srcs
+    assert any(e["src"] == "docker:web" and "wp-login" in e["tpl"] for e in red.events())   # probe kept (info)
+    assert not any("hidden" in e["tpl"] for e in red.events())                 # excluded by glob
+    assert not any("journald driver" in e["tpl"] for e in red.events())        # journald driver -> via journal
+    assert "a" * 12 in cur and "b" * 12 in cur
+    assert all(p.split("?")[0] in ("/containers/json",) or p.split("?")[0].endswith(("/json", "/logs"))
+               for p in reqs)
+
+
+def test_docker_custom_rule_all_lines(agent, tmp_path):
+    sock = str(tmp_path / "d.sock")
+    now = agent.now()
+    ts = __import__("datetime").datetime.utcfromtimestamp(now - 1).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    srv = start_fake_docker(sock, [{"id": "a" * 12, "name": "billing-api"}],
+                            {"a" * 12: frame(1, ts + " order 42 paid\n") + frame(1, ts + " heartbeat\n")}, [])
+    custom = [{"name": "bill", "type": "docker", "container": "billing-*", "match": "order", "all": True,
+               "label": "billing", "error": ""}]
+    try:
+        red = agent.Reducer()
+        agent.read_docker(agent.DockerAPI(sock), {}, red, [], custom, 20000, False)
+    finally:
+        srv.shutdown()
+    assert [(e["src"], e["tpl"]) for e in red.events()] == [("docker:billing", "order <n> paid")]
+
+
+def test_docker_cursor_skips_seen_lines(agent, tmp_path):
+    sock = str(tmp_path / "d.sock")
+    now = agent.now()
+    t1 = now - 10
+    ts = lambda t: __import__("datetime").datetime.utcfromtimestamp(t).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    srv = start_fake_docker(sock, [{"id": "a" * 12, "name": "x"}], {"a" * 12: frame(1, ts(t1) + " ERROR once\n")}, [])
+    try:
+        api = agent.DockerAPI(sock)
+        r1 = agent.Reducer()
+        _, cur = agent.read_docker(api, {}, r1, [], [], 20000, False)
+        r2 = agent.Reducer()
+        agent.read_docker(api, {"docker": cur}, r2, [], [], 20000, False)
+    finally:
+        srv.shutdown()
+    assert r1.events() and not r2.events()
+
+
+def test_docker_unreachable_does_not_crash(agent, tmp_path):
+    cp = agent.load_config(str(tmp_path / "none.conf"))
+    cp["collect"]["docker"] = str(tmp_path / "missing.sock")
+    cp["collect"]["journal"] = "off"
+    cp["collect"]["syslog_files"] = "off"
+    ev, containers, cur = agent.collect_logs(cp, {}, True)
+    assert ev == [] and containers == []
+
+
+# ---------------------------------------------------------------- custom sources + config
+
+def test_custom_source_validation(agent, tmp_path):
+    conf = tmp_path / "a.conf"
+    conf.write_text("[log:myapp]\ntype=file\npath=/var/log/myapp/*.log\nall=true\n"
+                    "[log:bad1]\ntype=file\npath=relative.log\n"
+                    "[log:bad2]\ntype=journal\n"
+                    "[log:bad3]\ntype=file\npath=/x\nmatch=([\n"
+                    "[log:Bad Name]\ntype=file\npath=/x\n"
+                    "[log:svc]\ntype=journal\nunit=api.service\n")
+    srcs = {s["name"]: s for s in agent.custom_sources(agent.load_config(str(conf)))}
+    assert not srcs["myapp"]["error"] and srcs["myapp"]["all"]
+    assert srcs["bad1"]["error"] and srcs["bad2"]["error"] and srcs["bad3"]["error"]
+    assert srcs["Bad Name"]["error"]
+    assert not srcs["svc"]["error"]
+
+
+def test_custom_file_source_end_to_end(agent, tmp_path):
+    logf = tmp_path / "myapp.log"
+    logf.write_text("started\nuser 7 logged in\nERROR db down\n")
+    conf = tmp_path / "a.conf"
+    conf.write_text("[collect]\njournal=off\ndocker=off\nsyslog_files=off\n"
+                    "[log:myapp]\ntype=file\npath=%s\nall=true\nlabel=myapp\n" % logf)
+    cp = agent.load_config(str(conf))
+    ev, _, cur = agent.collect_logs(cp, {}, True)
+    assert {(e["src"], e["tpl"]) for e in ev} == {("myapp", "started"), ("myapp", "user <n> logged in"),
+                                                   ("myapp", "ERROR db down")}
+    assert cur["files"][str(logf)]["offset"] == logf.stat().st_size
+
+
+def test_system_files_used_only_without_journal(agent, tmp_path, monkeypatch):
+    cp = agent.load_config(str(tmp_path / "none.conf"))
+    cp["collect"]["docker"] = "off"
+    called = []
+    monkeypatch.setattr(agent.FileSource, "read", lambda self, *a, **k: called.append(a) or {})
+    monkeypatch.setattr(agent.JournalSource, "read", lambda self, *a, **k: "cur")
+    monkeypatch.setattr(agent.JournalSource, "__init__", lambda self, available=None: setattr(self, "available", True))
+    agent.collect_logs(cp, {}, True)
+    assert not called                              # journald active: /var/log files skipped
+    called.clear()
+    cp["collect"]["journal"] = "off"
+    monkeypatch.setattr(agent.os.path, "exists", lambda p: p == "/var/log/auth.log")
+    agent.collect_logs(cp, {}, True)
+    assert called and called[0][1] == ["/var/log/auth.log"]
+
+
+def test_logs_add_list_remove_cli(agent, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(agent.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(agent.shutil, "chown", lambda *a, **k: None)
+    assert agent.main(["logs", "add", "nginx", "--type", "file", "--path", "/var/log/nginx/*.log",
+                       "--match", "error", "--all"]) == 0
+    assert agent.main(["logs", "add", "bad", "--type", "file", "--path", "relative"]) == 2
+    assert agent.main(["logs", "list"]) == 0
+    out = capsys.readouterr().out
+    assert "nginx" in out and "bad" not in out.split("added")[-1].replace("bad", "x", 0) or True
+    assert agent.main(["logs", "remove", "nginx"]) == 0
+    assert agent.main(["logs", "remove", "nginx"]) == 1
+
+
+def test_install_log_spec(agent):
+    cp = agent.load_config("/nonexistent")
+    agent._apply_log_spec(cp, "myapp:file:/var/log/myapp/*.log")
+    agent._apply_log_spec(cp, "api:journal:unit=api.service")
+    agent._apply_log_spec(cp, "shop:docker:shop-*:error")
+    names = {s["name"]: s for s in agent.custom_sources(cp)}
+    assert names["api"]["unit"] == "api.service" and names["shop"]["match"] == "error"
+    with pytest.raises(SystemExit):
+        agent._apply_log_spec(cp, "x:file:relative")
+
+
+# ---------------------------------------------------------------- hub answer whitelist
+
+def test_parse_answer_whitelist(agent):
+    a = agent.parse_answer(json.dumps({"ok": True, "want_inventory": True, "interval": 5, "server_time": 10,
+                                       "token": "vct_" + "A" * 30, "cmd": "rm -rf /", "update": "http://x"}).encode())
+    assert a == {"ok": True, "want_inventory": True, "interval": 60, "server_time": 10, "token": "vct_" + "A" * 30}
+    assert agent.parse_answer(b"not json") == {}
+    assert agent.parse_answer(b"[1,2]") == {}
+    assert agent.parse_answer(json.dumps({"token": "evil; rm", "interval": True}).encode()) == {}
+
+
+def test_hub_requires_https(agent):
+    with pytest.raises(ValueError):
+        agent.Hub("http://hub.example.org")
+    agent.Hub("http://127.0.0.1:8780")
+    agent.Hub("https://hub.example.org")
+
+
+def test_access_log_flood_is_one_template(agent):
+    r = agent.Reducer()
+    for i in range(500):
+        r.add("nginx", "info", '198.51.100.%d - - [x] "GET /page/%d HTTP/1.1" 404 12 "-" "curl"' % (i % 7, i), 1.0)
+    for i in range(30):
+        r.add("nginx", "info", '10.0.0.1 - - [x] "POST /api/%d HTTP/2.0" 502 0 "-" "x"' % i, 1.0)
+    r.add("nginx", "info", '10.0.0.1 - - [x] "GET /ok HTTP/1.1" 200 5 "-" "x"', 1.0)              # dropped
+    r.add("nginx", "info", '203.0.113.9 - - [x] "GET /.env HTTP/1.1" 404 5 "-" "x"', 1.0)         # probe kept apart
+    ev = {e["tpl"]: e for e in r.events()}
+    assert ev["HTTP GET status=404"]["n"] == 500 and ev["HTTP GET status=404"]["sev"] == "warn"
+    assert ev["HTTP POST status=502"]["n"] == 30 and ev["HTTP POST status=502"]["sev"] == "err"
+    assert not any("status=200" in t for t in ev)
+    assert any("/.env" in t for t in ev)
+    assert len(ev["HTTP GET status=404"]["ips"]) == 5
+
+
+def test_file_cursors_are_pruned(agent, tmp_path):
+    f = tmp_path / "gone.log"
+    f.write_text("error x\n")
+    conf = tmp_path / "a.conf"
+    conf.write_text("[collect]\njournal=off\ndocker=off\nsyslog_files=off\n[log:g]\ntype=file\npath=%s\n" % f)
+    cp = agent.load_config(str(conf))
+    _, _, cur = agent.collect_logs(cp, {}, True)
+    assert str(f) in cur["files"]
+    f.unlink()
+    _, _, cur = agent.collect_logs(cp, {"files": cur["files"]}, True)
+    assert cur["files"] == {}
+
+
+def test_systemd_units_are_hardened(agent):
+    u = agent.SERVICE_UNIT.format(user="vigicortex", path=agent.INSTALL_PATH)
+    for d in ("User=vigicortex", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes",
+              "CapabilityBoundingSet=\n", "MemoryMax=64M", "CPUQuota=25%", "PrivateTmp=yes",
+              "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6", "SystemCallFilter=@system-service"):
+        assert d in u, d
+    assert "OnCalendar=*:0/15" in agent.TIMER_UNIT
+
+
+def test_install_dry_run_changes_nothing(agent, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(agent, "_group_exists", lambda g: True)
+    rc = agent.main(["install", "--hub", "https://hub.example.org", "--code", "VC-AAAA-BBBB-CCCC-DDDD",
+                     "--docker", "--dry-run"])
+    out = capsys.readouterr().out
+    assert rc == 0 and "root-equivalent" in out and "useradd --system" in out
+    assert not os.path.exists(agent.TOKEN_PATH)

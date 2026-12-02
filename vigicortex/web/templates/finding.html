@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block body %}
+<h1><span class="pill sev-{{ f.severity }}">{{ f.severity }}</span> {{ f.title }}</h1>
+<p class="meta">{% if f.host %}<a href="/hosts/{{ f.host }}">{{ f.host }}</a>{% else %}hub{% endif %} · {{ f.kind }} · {{ f.status }} · first {{ f.first_seen|ts }} · last {{ f.last_seen|ts }} · ×{{ f.occurrences }}</p>
+<p>
+{% if f.status == 'open' %}<button data-post="/api/v1/findings/{{ f.id }}/ack">Acknowledge</button> <button data-post="/api/v1/findings/{{ f.id }}/mute" data-body='{"hours":168}'>Mute 7 days</button> <button data-post="/api/v1/findings/{{ f.id }}/resolve">Mark resolved</button>
+{% else %}<button data-post="/api/v1/findings/{{ f.id }}/reopen">Reopen</button>{% endif %}
+</p>
+{% if f.ack_note %}<p class="meta">Note: {{ f.ack_note }}</p>{% endif %}
+<h2>Detail <small>fields starting with untrusted_ come from monitored hosts</small></h2>
+<pre>{{ f.detail|tojson(indent=2) }}</pre>
+{% if f.agent_notes %}<h2>Agent / operator notes</h2>
+{% for n in f.agent_notes %}<blockquote><small>{{ n.author }} · {{ n.ts|ts }}</small><br>{{ n.text }}</blockquote>{% endfor %}{% endif %}
+{% endblock %}

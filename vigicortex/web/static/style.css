@@ -1,0 +1,43 @@
+:root{--bg:#f7f8fa;--fg:#1b1f24;--muted:#667085;--card:#fff;--line:#e4e7ec;--accent:#2457d6;
+--crit:#b42318;--high:#d92d20;--med:#b54708;--low:#475467;--ok:#067647;--warn:#fff4e5}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1318;--fg:#e6e9ee;--muted:#98a2b3;--card:#171c23;--line:#2a313b;--accent:#7aa2ff;
+--crit:#ff8a80;--high:#ff7b72;--med:#f2b27a;--low:#9aa4b2;--ok:#5fd39a;--warn:#2a2112}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{display:flex;gap:1.5rem;align-items:center;padding:.6rem 1.2rem;background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0}
+.brand{font-weight:700;color:var(--fg);text-decoration:none;letter-spacing:.3px}
+nav a{color:var(--muted);text-decoration:none;margin-right:1rem;padding:.2rem 0;border-bottom:2px solid transparent}
+nav a.on,nav a:hover{color:var(--fg);border-bottom-color:var(--accent)}
+main{max-width:1200px;margin:1.2rem auto;padding:0 1.2rem}
+footer{text-align:center;color:var(--muted);font-size:12px;padding:2rem}
+h1{font-size:1.5rem;margin:.2rem 0 .8rem}h2{font-size:1.1rem;margin:1.6rem 0 .5rem}
+small,.meta{color:var(--muted);font-weight:400}h1 small{font-size:.9rem}
+a{color:var(--accent)}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+th,td{text-align:left;padding:.5rem .7rem;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:12px;text-transform:uppercase;letter-spacing:.4px;color:var(--muted);background:var(--bg)}
+tr:last-child td{border-bottom:0}
+code,pre{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px}
+pre{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:.8rem;overflow:auto;white-space:pre-wrap;word-break:break-word}
+.pill{display:inline-block;padding:.05rem .55rem;border-radius:999px;font-size:12px;font-weight:600;border:1px solid currentColor;text-decoration:none}
+.sev-critical{color:var(--crit);background:rgba(180,35,24,.1)}.sev-high{color:var(--high)}.sev-medium{color:var(--med)}.sev-low,.sev-info{color:var(--low)}
+.st-affected,.st-exposed-nofix{color:var(--high)}.st-fixed,.st-not-installed{color:var(--ok)}.st-unsupported,.st-no-feed,.st-no-inventory,.st-no-entry{color:var(--muted)}
+.tag{display:inline-block;font-size:12px;padding:.05rem .45rem;border-radius:4px;background:var(--bg);border:1px solid var(--line);margin:.1rem}
+.tag.warn{background:var(--warn);color:var(--med);border-color:var(--med)}
+.dot{display:inline-block;width:.6rem;height:.6rem;border-radius:50%;background:var(--muted);margin-right:.2rem}
+.dot.ok{background:var(--ok)}.dot.silent{background:var(--med)}.dot.down{background:var(--crit)}
+.notice{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--accent);padding:.7rem 1rem;border-radius:6px;margin:.8rem 0}
+.notice.warn{border-left-color:var(--med);background:var(--warn)}
+.pills{margin:.4rem 0 1rem}.pills .pill{margin-right:.4rem}
+.empty{color:var(--muted)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:1.2rem}.grid2.wide{grid-template-columns:320px 1fr}
+@media(max-width:800px){.grid2,.grid2.wide{grid-template-columns:1fr}}
+form.inline{display:flex;gap:.5rem;flex-wrap:wrap;margin:.5rem 0 1rem}
+form.big input{flex:1;font-size:1.1rem;padding:.6rem .8rem}
+input,select{font:inherit;padding:.4rem .6rem;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg)}
+button{font:inherit;padding:.35rem .8rem;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg);cursor:pointer}
+button:hover{border-color:var(--accent)}button.danger{color:var(--crit)}
+blockquote{margin:.5rem 0;padding:.5rem 1rem;border-left:3px solid var(--line);background:var(--card)}
+ul.list{list-style:none;padding:0;margin:0}ul.list li{padding:.5rem .7rem;border-bottom:1px solid var(--line);background:var(--card)}
+ul.list li.on{border-left:3px solid var(--accent)}ul.list a{text-decoration:none}
+pre.digest{white-space:pre-wrap}

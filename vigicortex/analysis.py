@@ -1,0 +1,186 @@
+"""Turns pushed state and CVE matches into findings (deterministic)."""
+from __future__ import annotations
+
+import json
+import time
+
+from . import findings as fnd
+from .cve import store
+from .cve.store import SEV_RANK
+
+_LOOPBACK = ("127.", "::1", "[::1]", "localhost")
+
+
+def sync_cve_findings(conn, host, status: str, now: float) -> None:
+    """One finding per package with apt-fixable CVEs, plus one aggregate for
+    medium/high CVEs that currently have no fix, plus a coverage notice when
+    the host cannot be matched (never silently "clean")."""
+    hid = host["id"]
+    active: set[str] = set()
+    rows = conn.execute("SELECT * FROM cve_matches WHERE host_id=?", (hid,)).fetchall()
+    by_pkg: dict[str, list] = {}
+    nofix: list = []
+    for r in rows:
+        if r["classification"] == "update-available":
+            by_pkg.setdefault(r["package"], []).append(r)
+        else:
+            nofix.append(r)
+    for pkg, items in by_pkg.items():
+        items.sort(key=lambda r: -SEV_RANK.get(r["severity"], 0))
+        top = items[0]["severity"] or "low"
+        sev = top if top in ("low", "medium", "high", "critical") else "low"
+        key = f"cve:{pkg}"
+        active.add(key)
+        fixed = max((r["fixed"] for r in items if r["fixed"]), default=None)
+        fnd.upsert(conn, hid, "cve", key, sev,
+                   f"{pkg}: {len(items)} CVE fixable by upgrading to {fixed or 'latest'}",
+                   {"package": pkg, "installed": items[0]["installed"], "fixed": fixed,
+                    "cves": [{"id": r["cve"], "severity": r["severity"]} for r in items[:30]],
+                    "total": len(items)}, now)
+    if nofix:
+        top = max(SEV_RANK.get(r["severity"], 0) for r in nofix)
+        sev = "medium" if top >= 3 else "low"
+        key = "cve:nofix"
+        active.add(key)
+        fnd.upsert(conn, hid, "cve", key, sev,
+                   f"{len(nofix)} medium/high CVE(s) without an available fix",
+                   {"cves": [{"id": r["cve"], "package": r["package"], "severity": r["severity"],
+                              "state": r["classification"]} for r in nofix[:30]],
+                    "total": len(nofix)}, now)
+    fnd.resolve_absent(conn, hid, "cve", active, now)
+    # coverage
+    cov: set[str] = set()
+    if status == "unsupported":
+        cov.add("coverage:unsupported")
+        fnd.upsert(conn, hid, "coverage", "coverage:unsupported", "low",
+                   f"CVE coverage unavailable: unsupported OS ({host['os_pretty'] or host['os_id']})",
+                   {"os": host["os_pretty"]}, now)
+    elif status == "no-feed":
+        cov.add("coverage:no-feed")
+        fnd.upsert(conn, hid, "coverage", "coverage:no-feed", "low",
+                   "CVE coverage unavailable: vulnerability feed not loaded yet for this release", {}, now)
+    fnd.resolve_absent(conn, hid, "coverage", cov, now)
+
+
+def health_findings(conn, host, report, previous_ports: list, now: float) -> None:
+    hid = host["id"]
+    active: set[str] = set()
+    for d in report.disks:
+        if d.used_pct >= 90:
+            key = f"health:disk:{d.mount}"
+            active.add(key)
+            fnd.upsert(conn, hid, "health", key, "high" if d.used_pct >= 95 else "medium",
+                       f"Disk {d.mount} at {d.used_pct:.0f}%", {"mount": d.mount, "avail_mb": d.avail_mb}, now)
+    m = report.metrics
+    if m and m.mem_pct is not None and m.mem_pct >= 97:
+        active.add("health:memory")
+        fnd.upsert(conn, hid, "health", "health:memory", "low", f"Memory at {m.mem_pct:.0f}%", {}, now)
+    if m and m.load5 is not None and m.cpu_count and m.load5 > 4 * m.cpu_count:
+        active.add("health:load")
+        fnd.upsert(conn, hid, "health", "health:load", "low",
+                   f"Load {m.load5:.1f} on {m.cpu_count} CPU", {}, now)
+    if report.os.reboot_required:
+        active.add("health:reboot")
+        fnd.upsert(conn, hid, "health", "health:reboot", "info", "Reboot required", {}, now)
+    for c in report.containers:
+        if c.state == "restarting" or c.restarts >= 5:
+            key = f"health:container:{c.name}"
+            active.add(key)
+            fnd.upsert(conn, hid, "health", key, "medium",
+                       f"Container {c.name} unstable (state={c.state}, restarts={c.restarts})",
+                       {"image": c.image}, now)
+        elif c.health == "unhealthy":
+            key = f"health:container:{c.name}"
+            active.add(key)
+            fnd.upsert(conn, hid, "health", key, "low", f"Container {c.name} unhealthy", {"image": c.image}, now)
+    fnd.resolve_absent(conn, hid, "health", active, now)
+
+    # new listening sockets reachable from outside the host
+    prev = {(p["proto"], p["port"]) for p in previous_ports}
+    cur_pub = {(p.proto, p.port): p for p in report.ports
+               if not p.addr.startswith(_LOOPBACK)}
+    pactive: set[str] = set()
+    if prev:  # first report is the baseline
+        for (proto, port), p in cur_pub.items():
+            if (proto, port) not in prev:
+                key = f"ports:new:{proto}:{port}"
+                pactive.add(key)
+                fnd.upsert(conn, hid, "ports", key, "low",
+                           f"New listening port {port}/{proto} ({p.proc or 'unknown process'})",
+                           {"addr": p.addr, "proc": p.proc}, now)
+    # keep still-open ones alive while the port stays open
+    for r in conn.execute("SELECT key FROM findings WHERE host_id=? AND kind='ports' AND status IN ('open','acked')", (hid,)):
+        parts = r["key"].split(":")
+        if len(parts) == 4 and (parts[2], int(parts[3])) in cur_pub:
+            pactive.add(r["key"])
+    fnd.resolve_absent(conn, hid, "ports", pactive, now)
+
+    hy: set[str] = set()
+    for code in report.hygiene:
+        key = f"hygiene:{code[:60]}"
+        hy.add(key)
+        fnd.upsert(conn, hid, "hygiene", key, "low", f"Client hygiene issue: {code}", {"code": code}, now)
+    fnd.resolve_absent(conn, hid, "hygiene", hy, now)
+
+
+def stale_hosts(conn, stale_after_min: int, now: float) -> None:
+    """Silent hosts. A host that stops pushing is either down or compromised
+    in a way that silences its agent; both deserve a finding."""
+    active: dict[int, set[str]] = {}
+    for h in conn.execute("SELECT id, name, last_seen FROM hosts WHERE status='active'"):
+        if h["last_seen"] is None:
+            continue
+        age_min = (now - h["last_seen"]) / 60
+        if age_min > stale_after_min:
+            sev = "high" if age_min > 24 * 60 else "medium"
+            fnd.upsert(conn, h["id"], "host", "host:silent", sev,
+                       f"No report for {int(age_min)} min", {"last_seen": h["last_seen"]}, now)
+            active.setdefault(h["id"], set()).add("host:silent")
+    for h in conn.execute("SELECT id FROM hosts WHERE status='active'"):
+        fnd.resolve_absent(conn, h["id"], "host", active.get(h["id"], set()), now)
+
+
+def evaluate_watches(conn, debian_suites, ubuntu_codenames, now: float) -> list[dict]:
+    """Re-run every enabled standing query; findings follow the result."""
+    out = []
+    for w in conn.execute("SELECT * FROM watches WHERE enabled=1").fetchall():
+        exposed: dict[str, dict] = {}
+        try:
+            if w["kind"] == "cve":
+                res = store.who_is_affected(conn, w["target"], debian_suites, ubuntu_codenames)
+                for h in res["hosts"]:
+                    if h["state"] in ("affected", "exposed-nofix"):
+                        exposed[h["host"]] = h
+                summary = {"known": res["known"], "counts": res["counts"]}
+            else:
+                res = store.package_query(conn, w["target"])
+                for d in res["details"]:
+                    if d["matches"]:
+                        exposed[d["host"]] = d
+                summary = {"hosts_checked": res["hosts_checked"]}
+        except ValueError as e:
+            summary = {"error": str(e)}
+        hosts = {r["name"]: r["id"] for r in conn.execute("SELECT id, name FROM hosts WHERE status='active'")}
+        keys_by_host: dict[int, set[str]] = {}
+        for name, h in exposed.items():
+            hid = hosts[name]
+            key = f"watch:{w['id']}"
+            keys_by_host.setdefault(hid, set()).add(key)
+            detail = {k: h.get(k) for k in ("package", "installed", "fixed", "version", "state") if h.get(k)}
+            fnd.upsert(conn, hid, "watch", key, w["severity"],
+                       f"{w['name']}: exposed ({detail.get('package', '')} "
+                       f"{detail.get('installed') or detail.get('version', '')})".replace("( ", "("),
+                       {"watch": w["name"], "target": w["target"], **detail}, now)
+        for hid in hosts.values():
+            # resolve only this watch's findings, leave other watches alone
+            rows = conn.execute(
+                "SELECT id FROM findings WHERE host_id=? AND key=? AND status IN ('open','acked')",
+                (hid, f"watch:{w['id']}")).fetchall()
+            if rows and f"watch:{w['id']}" not in keys_by_host.get(hid, set()):
+                conn.execute("UPDATE findings SET status='resolved', resolved_at=? WHERE id=?",
+                             (now, rows[0]["id"]))
+        summary["exposed"] = sorted(exposed)
+        conn.execute("UPDATE watches SET last_run=?, last_result=? WHERE id=?",
+                     (now, json.dumps(summary), w["id"]))
+        out.append({"watch": w["name"], **summary})
+    return out
