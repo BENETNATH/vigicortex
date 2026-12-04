@@ -248,10 +248,11 @@ def install_one(h: dict, creds: Credentials, args) -> bool:
             return r.sudo(" ".join(shlex.quote(x.replace("{d}", d))
                                    for x in ["python3", "{d}/vc-agent", verb] + common + list(extra)))
         pre = agent("preflight")
-        report = [ln for ln in pre.stdout.decode(errors="replace").splitlines() if ln.startswith(("[FAIL]", "[warn]"))]
+        lines = pre.stdout.decode(errors="replace").splitlines()
+        report = lines if args.verbose else [ln for ln in lines if ln.startswith(("[FAIL]", "[warn]"))]
         if pre.returncode != 0:
             say(r.label, "FAILED preflight: %s" % (
-                "; ".join(ln[7:] for ln in report if ln.startswith("[FAIL]")) or explain(pre)))
+                "; ".join(ln[7:] for ln in lines if ln.startswith("[FAIL]")) or explain(pre)))
             return False
         for ln in report:
             say(r.label, "  " + ln)
@@ -397,7 +398,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--jump", help="reach the hosts through this SSH jump host ([user@]host[:port]), e.g. the hub")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--apply", action="store_true", help="cleanup-v1: really delete (default: list only)")
-    ap.add_argument("--verbose", action="store_true")
+    ap.add_argument("--verbose", action="store_true", help="show every check (partitions, hub, clock...)")
     ap.add_argument("--restricted", action="store_true", help="use the restricted deploy key (check/status/run/upgrade)")
     ap.add_argument("--from-ip", help="setup-key: restrict the key to this source address/CIDR")
     ap.add_argument("--hub-url", default=os.environ.get("VC_INGEST_URL", ""), help="ingest URL the clients push to")
