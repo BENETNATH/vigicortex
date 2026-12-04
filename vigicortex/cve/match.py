@@ -136,8 +136,12 @@ def classify_release(status, sec, arc, inst, fver,
 
     Buckets: package-removed, debian-wont-fix, undetermined, unfixable-release,
     unfixed, update-available (actionable with apt), fixed.
-    `sec` = repositories.<suite>-security, `arc` = repositories.<suite>;
-    `fver` (upstream fixed version) is never compared.
+    `fver` = the tracker's fixed_version FOR THIS SUITE (a Debian version, "0" = never
+    affected); `sec`/`arc` = what repositories.<suite>-security / <suite> ship today.
+
+    The installed version is compared with `fver`, the version that fixed THIS CVE. Comparing
+    it with today's repository version instead would mark every CVE ever fixed in the package
+    (hundreds for openssl) as soon as the host misses the latest update.
     """
     if status == "removed":
         return "package-removed"
@@ -145,28 +149,31 @@ def classify_release(status, sec, arc, inst, fver,
         return "debian-wont-fix"
     if status == "undetermined":
         return "undetermined"
-    if sec and arc and vercmp(arc, sec) > 0:
-        # archive ahead of the security version: that version is not a fix.
-        return "unfixable-release"
-    fix = sec or arc
-    if not fix:
-        return "unfixable-release" if fver else "unfixed"
-    if vercmp(inst, fix) < 0:
-        if _lineage_conflict(inst, fix):
-            return "fixed"  # fix already shipped through another lineage
-        return "update-available"
-    # installed >= fix but the tracker still says open: no DSA, not "fixed".
-    if status == "open":
+    if status == "open" or not fver:
+        # no fix released for this suite
+        if status != "open":
+            return "fixed"            # resolved without a version: nothing to compare, nothing to do
         if kernel:
             return "unfixable-release"
-        return ("debian-wont-fix" if nodsa_reason in ("postponed", "ignored")
-                else "unfixed")
-    return "fixed"
+        return "debian-wont-fix" if nodsa_reason in ("postponed", "ignored") else "unfixed"
+    if fver == "0" or vercmp(inst, fver) >= 0 or _lineage_conflict(inst, fver):
+        return "fixed"                # never affected, or the installed version already has the fix
+    if any(v and vercmp(v, fver) >= 0 for v in (sec, arc)):
+        return "update-available"     # apt upgrade brings the fix
+    return "unfixable-release"        # fixed upstream in Debian, not yet shipped for this suite
+
+
+def _fix_version(r) -> str:
+    """Version apt would install to get the fix: the highest of the two repositories."""
+    sec, arc = r.get("sec") or "", r.get("arc") or ""
+    if sec and arc:
+        return sec if vercmp(sec, arc) >= 0 else arc
+    return sec or arc
 
 
 def _vuln(cid, pkg, inst, r) -> dict:
     return {"id": cid, "package": pkg, "installed": inst,
-            "fixed": r.get("sec") or r.get("arc"),
+            "fixed": _fix_version(r),
             "severity": _sev_from_urgency(r.get("urgency"))}
 
 

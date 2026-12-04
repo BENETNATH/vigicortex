@@ -137,3 +137,28 @@ def test_sync_downloads_into_data_dir_not_tmp(tmp_path, monkeypatch):
     assert out[0]["status"] == "refreshed"
     assert seen[0].startswith(str(tmp_path / "feeds-tmp"))
     assert list((tmp_path / "feeds-tmp").iterdir()) == []                     # cleaned, stale dir removed
+
+
+def test_resolved_cves_are_compared_with_their_own_fix_not_with_the_repository():
+    """Regression: a host one update behind got EVERY openssl CVE ever fixed (338)."""
+    from vigicortex.cve.match import classify_release as cls
+    inst, repo = "3.5.4-1~deb13u1", "3.5.10-1~deb13u1"
+    assert cls("resolved", repo, "3.5.4-1~deb13u1", inst, "1.0.1e-2") == "fixed"           # fixed long ago
+    assert cls("resolved", repo, None, inst, "0") == "fixed"                               # never affected
+    assert cls("resolved", repo, None, inst, "3.5.10-1~deb13u1") == "update-available"     # the real one
+    assert cls("resolved", None, "3.5.4-1~deb13u1", inst, "3.5.11-1") == "unfixable-release"  # not shipped yet
+    assert cls("open", repo, None, inst, None) == "unfixed"
+    assert cls("open", repo, None, inst, None, nodsa_reason="postponed") == "debian-wont-fix"
+    assert cls("resolved", repo, None, repo, "3.5.10-1~deb13u1") == "fixed"
+
+
+def test_match_debian_counts_only_cves_newer_than_the_installed_version():
+    from vigicortex.cve.match import build_scan, match_debian
+    scan = build_scan("debian", "", [{"name": "libssl3t64", "version": "3.5.4-1~deb13u1",
+                                      "source": "openssl", "srcversion": "3.5.4-1~deb13u1"}])
+    rec = lambda fv: {"trixie": {"status": "resolved", "sec": "3.5.10-1~deb13u1", "arc": "3.5.4-1~deb13u1",
+                                 "fver": fv, "urgency": "high"}}
+    st = {"openssl": {f"CVE-2014-{i:04d}": rec("1.0.1g-1") for i in range(300)}}
+    st["openssl"]["CVE-2026-0001"] = rec("3.5.10-1~deb13u1")
+    v = [x for x in match_debian(scan, st, "trixie") if x["classification"] == "update-available"]
+    assert [x["id"] for x in v] == ["CVE-2026-0001"] and v[0]["fixed"] == "3.5.10-1~deb13u1"

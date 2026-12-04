@@ -5,7 +5,7 @@ For each: where it is implemented, which tests prove it, and the verdict. Limits
 are stated, not hidden.
 
 * Date: 2026-12-02 · Version 2.0.0
-* Test suite: 211 tests, all passing on Python 3.13 and 3.15 (hub + client; 3.15 tested with
+* Test suite: 213 tests, all passing on Python 3.13 and 3.15 (hub + client; 3.15 tested with
   3.15.0b4); client, deployment and cleanup tests (74) also passing on **Python 3.8** (oldest
   supported client, Ubuntu 20.04). Shell scripts clean under `shellcheck -S warning`.
 * Continuous integration (`.github/workflows/tests.yml`) runs the suite on Python 3.10, 3.12,
