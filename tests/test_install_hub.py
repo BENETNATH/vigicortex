@@ -70,10 +70,10 @@ def test_data_dir_on_the_big_partition_passes_the_space_check(tmp_path):
 
 
 def test_hostname_given_to_tls_ip_is_refused_with_help(tmp_path):
-    r = run(tmp_path, "--tls-ip", "serv-pi-bot-i-01")
+    r = run(tmp_path, "--tls-ip", "hub-01")
     assert r.returncode == 3
-    assert "[FAIL] --tls-ip 'serv-pi-bot-i-01' is not an IP address" in r.stdout
-    assert "--tls-name serv-pi-bot-i-01" in r.stdout
+    assert "[FAIL] --tls-ip 'hub-01' is not an IP address" in r.stdout
+    assert "--tls-name hub-01" in r.stdout
 
 
 def test_forbidden_data_dirs(tmp_path):
