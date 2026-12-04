@@ -74,7 +74,10 @@ hub asks for them).
   `check`, `status` and `run` target every host enrolled in the hub (`--enrolled`; name if it
   resolves to the address the hub sees, else that address; `--user` for the SSH user). Off the
   hub it reads the same list from the API (`VC_ADMIN_URL`, `VC_ADMIN_TOKEN`). A hosts file is only
-  needed to install new machines. Or with the restricted
+  needed to install new machines. When a target is the machine vc-deploy runs on (the hub
+  monitoring itself), the commands run locally, without SSH. An address from the hub whose host
+  key you accepted under the machine's name is checked against that key (`HostKeyAlias`).
+  Or with the restricted
   key `client/vc-deploy upgrade --hosts-file hosts.txt --restricted` (signed).
 
 ## E-mail notifications

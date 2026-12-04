@@ -214,8 +214,15 @@ if (( ${#TLS_IPS[@]} )); then
       echo "   (only $cidr may reach the ingest port; edit VC_INGEST_ALLOW_CIDRS if clients live elsewhere)"
     fi
   else
-    echo "TLS: $ETC/hub.env already exists and was NOT changed. Make sure it contains:"
-    echo "   VC_TLS_CERT=$TLS_DIR/hub.pem  VC_TLS_KEY=$TLS_DIR/hub.key  VC_INGEST_BIND=0.0.0.0"
+    missing=()
+    [[ -n "$(envget VC_TLS_CERT '')" ]] || missing+=("VC_TLS_CERT=$TLS_DIR/hub.pem")
+    [[ -n "$(envget VC_TLS_KEY '')" ]] || missing+=("VC_TLS_KEY=$TLS_DIR/hub.key")
+    [[ "$(envget VC_INGEST_BIND 127.0.0.1)" != 127.0.0.1 ]] || missing+=("VC_INGEST_BIND=0.0.0.0")
+    if (( ${#missing[@]} )); then
+      echo "TLS: $ETC/hub.env is kept as is, but lacks: ${missing[*]}"
+    else
+      echo "TLS: $ETC/hub.env kept (certificate and ingest address already set)"
+    fi
   fi
   echo "+ write $ETC/deploy.env (non-secret defaults for vc-deploy on this machine)"
   if (( ! DRY )); then
@@ -223,7 +230,7 @@ if (( ${#TLS_IPS[@]} )); then
     cat > "$ETC/deploy.env" <<DEP
 # Written by install-hub.sh. Not secret: URLs and the CA clients pin. vc-deploy reads it.
 VC_INGEST_URL=https://${TLS_IPS[0]}:$INGEST_PORT
-VC_ADMIN_URL=https://127.0.0.1:$ADMIN_PORT
+VC_ADMIN_URL=$( [[ "$(envget VC_ADMIN_TLS 1)" =~ ^(0|false|no|off)$ ]] && echo http || echo https )://127.0.0.1:$ADMIN_PORT
 VC_CA=$ETC/ca.pem
 DEP
     install -m 0644 "$TLS_DIR/ca.pem" "$ETC/ca.pem"     # readable copy for vc-deploy (tls/ is 0750)
@@ -320,15 +327,35 @@ if (( ! DRY )); then
   else echo "vigicortex-hub did NOT start: journalctl -u vigicortex-hub -n 30 --no-pager" >&2; exit 1; fi
 fi
 echo
-echo "Hub installed. Check:  vigicortex-hub check   |  journalctl -u vigicortex-hub -f"
-echo "Update later with:     sudo vigicortex-update"
-if (( ${#TLS_IPS[@]} )); then
-  echo "Clients reach the hub at https://${TLS_IPS[0]}:${INGEST_PORT:-8780} (open that port on the internal firewall)."
-  echo "Portal: from your computer   ssh -L 8781:127.0.0.1:${ADMIN_PORT:-8781} ${SUDO_USER:-you}@${TLS_IPS[0]}"
-  echo "        then open https://127.0.0.1:8781 (accept the private certificate once)."
-  echo "Add hosts: portal > Add a host (one command per machine), or from here:"
-  echo "        client/vc-deploy install --hosts-file hosts.txt --ask-pass   (no token needed on the hub)"
+# ---------------------------------------------------------------- summary
+INGEST_URL="$(envget VC_INGEST_URL '')"
+PUBLIC_URL="$(envget VC_PUBLIC_URL '')"
+A_PORT="$(envget VC_ADMIN_PORT 8781)"
+A_SCHEME=https; [[ "$(envget VC_ADMIN_TLS 1)" =~ ^(0|false|no|off)$ ]] && A_SCHEME=http
+VERSION="$("$APP/venv/bin/python" -c 'import vigicortex; print(vigicortex.__version__)' 2>/dev/null || echo '?')"
+echo
+echo "VigiCortex hub $VERSION is running ($( (( NEW_ENV )) && echo 'new installation' || echo 'updated; configuration and data kept'))."
+echo
+if [[ -n "$PUBLIC_URL" && ! "$PUBLIC_URL" =~ ^https?://(127\.0\.0\.1|localhost|\[::1\])(:|/|$) ]]; then
+  echo "  Portal            $PUBLIC_URL"
 else
-  echo "Next: TLS. Internal network without DNS: re-run with --tls-ip <hub address>."
-  echo "      Public names: put a reverse proxy in front (deploy/Caddyfile.example)."
+  echo "  Portal            from your computer: ssh -L $A_PORT:127.0.0.1:$A_PORT ${SUDO_USER:-you}@${TLS_IPS[0]:-<hub>}"
+  echo "                    then open $A_SCHEME://127.0.0.1:$A_PORT$([[ $A_SCHEME == https ]] && echo ' (accept the private certificate once)')"
 fi
+if [[ -n "$INGEST_URL" ]]; then
+  echo "  Agents report to  $INGEST_URL (this port must be open from the clients)"
+else
+  echo "  Agents report to  (not set) internal network: re-run with --tls-ip <hub address>;"
+  echo "                    public names: a reverse proxy in front (deploy/Caddyfile.example)"
+fi
+echo "  Documentation     portal > Documentation"
+echo
+echo "Commands, on this hub:"
+echo "  sudo vigicortex-hub check                          configuration, listeners, channels"
+echo "  sudo vigicortex-update                             update the hub from $SRC"
+echo "  cd $SRC"
+echo "  client/vc-deploy upgrade --ask-pass                update the agent on every enrolled host"
+echo "  client/vc-deploy install HOST... --ask-pass        add machines (one machine: portal > Add a host)"
+echo "  client/vc-deploy logs HOST... --ask-pass --log 'name:file:/path/*.log'   add a log source"
+echo "  sudo vigicortex-hub hosts                          enrolled machines and their addresses"
+echo "  journalctl -u vigicortex-hub -f                    hub logs"

@@ -483,3 +483,47 @@ def test_logs_mode_adds_sources_on_the_client(monkeypatch, capsys):
     assert "added log source 'app'" in capsys.readouterr().out
     with pytest.raises(SystemExit, match="restricted"):
         d.main(["logs", "web-01", "--restricted", "--log", "a:file:/x"])
+
+
+def test_hub_itself_uses_the_host_key_known_by_name(monkeypatch):
+    d = load_deploy()
+    monkeypatch.setattr(d, "_known_host", lambda h: h == "hub-01")      # accepted earlier by name only
+    t = d.enrolled_targets([{"name": "hub-01", "ip": "192.0.2.10"}])
+    assert t[0]["host"] == "192.0.2.10" and t[0]["alias"] == "hub-01"
+
+    class A:
+        accept_new_host_keys = False
+        jump = ""
+    r = d.Remote(t[0], d.Credentials(False), A())
+    assert "HostKeyAlias=hub-01" in r._base()
+
+
+def test_ssh_failures_are_explained_not_reported_as_disk_space():
+    import subprocess
+    d = load_deploy()
+    p = subprocess.CompletedProcess([], 255, b"", b"No ED25519 host key is known for 192.0.2.10 and you have "
+                                                b"requested strict checking.\r\nHost key verification failed.\r\n")
+    msg = d.explain(p)
+    assert "host key is not known" in msg and "\r" not in msg
+
+    class R:
+        def run(self, *a, **k):
+            return p
+    with pytest.raises(RuntimeError, match="host key is not known"):
+        d.upload_dir(R(), {"x": b"y"})
+
+
+def test_this_machine_runs_locally_without_ssh():
+    d = load_deploy()
+    assert d.is_this_machine("127.0.0.1") and d.is_this_machine("localhost")
+    assert not d.is_this_machine("192.0.2.123") and not d.is_this_machine("no-such-host.invalid")
+
+    class A:
+        accept_new_host_keys = False
+        jump = ""
+    r = d.Remote({"spec": "me", "user": "", "host": "127.0.0.1", "port": ""}, d.Credentials(False), A())
+    assert r.local
+    p = r.run("echo hello; cat", b"in")
+    assert p.returncode == 0 and p.stdout == b"hello\nin"
+    A.jump = "you@hub"
+    assert not d.Remote({"spec": "me", "user": "", "host": "127.0.0.1", "port": ""}, d.Credentials(False), A()).local
