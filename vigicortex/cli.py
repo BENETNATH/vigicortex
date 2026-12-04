@@ -222,6 +222,8 @@ def cmd_check(a) -> int:
         print("note          : alert links point to %s: they open only through the SSH tunnel. Set "
               "VC_PUBLIC_URL to the portal address you use (e.g. your HAProxy name)" % s.public_url)
     print("portal admin  :", "yes" if _has_admin(s) else "NONE: run vigicortex-hub set-password")
+    for msg in server.portal_exposure(s):
+        print("warning       :", msg)
     print("notifications :", ", ".join(notify.channels(s)) or "none")
     if "email" in notify.channels(s):
         mode = "implicit TLS" if s.smtp_port == 465 else ("STARTTLS" if s.smtp_starttls else "NO TLS (VC_SMTP_STARTTLS=0)")

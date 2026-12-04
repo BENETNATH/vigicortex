@@ -707,3 +707,12 @@ def test_low_port_needs_the_capability(monkeypatch, tmp_path):
         server.check_transport(s)
     monkeypatch.setattr(server, "_can_bind_low_ports", lambda: True)
     server.check_transport(s)
+
+
+def test_check_warns_when_the_portal_is_open_to_the_clients_network(monkeypatch, tmp_path):
+    from vigicortex import server
+    base = dict(DATA_DIR=str(tmp_path), ADMIN_BIND="0.0.0.0", INGEST_ALLOW_CIDRS="192.0.2.0/24")
+    s = settings_with(monkeypatch, **base, ADMIN_ALLOW_CIDRS="127.0.0.1/32,192.0.2.8/29,198.51.100.0/24")
+    assert server.portal_exposure(s) and "192.0.2.8/29" in server.portal_exposure(s)[0]
+    s = settings_with(monkeypatch, **base, ADMIN_ALLOW_CIDRS="127.0.0.1/32,192.0.2.9/32,198.51.100.0/24")
+    assert server.portal_exposure(s) == []       # the proxy alone, inside the clients' network: fine

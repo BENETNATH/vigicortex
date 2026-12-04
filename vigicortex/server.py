@@ -62,6 +62,29 @@ def check_transport(s: Settings) -> None:
                 "(CAP_NET_BIND_SERVICE) when a port below 1024 is configured.")
 
 
+def portal_exposure(s: Settings) -> list[str]:
+    """Portal reachable from the monitored machines' networks: a compromised client could then
+    try passwords on it (and read them, in plain HTTP)."""
+    out = []
+    if _is_loopback(s.admin_bind) or not s.admin_allow_cidrs:
+        return out
+    try:
+        admin = [ipaddress.ip_network(c, strict=False) for c in s.admin_allow_cidrs]
+        clients = [ipaddress.ip_network(c, strict=False) for c in s.ingest_allow_cidrs]
+    except ValueError:
+        return out
+    for a in admin:
+        if a.prefixlen == a.max_prefixlen or a.is_loopback:
+            continue
+        for c in clients:
+            if a.version == c.version and a.overlaps(c):
+                out.append(f"VC_ADMIN_ALLOW_CIDRS {a} overlaps the clients' network {c}: monitored machines "
+                           "can reach the portal" + (" in plain HTTP" if not admin_tls(s) else "")
+                           + ". List only the proxy and your own workstation / VPN networks.")
+                break
+    return out
+
+
 def _can_bind_low_ports() -> bool:
     try:
         for line in open("/proc/self/status", encoding="ascii"):
