@@ -18,10 +18,10 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 
-from . import __version__, db as dbm, digest as digestm, findings as fnd, notify, analysis
+from . import __version__, agent_alerts, db as dbm, digest as digestm, findings as fnd, notify, analysis
 from .cve import store
 from .config import Settings
-from .security import (Lockout, clean_text, hash_secret, new_enroll_code, new_token,
+from .security import (ip_allowed, Lockout, clean_text, hash_secret, new_enroll_code, new_token,
                        normalize_code, parse_basic, parse_bearer, verify_password, eq)
 from .web_common import BodyTooLarge, add_security_headers, client_ip, json_error, read_body
 
@@ -61,6 +61,12 @@ class WatchIn(_B):
     kind: str = Field(pattern=r"^(cve|package)$")
     target: str = Field(max_length=128)
     severity: str = Field("high", pattern=r"^(low|medium|high|critical)$")
+
+
+class AgentNotifyIn(_B):
+    title: str = Field(min_length=1, max_length=200)
+    body: str = Field(min_length=1, max_length=20000)
+    findings: list[int] = Field(default_factory=list, max_length=50)
 
 
 class DigestIn(_B):
@@ -164,7 +170,11 @@ def create_app(settings: Settings) -> FastAPI:
     @app.middleware("http")
     async def headers(request: Request, call_next):
         try:
-            resp = await call_next(request)
+            if settings.admin_allow_cidrs and not ip_allowed(client_ip(request, settings.trusted_proxies),
+                                                             settings.admin_allow_cidrs):
+                resp = json_error(403, "forbidden")      # e.g. only the AI agent's machine besides loopback
+            else:
+                resp = await call_next(request)
         except Exception:  # noqa: BLE001
             log.exception("unhandled error on %s", request.url.path)
             resp = json_error(500, "internal error")
@@ -404,6 +414,47 @@ def create_app(settings: Settings) -> FastAPI:
             sent = await run_in_threadpool(notify.deliver, settings, clean_text(b.title, 120),
                                            clean_text(b.body, 3500, True), "info")
         return {"id": did, "delivered": sent}
+
+    # ---- AI-agent-first alerts (see vigicortex/agent_alerts.py) -------------------------------
+    @app.get("/api/v1/agent/pending")
+    async def api_agent_pending(request: Request):
+        await authenticate(request, "agent")
+
+        def run(c):
+            agent_alerts.heartbeat(c)
+            return agent_alerts.pending(c, settings)
+        items = await wr(run)
+        return {"agent_alerts": settings.agent_alerts,
+                "grace_minutes": {"critical": settings.agent_grace_critical_min, "other": settings.agent_grace_min},
+                "untrusted_notice": UNTRUSTED_NOTICE, "findings": items}
+
+    @app.post("/api/v1/agent/notify")
+    async def api_agent_notify(request: Request):
+        p = await authenticate(request, "agent")
+        b = await body(request, AgentNotifyIn)
+
+        def run(c):
+            try:
+                out = agent_alerts.create_message(c, settings, p.actor, b.title, b.body, b.findings)
+            except agent_alerts.Refused as e:
+                return e
+            dbm.audit(c, p.actor, "agent-message", f"{out['id']} findings={out['findings']}")
+            return out
+        out = await wr(run)
+        if isinstance(out, agent_alerts.Refused):
+            return json_error(out.status, str(out))
+        sent = await run_in_threadpool(notify.dispatch_agent_messages, settings)
+        return {**out, "queued": True, "delivered_now": bool(sent)}
+
+    @app.get("/api/v1/agent/messages")
+    async def api_agent_messages(request: Request, limit: int = 50):
+        await authenticate(request, "read")
+
+        def run(c):
+            return [dict(r) for r in c.execute(
+                "SELECT id, ts, author, title, severity, findings, delivered_at, channels, attempts "
+                "FROM agent_messages ORDER BY id DESC LIMIT ?", (max(1, min(limit, 500)),))]
+        return {"messages": await rd(run)}
 
     @app.post("/api/v1/enroll-codes")
     async def api_enroll_code(request: Request):

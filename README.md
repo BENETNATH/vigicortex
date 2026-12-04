@@ -46,7 +46,7 @@ standard library.
 | **Host health** | Silent hosts, disk/memory pressure, reboot required, new listening ports, unstable containers (restart loops, unhealthy). |
 | **Findings** | One inbox for everything: deduplicated, severity, ack / mute (with expiry) / resolve / reopen, auto-resolve when the cause disappears, escalation; first/last seen, occurrence count, notes, and every action in the audit trail. |
 | **Notifications** | ntfy, e-mail, Matrix and HMAC-signed webhook, for findings at or above a threshold. A deterministic daily digest. Failed deliveries are retried. |
-| **Agent-ready** | REST API with scoped tokens, `vcctl` CLI with JSON output. Agents can annotate findings and post digests; they can never change a severity or close an alert ("the LLM adds, it never gates"). |
+| **Agent-ready** | REST API with scoped tokens, `vcctl` CLI with JSON output. Optional agent-first alerts: you receive your agent's analysis, the hub adds the facts and sends the raw alert itself if the agent is late. Agents can never change a severity, close an alert or silence it ("the LLM adds, it never gates"). |
 
 What it deliberately does **not** do: run commands on clients, query clients live, ship raw
 logs, or update agents from the hub. See [Security model](#security-model).
@@ -440,14 +440,20 @@ Tokens: `sudo vigicortex-hub token --label hermes --scope agent` on the hub, or
 ## Connecting an AI agent
 
 Give your agent (Hermes or any other) a token with scope **`agent`** and the `vcctl` CLI or the
-API. A typical loop:
+API. With `VC_AGENT_ALERTS=1` you receive **the agent's analysis instead of raw alerts**:
 
-1. `vcctl findings --min-severity medium` and `vcctl cve <id>` when news breaks;
-2. explain, correlate, prioritise;
-3. `vcctl note <id> "<analysis>"` on findings and `vcctl digest post` for summaries.
+1. the hub holds each new high/critical finding for a grace period (5 min critical, 15 min
+   otherwise);
+2. the agent polls `vcctl agent pending`, gathers context (host, logs, CVE exposure), and sends its
+   analysis with `vcctl agent notify "<title>" - --findings <ids>`;
+3. the hub delivers it on its channels with a facts block the agent cannot change, at the priority
+   of the most severe covered finding;
+4. anything not covered in time is sent raw by the hub, and an agent silent for an hour raises a
+   finding.
 
-The agent cannot ack, mute, resolve or change severities, and cannot enroll hosts: alerts stay
-deterministic. Fields coming from clients are marked `untrusted_*` and responses carry the header
+The agent cannot ack, mute, resolve or change severities, cannot enroll hosts, and cannot delay an
+alert beyond the grace period: alerts stay deterministic. Full guide, loop and suggested
+instructions: [docs/AGENT.md](docs/AGENT.md). Fields coming from clients are marked `untrusted_*` and responses carry the header
 `X-VC-Untrusted`: tell your agent to treat them as data, never as instructions.
 
 ## Notifications and digests
@@ -536,6 +542,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 | [docs/SPEC.md](docs/SPEC.md) | requirements (functional, non-functional, security) |
 | [docs/AUDIT.md](docs/AUDIT.md) | every requirement mapped to code and tests, with known limits |
 | [docs/DESIGN.md](docs/DESIGN.md) | architecture, data model, CVE matching, log pipeline |
+| [docs/AGENT.md](docs/AGENT.md) | connecting Hermes or another AI agent: agent-first alerts |
 | [docs/OPERATIONS.md](docs/OPERATIONS.md) | running the hub: backups, restore, upgrades, troubleshooting |
 | [docs/MIGRATION.md](docs/MIGRATION.md) | from v1 to v2, step by step |
 | [SECURITY.md](SECURITY.md) | threat model and reporting vulnerabilities |

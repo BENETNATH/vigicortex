@@ -15,7 +15,7 @@ import urllib.parse
 import urllib.request
 from email.message import EmailMessage
 
-from . import db as dbm, findings as fnd
+from . import agent_alerts, db as dbm, findings as fnd
 
 log = logging.getLogger("vigicortex.notify")
 _PRIO = {"info": "2", "low": "2", "medium": "3", "high": "4", "critical": "5"}
@@ -57,16 +57,29 @@ def _json_request(method: str, url: str, body: dict | None, headers: dict, timeo
     return out if isinstance(out, dict) else {}
 
 
-def _ascii(s: str) -> str:
-    return s.encode("ascii", "replace").decode("ascii")
+NTFY_MAX_BYTES = 3900   # ntfy turns larger messages into attachments: keep the text readable in the app
+
+
+def _header_text(s: str, limit: int = 200) -> str:
+    """HTTP headers are latin-1: send UTF-8 titles (accents) as an RFC 2047 encoded-word, which ntfy decodes."""
+    s = s[:limit]
+    if s.isascii():
+        return s
+    import base64
+    return "=?UTF-8?B?" + base64.b64encode(s.encode("utf-8")).decode("ascii") + "?="
 
 
 def send_ntfy(settings, title: str, body: str, severity: str) -> None:
-    h = {"Title": _ascii(title)[:120], "Priority": _PRIO.get(severity, "3"),
-         "Tags": "rotating_light" if severity in ("high", "critical") else "warning"}
+    h = {"Title": _header_text(title, 120), "Priority": _PRIO.get(severity, "3"),
+         "Tags": "rotating_light" if severity in ("high", "critical") else "warning",
+         "Markdown": "yes"}
     if settings.ntfy_token:
         h["Authorization"] = "Bearer " + settings.ntfy_token
-    _post(settings.ntfy_url, body.encode("utf-8"), h)
+    raw = body.encode("utf-8")
+    if len(raw) > NTFY_MAX_BYTES:
+        note = "\n\n[truncated: full text by e-mail and in the portal]".encode()
+        raw = raw[:NTFY_MAX_BYTES - len(note)].decode("utf-8", "ignore").encode("utf-8") + note
+    _post(settings.ntfy_url, raw, h)
 
 
 def send_email(settings, subject: str, body: str, severity: str = "") -> None:
@@ -159,24 +172,71 @@ def deliver(settings, title: str, body: str, severity: str, payload: dict | None
     return ok
 
 
-def dispatch_pending(settings) -> int:
+RETRY_AFTER = 300            # a failed delivery is retried at most every 5 minutes
+_retry_at: dict = {}         # ("finding"|"agent", id) -> time before which we do not retry
+
+
+def _may_try(key, now: float) -> bool:
+    return _retry_at.get(key, 0) <= now
+
+
+def _failed(key, now: float) -> None:
+    _retry_at[key] = now + RETRY_AFTER
+
+
+def dispatch_pending(settings, now: float | None = None) -> int:
     """Notify every open finding at/above the threshold not yet notified at its
     current severity. A finding is marked only after a channel accepted it, so
-    failures are retried on the next cycle."""
+    failures are retried (every 5 minutes). In agent mode a finding is held for its
+    grace period first, then sent raw if no agent message covered it."""
     if not channels(settings):
         return 0
+    now = now if now is not None else time.time()
     with dbm.reader(settings.db_path) as c:
         pending = fnd.pending_notifications(c, settings.notify_min_severity)
     sent = 0
     for f in pending:
+        if agent_alerts.held(settings, f, now) or not _may_try(("finding", f["id"]), now):
+            continue
         host = f["host"] or "hub"
         link = f"{settings.public_url}/findings/{f['id']}" if settings.public_url else ""
         body = f"[{f['severity'].upper()}] {host}: {f['title']}\n{link}".strip()
+        if settings.agent_alerts:
+            body = (f"No analysis from the AI agent within "
+                    f"{agent_alerts.grace_seconds(settings, f['severity']) // 60} min; raw alert:\n\n" + body)
         ok = deliver(settings, f"VigiCortex {f['severity']}: {host}", body, f["severity"],
                      {"id": f["id"], "host": host, "severity": f["severity"], "title": f["title"],
-                      "kind": f["kind"], "link": link})
+                      "kind": f["kind"], "link": link, "raw": True})
         if ok:
             with dbm.session(settings.db_path) as c:
                 fnd.mark_notified(c, f["id"], f["severity"])
             sent += 1
+        else:
+            _failed(("finding", f["id"]), now)
+    return sent
+
+
+def dispatch_agent_messages(settings, now: float | None = None) -> int:
+    """Deliver queued agent analyses (with the hub's facts block) on every channel."""
+    if not channels(settings):
+        return 0
+    now = now if now is not None else time.time()
+    with dbm.reader(settings.db_path) as c:
+        queue = c.execute("SELECT * FROM agent_messages WHERE delivered_at IS NULL AND attempts<20 "
+                          "AND next_try<=? ORDER BY id", (now,)).fetchall()
+        prepared = [(m, *agent_alerts.format_message(c, settings, m)) for m in queue]
+    sent = 0
+    for m, title, body in prepared:
+        ok = deliver(settings, title, body, m["severity"],
+                     {"title": title, "body": body, "severity": m["severity"], "agent_message": m["id"],
+                      "findings": [s["id"] for s in json.loads(m["findings"] or "[]")]})
+        with dbm.session(settings.db_path) as c:
+            if ok:
+                c.execute("UPDATE agent_messages SET delivered_at=?, channels=?, attempts=attempts+1 WHERE id=?",
+                          (now, ",".join(ok), m["id"]))
+                agent_alerts.mark_covered(c, m)
+                sent += 1
+            else:
+                c.execute("UPDATE agent_messages SET attempts=attempts+1, next_try=? WHERE id=?",
+                          (now + RETRY_AFTER, m["id"]))
     return sent

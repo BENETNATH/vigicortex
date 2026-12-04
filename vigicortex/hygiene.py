@@ -27,6 +27,7 @@ def purge(conn, settings, now: float | None = None) -> dict:
         (now - settings.retention_findings_days * DAY,))
     run("digests", "DELETE FROM digests WHERE ts<?", (now - settings.retention_digest_days * DAY,))
     run("audit", "DELETE FROM audit WHERE ts<?", (now - 365 * DAY,))
+    run("agent_messages", "DELETE FROM agent_messages WHERE ts<?", (now - settings.retention_digest_days * DAY,))
     run("enroll_codes", "DELETE FROM enroll_codes WHERE expires_at<? OR used_at<?",
         (now - 7 * DAY, now - 7 * DAY))
     run("revoked_hosts", "DELETE FROM hosts WHERE status='revoked' AND revoked_at<?",
@@ -128,6 +129,19 @@ def self_checks(conn, settings, integrity_ok: bool = True, now: float | None = N
     if settings.feeds_enabled and not conn.execute("SELECT 1 FROM feed_meta LIMIT 1").fetchone() \
             and now - (conn.execute("SELECT MIN(created_at) FROM hosts").fetchone()[0] or now) > DAY:
         flag("hub:feed:none", "medium", "No vulnerability feed has ever been loaded")
+    if settings.agent_alerts:
+        from . import agent_alerts
+        silent = agent_alerts.agent_silence_minutes(conn, now)
+        if silent is None:
+            r = conn.execute("SELECT value FROM kv WHERE key='agent_mode_since'").fetchone()
+            if r is None:
+                conn.execute("INSERT INTO kv(key, value) VALUES('agent_mode_since', ?)", (str(now),))
+            elif now - float(r[0]) > 3600:
+                flag("hub:agent-silent", "high", "AI agent has never polled /api/v1/agent/pending: alerts are "
+                     "sent raw after the grace period")
+        elif silent > 60:
+            flag("hub:agent-silent", "high", f"AI agent silent for {int(silent)} min: alerts are sent raw "
+                 "after the grace period")
     if settings.tls_cert:
         exp = cert_expiry(settings.tls_cert)
         if exp is None:

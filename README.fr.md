@@ -135,10 +135,30 @@ Ces sources sont configurées sur le client uniquement : le hub ne peut pas les 
   recherche CVE/paquet, requêtes permanentes, enrôlement, digests, état du hub.
 * CLI sur le hub : `export VC_URL=https://127.0.0.1:8781 VC_CA=/etc/vigicortex-hub/ca.pem VC_TOKEN=vca_...`
   puis `vcctl cve CVE-2024-6387`, `vcctl pkg 'openssl<3.0.11'`, `vcctl findings --min-severity high`.
-* Votre agent IA (Hermes ou autre) : jeton de portée `agent`, `vcctl` ou l'API REST.
+* Votre agent IA (Hermes ou autre) : voir « Alertes analysées par Hermes » ci-dessous.
 * Certificat : valable 5 ans ; le hub prévient 30 jours avant ;
   `sudo deploy/make-tls.sh --renew --ip 192.0.2.10 && sudo systemctl restart vigicortex-hub`
   (même autorité, rien à changer sur les clients).
+
+## Alertes analysées par Hermes
+
+Avec `VC_AGENT_ALERTS=1` dans `/etc/vigicortex-hub/hub.env`, vous recevez l'**analyse d'Hermes**
+plutôt que des alertes brutes :
+
+1. le hub retient chaque nouvelle alerte grave ou critique pendant un délai de grâce
+   (5 min pour une critique, 15 min sinon) ;
+2. Hermes interroge `vcctl agent pending` toutes les 1 à 2 minutes, récupère le contexte
+   (machine, logs, exposition CVE) et envoie son analyse avec
+   `vcctl agent notify "<titre>" - --findings <ids>` ;
+3. le hub l'envoie sur ntfy et par e-mail, avec en dessous un bloc de faits qu'Hermes ne peut pas
+   modifier ; la priorité ntfy est celle de l'alerte la plus grave, pas celle choisie par Hermes ;
+4. sans analyse à temps, le hub envoie l'alerte brute lui-même ; si Hermes se tait plus d'une
+   heure, une alerte « agent silencieux » apparaît.
+
+Hermes n'a besoin que d'un jeton (`sudo vigicortex-hub token --label hermes --scope agent`) : les
+identifiants SMTP et ntfy restent sur le hub. Il ne peut ni fermer, ni rétrograder, ni retarder une
+alerte au-delà du délai. Guide complet, boucle et instructions à donner à Hermes :
+[docs/AGENT.md](docs/AGENT.md).
 
 ## Pour aller plus loin
 

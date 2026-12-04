@@ -93,7 +93,16 @@ def run_daily(settings, now: float | None = None, send: bool = True) -> dict:
         c.execute("INSERT INTO digests(ts, kind, title, body, author) VALUES(?,?,?,?,?)",
                   (now, "deterministic", title, body, "hub"))
     if send:
-        out["delivered"] = notify.deliver(settings, title, body[:3500], "info")
+        agent_digest = False
+        if settings.agent_alerts:   # the agent's own daily synthesis replaces this one when it exists
+            with dbm.reader(settings.db_path) as c:
+                agent_digest = c.execute("SELECT 1 FROM digests WHERE kind='agent' AND ts>?",
+                                         (now - 24 * 3600,)).fetchone() is not None
+        if agent_digest:
+            out["delivered"] = []
+            out["digest_note"] = "agent digest posted in the last 24 h: deterministic digest stored, not sent"
+        else:
+            out["delivered"] = notify.deliver(settings, title, body[:3500], "info")
     return out
 
 
@@ -129,6 +138,9 @@ class Scheduler(threading.Thread):
             now = time.time()
             try:
                 self._maybe_feeds()
+                # alerts leave within ~20 s (or at the end of the agent grace period), not at the next cycle
+                notify.dispatch_agent_messages(self.s, now)
+                notify.dispatch_pending(self.s, now)
                 if now - last >= self.s.cycle_seconds:
                     last = now
                     log.info("cycle: %s", {k: v for k, v in run_cycle(self.s, now).items() if k != "watches"})

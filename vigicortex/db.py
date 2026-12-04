@@ -6,7 +6,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE hosts(
@@ -76,7 +76,15 @@ CREATE TABLE findings(
   resolved_at REAL, acked_at REAL, ack_note TEXT NOT NULL DEFAULT '',
   muted_until REAL, notified_sev TEXT NOT NULL DEFAULT '',
   agent_notes TEXT NOT NULL DEFAULT '[]',
+  alert_since REAL,                           -- when it last became new/escalated/reopened (agent grace)
   UNIQUE(host_id, key)
+);
+CREATE TABLE agent_messages(
+  id INTEGER PRIMARY KEY, ts REAL NOT NULL, author TEXT NOT NULL,
+  title TEXT NOT NULL, body TEXT NOT NULL, severity TEXT NOT NULL,
+  findings TEXT NOT NULL DEFAULT '[]',      -- [{"id": n, "severity": s}] snapshot at posting time
+  delivered_at REAL, channels TEXT NOT NULL DEFAULT '', attempts INTEGER NOT NULL DEFAULT 0,
+  next_try REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX findings_status ON findings(status, severity);
 CREATE TABLE digests(
@@ -136,6 +144,26 @@ def connect(path: Path | str) -> sqlite3.Connection:
     return conn
 
 
+MIGRATIONS = {
+    # 1 -> 2: AI-agent-first alerts (grace timestamp per finding, agent messages queue)
+    1: "ALTER TABLE findings ADD COLUMN alert_since REAL;\n"
+       "UPDATE findings SET alert_since=last_seen;\n" + """CREATE TABLE agent_messages(
+  id INTEGER PRIMARY KEY, ts REAL NOT NULL, author TEXT NOT NULL,
+  title TEXT NOT NULL, body TEXT NOT NULL, severity TEXT NOT NULL,
+  findings TEXT NOT NULL DEFAULT '[]',      -- [{"id": n, "severity": s}] snapshot at posting time
+  delivered_at REAL, channels TEXT NOT NULL DEFAULT '', attempts INTEGER NOT NULL DEFAULT 0,
+  next_try REAL NOT NULL DEFAULT 0
+);
+""",
+}
+
+
+def _migrate(conn, ver: int) -> None:
+    while ver < SCHEMA_VERSION:
+        conn.executescript("BEGIN;" + MIGRATIONS[ver] + f"PRAGMA user_version={ver + 1};COMMIT;")
+        ver += 1
+
+
 def init(path: Path | str) -> None:
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -145,6 +173,8 @@ def init(path: Path | str) -> None:
         if ver == 0:
             conn.executescript(SCHEMA)
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        elif ver < SCHEMA_VERSION:
+            _migrate(conn, ver)
         elif ver > SCHEMA_VERSION:
             raise RuntimeError(f"database schema {ver} is newer than this code")
     finally:

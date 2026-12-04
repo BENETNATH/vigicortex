@@ -107,6 +107,13 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("title")
     g.add_argument("body", help="text, or - to read stdin")
     g.add_argument("--notify", action="store_true")
+    ag = sub.add_parser("agent", help="AI-agent-first alerts").add_subparsers(dest="action", required=True)
+    ag.add_parser("pending", help="findings waiting for your analysis, with the hub's raw-send deadline")
+    g = ag.add_parser("notify", help="send your analysis; the hub adds the facts and delivers it")
+    g.add_argument("title")
+    g.add_argument("body", help="text, or - to read stdin")
+    g.add_argument("--findings", default="", help="comma-separated finding ids this message covers")
+    ag.add_parser("messages", help="recent agent messages and their delivery")
     p = sub.add_parser("enroll-code", help="one-time code to enrol a host (admin)")
     p.add_argument("label", nargs="?", default="")
     p.add_argument("--ttl", type=int, default=15, help="minutes")
@@ -158,6 +165,14 @@ def dispatch(a: argparse.Namespace):
         body = sys.stdin.read() if a.body == "-" else a.body
         return call("POST", "/api/v1/digests", {"title": a.title, "body": body, "kind": "agent",
                                                 "notify": a.notify})
+    if c == "agent":
+        if a.action == "pending":
+            return call("GET", "/api/v1/agent/pending")
+        if a.action == "messages":
+            return call("GET", "/api/v1/agent/messages")
+        ids = [int(x) for x in a.findings.split(",") if x.strip()]
+        body = sys.stdin.read() if a.body == "-" else a.body
+        return call("POST", "/api/v1/agent/notify", {"title": a.title, "body": body, "findings": ids})
     if c == "enroll-code":
         return call("POST", "/api/v1/enroll-codes", {"label": a.label, "ttl_minutes": a.ttl})
     if c == "revoke":

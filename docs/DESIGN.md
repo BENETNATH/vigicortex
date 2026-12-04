@@ -97,6 +97,16 @@ source; SSH success after ≥ 10 failures from the same IP in 24 h → critical;
 templates first seen in the last 24 h, after ≥ 2 days of history); spikes (≥ 50 and ≥ 5× the
 7-day per-cycle average).
 
+## Agent-first alerts
+
+With `VC_AGENT_ALERTS=1`, `findings.alert_since` records when a finding became new, escalated or
+reopened; `notify.dispatch_pending` skips it until `alert_since + grace` and then sends it raw. The
+agent's `POST /api/v1/agent/notify` stores a row in `agent_messages` with a snapshot of the covered
+findings and their severities; `dispatch_agent_messages` delivers it (agent text + facts block from
+the database, priority = max covered severity) and marks the covered findings as notified at the
+snapshot severity only, so an escalation that happened meanwhile is still alerted. See
+[AGENT.md](AGENT.md).
+
 ## Findings lifecycle
 
 `upsert(host, kind, key, severity, …)` returns an event: `new`, `updated`, `escalated` (severity

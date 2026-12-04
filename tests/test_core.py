@@ -251,9 +251,12 @@ def test_notify_dispatch_retries_until_accepted(s, monkeypatch):
         if len(calls) == 1:
             raise OSError("down")
     monkeypatch.setattr(notify, "_post", post)
-    assert notify.dispatch_pending(st) == 0                     # channel failed: nothing marked as notified
-    assert notify.dispatch_pending(st) == 1                     # retried next cycle, only >= high
-    assert notify.dispatch_pending(st) == 0                     # not repeated
+    notify._retry_at.clear()
+    t = time.time()
+    assert notify.dispatch_pending(st, t) == 0                  # channel failed: nothing marked as notified
+    assert notify.dispatch_pending(st, t + 20) == 0             # no hammering: next try after 5 min
+    assert notify.dispatch_pending(st, t + 301) == 1            # retried, only >= high
+    assert notify.dispatch_pending(st, t + 700) == 0            # not repeated
     assert [c["severity"] for c in calls] == ["critical", "critical"]
 
 

@@ -77,7 +77,10 @@ operator → clients (SSH, out of band; from the hub or from your computer throu
 Log lines are attacker-controllable text. Control and bidirectional-override characters are
 stripped, lengths capped, fields carrying client text are named `untrusted_*`, and API responses
 carry an `X-VC-Untrusted` notice. An `agent`-scope token can add notes and digests but can never
-ack, mute, resolve or re-grade a finding: a manipulated agent cannot silence an alert.
+ack, mute, resolve or re-grade a finding: a manipulated agent cannot silence an alert. With
+agent-first alerts, the agent's message is delivered with a facts block it cannot edit, at the
+priority of the most severe finding it covers, and any finding it does not cover within the grace
+period (5 min critical, 15 min otherwise) is sent raw by the hub; agent messages are rate limited.
 
 ### Privilege on the clients (S7)
 

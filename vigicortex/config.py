@@ -80,6 +80,11 @@ class Settings:
     matrix_user: str = ""
     matrix_password: str = ""
     matrix_room: str = ""
+    admin_allow_cidrs: tuple[str, ...] = ()
+    agent_alerts: bool = False
+    agent_grace_min: int = 15
+    agent_grace_critical_min: int = 5
+    agent_max_messages_per_hour: int = 30
     max_body_bytes: int = 4 * 1024 * 1024
     extra: dict = field(default_factory=dict)
 
@@ -150,4 +155,9 @@ def load() -> Settings:
         matrix_user=_env("MATRIX_USER"),
         matrix_password=_env("MATRIX_PASSWORD"),
         matrix_room=_env("MATRIX_ROOM"),
+        admin_allow_cidrs=_csv("ADMIN_ALLOW_CIDRS"),
+        agent_alerts=_env("AGENT_ALERTS", "0").lower() in ("1", "true", "yes", "on"),
+        agent_grace_min=max(1, min(240, _int("AGENT_GRACE_MIN", 15))),
+        agent_grace_critical_min=max(1, min(240, _int("AGENT_GRACE_CRITICAL_MIN", 5))),
+        agent_max_messages_per_hour=max(1, min(1000, _int("AGENT_MAX_MESSAGES_PER_HOUR", 30))),
     )

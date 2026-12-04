@@ -34,8 +34,8 @@ def upsert(conn, host_id, kind: str, key: str, severity: str, title: str,
     if row is None:
         cur = conn.execute(
             "INSERT INTO findings(host_id, kind, key, severity, title, detail, status, "
-            "first_seen, last_seen) VALUES(?,?,?,?,?,?, 'open', ?, ?)",
-            (host_id, kind, key, severity, title, d, now, now))
+            "first_seen, last_seen, alert_since) VALUES(?,?,?,?,?,?, 'open', ?, ?, ?)",
+            (host_id, kind, key, severity, title, d, now, now, now))
         return cur.lastrowid, "new"
     fid, status, old = row["id"], row["status"], row["severity"]
     event = "updated"
@@ -54,8 +54,9 @@ def upsert(conn, host_id, kind: str, key: str, severity: str, title: str,
     conn.execute(
         "UPDATE findings SET kind=?, severity=?, title=?, detail=?, status=?, last_seen=?, "
         "occurrences=occurrences+1, resolved_at=CASE WHEN ?='open' THEN NULL ELSE resolved_at END, "
-        "notified_sev=CASE WHEN ? IN ('reopened') THEN '' ELSE notified_sev END WHERE id=?",
-        (kind, severity, title, d, new_status, now, new_status, event, fid))
+        "notified_sev=CASE WHEN ? IN ('reopened') THEN '' ELSE notified_sev END, "
+        "alert_since=CASE WHEN ? IN ('reopened', 'escalated') THEN ? ELSE alert_since END WHERE id=?",
+        (kind, severity, title, d, new_status, now, new_status, event, event, now, fid))
     return fid, event
 
 
