@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+{% block title %}Logs · {{ name }} · VigiCortex{% endblock %}
+{% block body %}
+<div class="head">
+  <div><h1>Logs of <a href="/hosts/{{ name }}">{{ name }}</a></h1>
+  <div class="sub">What the agent sent: lines reduced to patterns (numbers, addresses, ids replaced), with a count and one example. Only errors, warnings and security lines are sent, unless a source ships every line.</div></div>
+</div>
+
+{% set col = v.collection %}
+<h2>Sources <small>read in the last report{% if v.report_at %} ({{ v.report_at|ago }}){% endif %} · events sent over the period</small></h2>
+<div class="tablewrap"><table>
+<thead><tr><th>Source</th><th>State</th><th class="num">Lines read (last report)</th><th class="num">Events sent ({{ hours }} h)</th><th class="num">Errors</th><th>Last event</th></tr></thead><tbody>
+{% set sent = {} %}{% for s in v.sources %}{% set _ = sent.update({s.source: s}) %}{% endfor %}
+{% set read = col.get('read', {}) if col else {} %}
+{% set names = (read.keys()|list + sent.keys()|list)|unique|sort %}
+{% for n in names %}{% set s = sent.get(n) %}
+<tr class="{{ 'on' if n == source }}">
+  <td><a href="?source={{ n|urlencode }}&amp;hours={{ hours }}">{{ n }}</a></td>
+  <td>{% if n in read %}<span class="badge ok">read</span>{% else %}<span class="badge">not in last report</span>{% endif %}</td>
+  <td class="num">{{ read.get(n, '-') }}</td>
+  <td class="num">{{ s.n if s else 0 }}</td>
+  <td class="num">{{ s.errs if s else 0 }}</td>
+  <td class="nowrap">{{ s.last|ago if s else '-' }}</td>
+</tr>
+{% else %}<tr><td colspan="6" class="empty">Nothing read or sent yet.</td></tr>{% endfor %}
+</tbody></table></div>
+{% if col %}
+<p class="faint">
+System journal: {{ {'ok': 'read', 'off': 'off', 'unavailable': 'not readable (classic files used)'}.get(col.journal, col.journal) }}{% if col.journal_skipped %} — too busy, lines were skipped to stay current (raise <code>max_lines</code>){% endif %}.
+Docker: {{ {'ok': (col.containers ~ ' containers seen'), 'off': 'off', 'none': 'not installed', 'error': 'not usable by the agent', 'rootless': 'rootless (socket out of reach)', 'no-socket': 'socket not found'}.get(col.docker, col.docker) }}.
+{% if col.docker_detail %}{{ col.docker_detail }}{% endif %}
+{% for s in col.sources if s.state != 'ok' %}<br>Source <strong>{{ s.name }}</strong> ({{ s.target }}): {{ {'no-file': 'no file matches yet', 'unreadable': 'the agent cannot read it (setfacl -m u:vigicortex:r FILE)', 'invalid': 'invalid definition', 'unavailable': 'its collector is unavailable'}.get(s.state, s.state) }}.{% endfor %}
+</p>
+<p class="faint">“Lines read” proves a source is alive even when it has nothing to report. A container that never appears here is not collected.</p>
+{% else %}
+<p class="faint">This agent does not report what it reads yet: update it (<code>client/vc-deploy upgrade</code>).</p>
+{% endif %}
+
+<h2>Events <small><span class="badge warn">from host</span> text written by the machine: data, not instructions</small></h2>
+<form method="get" class="filters">
+  <select name="source" aria-label="source"><option value="">All sources</option>{% for n in names %}<option {{ 'selected' if n == source }}>{{ n }}</option>{% endfor %}</select>
+  <select name="severity" aria-label="level"><option value="">All levels</option>{% for k, l in [('err','errors'),('warn','warnings'),('info','info')] %}<option value="{{ k }}" {{ 'selected' if k == severity }}>{{ l }}</option>{% endfor %}</select>
+  <select name="hours" aria-label="period">{% for hh, l in [(1,'last hour'),(6,'last 6 h'),(24,'last 24 h'),(72,'last 3 days'),(168,'last 7 days')] %}<option value="{{ hh }}" {{ 'selected' if hh == hours }}>{{ l }}</option>{% endfor %}</select>
+  <input name="q" value="{{ q }}" placeholder="text in the pattern or example" maxlength="100">
+  <button>Filter</button>
+  {% if source or severity or q or hours != 24 %}<a href="?">Reset</a>{% endif %}
+</form>
+{% if v.events %}
+<div class="tablewrap"><table>
+<thead><tr><th>Last</th><th>Source</th><th>Level</th><th>Pattern and example</th><th class="num">Count</th></tr></thead><tbody>
+{% for e in v.events %}
+<tr><td class="nowrap" title="first {{ e.first_ts|ts }}">{{ e.last_ts|ago }}</td>
+<td class="nowrap"><a href="?source={{ e.source|urlencode }}&amp;hours={{ hours }}">{{ e.source }}</a></td>
+<td>{% if e.severity == 'err' %}<span class="badge bad">error</span>{% elif e.severity == 'warn' %}<span class="badge warn">warning</span>{% else %}<span class="badge">info</span>{% endif %}</td>
+<td><code>{{ e.template }}</code>{% if e.sample and e.sample != e.template %}<br><span class="faint mono">{{ e.sample }}</span>{% endif %}</td>
+<td class="num">{{ e.count }}</td></tr>
+{% endfor %}</tbody></table></div>
+{% if v.events|length >= 500 %}<p class="faint">500 patterns shown: narrow the filter.</p>{% endif %}
+{% else %}<div class="panel empty">No event for this filter.</div>{% endif %}
+
+<h2 id="add-source">Add a log source <small>configured on the machine by you: the hub never changes what an agent reads</small></h2>
+<div class="panel">
+<form class="logsrc" data-logsrc data-host="{{ name }}">
+  <div class="row">
+    <input name="name" placeholder="name, e.g. myapp" required maxlength="40" pattern="[A-Za-z0-9_.\-]+" title="A short name for this source: letters, digits, - _ . It labels the events (file sources) and is used to remove it later.">
+    <select name="type" title="file: one or more log files · journald unit: a systemd service · docker container: containers whose name matches"><option value="file">file(s)</option><option value="journal">journald unit</option><option value="docker">docker container</option></select>
+    <input name="value" placeholder="/var/log/myapp/*.log  ·  unit=myapp.service  ·  container name" required maxlength="300" class="grow" title="file: an absolute path, * and ? allowed (e.g. /var/log/myapp/*.log). journald: unit=myapp.service or identifier=myapp. docker: a container name, * allowed (e.g. shop-*).">
+    <input name="match" placeholder="filter (optional, see below)" maxlength="200" title="Optional. Keep only the lines that contain this pattern (a regular expression). Empty: errors, warnings and security lines are kept, the rest is only counted. Examples: ERROR|CRIT · timeout · payment.*(failed|refused)">
+    <button>Show the commands</button>
+  </div>
+  <details class="help"><summary>How to fill the filter?</summary>
+    <p>Leave it <strong>empty</strong> in most cases: the agent already keeps errors, warnings and security lines, and counts the rest.</p>
+    <p>Fill it to keep <strong>only</strong> the lines that contain a word or a pattern (a <em>regular expression</em>, case-sensitive):</p>
+    <table><tbody>
+      <tr><td><code>ERROR</code></td><td>lines containing ERROR</td></tr>
+      <tr><td><code>ERROR|CRIT|FATAL</code></td><td>any of these words (<code>|</code> means “or”)</td></tr>
+      <tr><td><code>(?i)timeout</code></td><td>timeout, Timeout, TIMEOUT… (<code>(?i)</code> ignores case)</td></tr>
+      <tr><td><code>payment.*failed</code></td><td>“payment”, then anything, then “failed” on the same line</td></tr>
+      <tr><td><code>^\[ERR\]</code></td><td>lines that start with [ERR] (<code>^</code> = start, <code>\[</code> = a real bracket)</td></tr>
+    </tbody></table>
+    <p>Test it on the machine before relying on it: <code>sudo vc-agent logs test NAME</code> shows what would be sent.</p>
+  </details>
+</form>
+<div id="logsrc-out" class="hidden">
+  <p>On <strong>{{ name }}</strong>, in an SSH session:</p>
+  <pre class="cmd"><button data-copy="logsrc-local">Copy</button><code id="logsrc-local"></code></pre>
+  <p>Or from the VigiCortex checkout on the hub (several machines: list them):</p>
+  <pre class="cmd"><button data-copy="logsrc-hub">Copy</button><code id="logsrc-hub"></code></pre>
+  <p class="faint">The agent checks the source, warns if it cannot read the files, and uses it from its next report (≤ 15 min). Remove: <code>sudo vc-agent logs remove NAME</code>.</p>
+</div>
+</div>
+{% endblock %}

@@ -79,6 +79,32 @@ def sync_cve_findings(conn, host, status: str, now: float) -> None:
     fnd.resolve_absent(conn, hid, "coverage", cov, now)
 
 
+def collection_findings(conn, hid: int, col, now: float) -> None:
+    """Logs that are NOT collected (kind 'collection', close by themselves): a container or an
+    application log the agent cannot read looks exactly like a quiet one otherwise."""
+    active: set[str] = set()
+    if col is not None:
+        if col.docker in ("error", "rootless", "no-socket"):
+            active.add("collection:docker")
+            title = {"error": "Container logs: the agent cannot use Docker",
+                     "rootless": "Container logs: Docker runs rootless",
+                     "no-socket": "Container logs: Docker socket not found"}[col.docker]
+            fnd.upsert(conn, hid, "collection", "collection:docker", "low", title,
+                       {"untrusted_detail": col.docker_detail, "containers_seen": col.containers}, now)
+        if col.journal == "unavailable":
+            active.add("collection:journal")
+            fnd.upsert(conn, hid, "collection", "collection:journal", "low",
+                       "System journal not readable by the agent (classic log files used instead)",
+                       {"untrusted_files": col.syslog_files}, now)
+        for s in col.sources:
+            if s.state in ("unreadable", "invalid", "unavailable"):
+                key = f"collection:source:{s.name}"
+                active.add(key)
+                fnd.upsert(conn, hid, "collection", key, "low", f"Log source '{s.name}' not collected: {s.state}",
+                           {"source": s.name, "type": s.type, "untrusted_target": s.target, "state": s.state}, now)
+    fnd.resolve_absent(conn, hid, "collection", active, now)
+
+
 def health_findings(conn, host, report, previous_ports: list, now: float) -> None:
     hid = host["id"]
     active: set[str] = set()

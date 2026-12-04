@@ -120,6 +120,50 @@ class LogEvent(_M):
         return out
 
 
+class SourceStatus(_M):
+    name: str = Field(max_length=40, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+    type: Literal["file", "journal", "docker"]
+    target: str = Field("", max_length=200)
+    state: Literal["ok", "no-file", "unreadable", "invalid", "unavailable"] = "ok"
+
+    @field_validator("target")
+    @classmethod
+    def _t(cls, v: str) -> str:
+        return clean_text(v, 200)
+
+
+class Collection(_M):
+    """What the agent could read in this run (sent by agents >= 2.0 with log-collection status)."""
+    journal: Literal["ok", "off", "unavailable"] = "ok"
+    journal_skipped: bool = False
+    syslog_files: list[str] = Field(default_factory=list, max_length=10)
+    docker: Literal["ok", "off", "none", "error", "rootless", "no-socket"] = "none"
+    docker_detail: str = Field("", max_length=200)
+    containers: int = Field(0, ge=0, le=10000)
+    sources: list[SourceStatus] = Field(default_factory=list, max_length=50)
+    read: dict[str, int] = Field(default_factory=dict)
+
+    @field_validator("syslog_files")
+    @classmethod
+    def _f(cls, v: list[str]) -> list[str]:
+        return [clean_text(x, 100) for x in v]
+
+    @field_validator("docker_detail")
+    @classmethod
+    def _d(cls, v: str) -> str:
+        return clean_text(v, 200)
+
+    @field_validator("read")
+    @classmethod
+    def _r(cls, v: dict[str, int]) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for k, n in list(v.items())[:200]:
+            k = clean_text(str(k), 64)
+            if k and isinstance(n, int) and 0 <= n <= 10 ** 9:
+                out[k] = n
+        return out
+
+
 class Report(_M):
     client_version: str = Field("", max_length=32, pattern=r"^[A-Za-z0-9._+-]*$")
     hostname: str = Field("", max_length=63, pattern=r"^([A-Za-z0-9][A-Za-z0-9._-]*)?$")
@@ -133,6 +177,7 @@ class Report(_M):
     containers: list[Container] = Field(default_factory=list, max_length=200)
     logs: list[LogEvent] = Field(default_factory=list, max_length=MAX_EVENTS)
     hygiene: list[str] = Field(default_factory=list, max_length=20)
+    collection: Collection | None = None
 
     @field_validator("hygiene")
     @classmethod

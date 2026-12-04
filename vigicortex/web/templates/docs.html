@@ -41,8 +41,11 @@ client/vc-deploy install   --hosts-file hosts.txt --ask-pass</pre>
 client/vc-deploy upgrade --ask-pass             # agents: every host enrolled in the hub (from the checkout on the hub)</pre>
 <p>With no host given, <code>vc-deploy upgrade|check|status|run</code> target every enrolled host. A hosts file is only needed to install new machines.</p>
 
+<h3>See a machine's logs, check its sources</h3>
+<p>Host page → <em>open the logs of this machine</em>: every source with the lines the agent <strong>read</strong> in its last report (a quiet but working source still shows there; a container that never appears is not collected), then the events it sent, filterable by source, level, period and text.</p>
+
 <h3>Add a log source</h3>
-<p>Portal → a host page → <em>Add a log source</em> writes the commands. On the machine: <code>sudo vc-agent logs add --spec 'myapp:file:/var/log/myapp/*.log'</code> then <code>sudo vc-agent logs test myapp</code>. From the hub, on one or many machines: <code>client/vc-deploy logs HOST… --ask-pass --log 'myapp:file:/var/log/myapp/*.log[:regex]'</code> (<code>--remove-log NAME</code>; no option: list). Types: <code>file</code> (path, wildcards allowed), <code>journal</code> (<code>unit=x.service</code> or <code>identifier=x</code>), <code>docker</code> (container name pattern). The agent warns if it cannot read the files. The hub never changes what an agent reads.</p>
+<p>Logs page of the machine → <em>Add a log source</em> writes the commands (the filter field has examples). On the machine: <code>sudo vc-agent logs add --spec 'myapp:file:/var/log/myapp/*.log'</code> then <code>sudo vc-agent logs test myapp</code>. From the hub, on one or many machines: <code>client/vc-deploy logs HOST… --ask-pass --log 'myapp:file:/var/log/myapp/*.log[:regex]'</code> (<code>--remove-log NAME</code>; no option: list). Types: <code>file</code> (path, wildcards allowed), <code>journal</code> (<code>unit=x.service</code> or <code>identifier=x</code>), <code>docker</code> (container name pattern). The agent warns if it cannot read the files. The hub never changes what an agent reads.</p>
 
 <h3>Remove a machine</h3>
 <ol>
@@ -87,6 +90,7 @@ sudo systemctl start vigicortex-hub</pre>
 <tr><td>ports</td><td>a new listening port</td><td>by itself</td></tr>
 <tr><td>security</td><td>a host token used from another machine (stolen token?)</td><td>by hand</td></tr>
 <tr><td>watch</td><td>a standing query matched</td><td>by itself</td></tr>
+<tr><td>collection</td><td>logs NOT collected: Docker not usable by the agent (or rootless), journal not readable, a custom source unreadable</td><td>by itself, once fixed</td></tr>
 <tr><td>coverage</td><td>unsupported OS or feed not loaded: CVEs are <em>not assessed</em>, not “clean”</td><td>by itself</td></tr>
 <tr><td>hub</td><td>the hub's own problems (disk, feeds, backups, TLS expiry, no channel, silent AI agent)</td><td>by itself, or by hand</td></tr>
 </tbody></table></div>

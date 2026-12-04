@@ -213,6 +213,11 @@ réinstaller quand même).
 * **Documentation** (menu) : les procédures, toutes les commandes, l'emplacement des fichiers et
   les principaux réglages ; pour les admins, les valeurs réelles de ce hub (chemins, ports,
   listes d'accès, canaux).
+* **Logs d'une machine** (page de la machine, *open the logs*) : chaque source avec le nombre de
+  lignes **lues** au dernier rapport (une source silencieuse mais vivante y apparaît ; un conteneur
+  absent n'est pas collecté), puis les événements envoyés, filtrables par source, niveau, période
+  et texte. Une alerte « collection » signale ce qui n'est pas collecté (Docker inaccessible ou
+  rootless, fichier illisible).
 * **Flotte** : adresse de chaque machine (celle d'où le hub a reçu le dernier rapport), état,
   système, alertes, mises à jour de sécurité, disque, mémoire, charge.
 

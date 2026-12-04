@@ -159,3 +159,9 @@ section.doc h3{font-size:14.5px;margin:1.2rem 0 .4rem}
 section.doc p,section.doc li{max-width:900px}
 section.doc pre{margin:.4rem 0 .8rem}
 section.doc td:first-child{white-space:nowrap;width:1%}
+h3.sub3{font-size:13.5px;margin:1rem 0 .4rem;font-weight:600}
+details.help{margin-top:.7rem;font-size:13px}
+details.help summary{cursor:pointer;color:var(--accent)}
+details.help table{width:auto;margin:.4rem 0}
+details.help td{padding:.25rem .8rem .25rem 0;border:0}
+tr.on td{background:var(--accent-bg)}

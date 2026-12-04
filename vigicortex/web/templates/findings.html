@@ -6,7 +6,7 @@
   <select name="status" aria-label="status">{% for v, l in [('open','Open'),('active','Open, acknowledged or muted'),('acked','Acknowledged'),('muted','Muted'),('resolved','Resolved'),('','Any status')] %}<option value="{{ v }}" {{ 'selected' if v == status }}>{{ l }}</option>{% endfor %}</select>
   <select name="min_severity" aria-label="minimum severity">{% for s in ['info','low','medium','high','critical'] %}<option value="{{ s }}" {{ 'selected' if s == min_severity }}>{{ s }} and above</option>{% endfor %}</select>
   <select name="host" aria-label="host"><option value="">All hosts</option>{% for hn in hosts %}<option {{ 'selected' if hn == host }}>{{ hn }}</option>{% endfor %}</select>
-  <select name="kind" aria-label="kind"><option value="">All kinds</option>{% for k, l in [('cve','Vulnerabilities'),('log','Logs'),('health','Health'),('ports','Ports'),('security','Security'),('watch','Watches'),('coverage','Coverage'),('host','Host'),('hygiene','Hygiene'),('hub','Hub')] %}<option value="{{ k }}" {{ 'selected' if k == kind }}>{{ l }}</option>{% endfor %}</select>
+  <select name="kind" aria-label="kind"><option value="">All kinds</option>{% for k, l in [('cve','Vulnerabilities'),('log','Logs'),('health','Health'),('ports','Ports'),('security','Security'),('watch','Watches'),('coverage','Coverage'),('collection','Log collection'),('host','Host'),('hygiene','Hygiene'),('hub','Hub')] %}<option value="{{ k }}" {{ 'selected' if k == kind }}>{{ l }}</option>{% endfor %}</select>
   <noscript><button>Filter</button></noscript>
   {% if host or kind or status != 'open' or min_severity != 'low' %}<a href="/findings">Reset</a>{% endif %}
 </form>

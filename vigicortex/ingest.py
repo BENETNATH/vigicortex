@@ -24,8 +24,10 @@ def enroll(conn, code: str, hostname: str, machine: str, client_version: str,
     row = conn.execute("SELECT * FROM enroll_codes WHERE code_hash=?", (code_hash,)).fetchone()
     if row is None or row["used_at"] is not None or row["expires_at"] < now:
         raise IngestError(403, "invalid or expired enrollment code")
-    if row["label"] and row["label"] != hostname:
-        raise IngestError(403, "enrollment code is bound to another host name")
+    # the code is bound to the name typed when it was created: short name, case-insensitive
+    if row["label"] and row["label"].split(".")[0].lower() != (hostname or "").lower():
+        raise IngestError(403, f"this enrollment code is for host '{row['label']}' but this machine is named "
+                               f"'{hostname}' (hostname -s): create a code for '{hostname}' (the code was not used)")
     if conn.execute("SELECT 1 FROM hosts WHERE name=? AND status='active'", (hostname,)).fetchone():
         raise IngestError(409, "a host with this name is already enrolled; revoke it first")
     cur = conn.execute("UPDATE enroll_codes SET used_at=?, used_by=? WHERE code_hash=? AND used_at IS NULL",
@@ -76,15 +78,16 @@ def handle_report(conn, host, report: Report, ip: str, settings, now: float | No
     previous_ports = json.loads(prev["ports"]) if prev else []
     m = report.metrics
     conn.execute(
-        "INSERT INTO host_state(host_id, updated_at, metrics, disks, containers, ports, hygiene) "
-        "VALUES(?,?,?,?,?,?,?) ON CONFLICT(host_id) DO UPDATE SET updated_at=excluded.updated_at, "
+        "INSERT INTO host_state(host_id, updated_at, metrics, disks, containers, ports, hygiene, collection) "
+        "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(host_id) DO UPDATE SET updated_at=excluded.updated_at, "
         "metrics=excluded.metrics, disks=excluded.disks, containers=excluded.containers, "
-        "ports=excluded.ports, hygiene=excluded.hygiene",
+        "ports=excluded.ports, hygiene=excluded.hygiene, collection=excluded.collection",
         (hid, now, json.dumps(m.model_dump() if m else {}),
          json.dumps([d.model_dump() for d in report.disks]),
          json.dumps([c.model_dump() for c in report.containers]),
          json.dumps([p.model_dump() for p in report.ports]),
-         json.dumps(report.hygiene)))
+         json.dumps(report.hygiene),
+         json.dumps(report.collection.model_dump() if report.collection else {})))
     if m:
         worst = max((d.used_pct for d in report.disks), default=None)
         conn.execute("INSERT INTO metrics_hist(host_id, ts, load1, mem_pct, disk_pct) VALUES(?,?,?,?,?)",
@@ -93,6 +96,7 @@ def handle_report(conn, host, report: Report, ip: str, settings, now: float | No
         logs.store_events(conn, hid, report.logs, now)
     logs.evaluate(conn, hid, now, settings.log_rules_off)
     analysis.health_findings(conn, fresh, report, previous_ports, now)
+    analysis.collection_findings(conn, hid, report.collection, now)
     if inventory_changed:
         status = store.rematch_host(conn, fresh, settings.debian_suites, settings.ubuntu_codenames)["status"]
         analysis.sync_cve_findings(conn, fresh, status, now)

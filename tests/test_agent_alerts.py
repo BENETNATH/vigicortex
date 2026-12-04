@@ -199,7 +199,8 @@ def test_schema_migration_from_v1(tmp_path):
     db = tmp_path / "old.db"
     dbm.init(db)
     con = sqlite3.connect(db)
-    con.executescript("DROP TABLE mfa_challenges; DROP TABLE sessions; DROP TABLE users; "
+    con.executescript("ALTER TABLE host_state DROP COLUMN collection; "
+                      "DROP TABLE mfa_challenges; DROP TABLE sessions; DROP TABLE users; "
                       "DROP TABLE agent_messages; ALTER TABLE findings DROP COLUMN alert_since; "
                       "INSERT INTO findings(host_id, kind, key, severity, title, first_seen, last_seen) "
                       "VALUES(NULL,'hub','hub:x','high','t',100,200); PRAGMA user_version=1;")

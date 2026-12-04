@@ -6,7 +6,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA = """
 CREATE TABLE hosts(
@@ -167,6 +167,10 @@ CREATE INDEX mfa_challenges_user ON mfa_challenges(user_id);
 """
 
 
+_V5_COLLECTION = """ALTER TABLE host_state ADD COLUMN collection TEXT NOT NULL DEFAULT '{}';
+"""
+
+
 def connect(path: Path | str) -> sqlite3.Connection:
     conn = sqlite3.connect(str(path), timeout=30, isolation_level=None)
     conn.row_factory = sqlite3.Row
@@ -206,6 +210,8 @@ CREATE INDEX sessions_user ON sessions(user_id);
 """,
     # 3 -> 4: two-factor authentication (authenticator app or e-mailed code)
     3: _V4_MFA,
+    # 4 -> 5: what each agent could read (log collection status)
+    4: _V5_COLLECTION,
 }
 
 
@@ -222,7 +228,7 @@ def init(path: Path | str) -> None:
     try:
         ver = conn.execute("PRAGMA user_version").fetchone()[0]
         if ver == 0:
-            conn.executescript(SCHEMA + _V4_MFA)
+            conn.executescript(SCHEMA + _V4_MFA + _V5_COLLECTION)
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         elif ver < SCHEMA_VERSION:
             _migrate(conn, ver)

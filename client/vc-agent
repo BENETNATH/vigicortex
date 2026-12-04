@@ -526,12 +526,16 @@ class Reducer:
     def __init__(self, cap: int = MAX_EVENTS):
         self.cap = cap
         self.ev = {}
+        self.read = Counter()   # lines READ per source this run (shipped or not): proves a source is alive
 
     def add(self, src: str, sev: str, msg: str, ts: float, force: bool = False,
             all_lines: bool = False) -> None:
         msg = msg.replace("\x00", "")
         if not msg.strip():
             return
+        rk = SRCNAME_RE.sub("_", src)[:64] or "unknown"
+        if rk in self.read or len(self.read) < 200:
+            self.read[rk] += 1
         probe = bool(WEB_PROBE.search(msg))
         access = None if probe else ACCESS_LINE.search(msg)
         if access:
@@ -629,6 +633,7 @@ class JournalSource:
             except OSError:
                 pass
             p.wait()
+        self.truncated = truncated
         if truncated:
             # More new lines than one run may read: jump to the end instead of falling further
             # behind every run (a lagging agent reports hours-old events as if they were new).
@@ -890,8 +895,57 @@ def read_docker(api: DockerAPI, state: dict, reducer: Reducer, excludes: list, c
 
 # --------------------------------------------------------------------------- report
 
-def collect_logs(cp, state: dict, journal_works: bool, dry: bool = False) -> tuple:
-    """Run every log source. Returns (events, containers, new_cursors)."""
+def _dockerd_running() -> str:
+    """'rootless' / 'rootful' / '' from the process list (works without any Docker access)."""
+    kind = ""
+    for comm in glob.glob("/proc/[0-9]*/comm")[:5000]:
+        try:
+            with open(comm) as f:
+                c = f.read().strip()
+        except OSError:
+            continue
+        if c == "rootlesskit":
+            return "rootless"
+        if c == "dockerd":
+            kind = "rootful"
+    return kind
+
+
+def collection_status(cp, use_journal: bool, jsrc, docker_state: str, docker_detail: str,
+                      containers: list, custom: list, red, syslog_paths: list) -> dict:
+    """What the agent could read this run, sent with the report: the hub shows it per host and
+    flags what is NOT collected (a silent source and a broken one look the same otherwise)."""
+    sec = cp["collect"]
+    sources = []
+    for s in custom[:50]:
+        target = s["path"] or s["unit"] or s["identifier"] or s["container"]
+        state = "ok"
+        if s["error"]:
+            state = "invalid"
+        elif s["type"] == "file":
+            files = sorted(glob.glob(s["path"]))[:50]
+            if not files:
+                state = "no-file"
+            elif not all(os.access(p, os.R_OK) for p in files):
+                state = "unreadable"
+        elif s["type"] == "journal" and not use_journal:
+            state = "unavailable"
+        elif s["type"] == "docker" and docker_state != "ok":
+            state = "unavailable"
+        sources.append({"name": s["name"], "type": s["type"], "target": target[:200], "state": state})
+    return {
+        "journal": "off" if sec.get("journal", "auto") == "off" else ("ok" if use_journal else "unavailable"),
+        "journal_skipped": bool(getattr(jsrc, "truncated", False)),
+        "syslog_files": syslog_paths[:10],
+        "docker": docker_state, "docker_detail": docker_detail[:200],
+        "containers": len(containers),
+        "sources": sources,
+        "read": dict(red.read.most_common(200)),
+    }
+
+
+def collect_logs(cp, state: dict, journal_works: bool, dry: bool = False, status: dict = None) -> tuple:
+    """Run every log source. Returns (events, containers, new_cursors); fills `status` if given."""
     sec = cp["collect"]
     max_lines = max(100, min(500000, int(sec.get("max_lines", "100000") or 100000)))
     red = Reducer()
@@ -903,19 +957,34 @@ def collect_logs(cp, state: dict, journal_works: bool, dry: bool = False) -> tup
     if use_journal:
         cur["journal"]["system"] = jsrc.read(cur["journal"].get("system"), red, max_lines, {})
     files_mode = sec.get("syslog_files", "auto")
+    paths = []
     if files_mode == "on" or (files_mode == "auto" and not use_journal):
         paths = [p for p in ("/var/log/auth.log", "/var/log/syslog", "/var/log/kern.log",
                              "/var/log/messages", "/var/log/secure") if os.path.exists(p)]
         cur["files"] = FileSource().read(cur["files"], paths, red, max_lines, syslog_format=True)
     containers = []
     target = docker_target(sec.get("docker", "auto"))
+    d_state, d_detail = "off", ""
     if target:
         try:
             api = DockerAPI(target)
             excl = [g.strip() for g in sec.get("exclude_containers", "").split(",") if g.strip()]
             containers, cur["docker"] = read_docker(api, state, red, excl, custom, max_lines, use_journal)
+            d_state = "ok"
         except (OSError, ValueError, http.client.HTTPException) as e:
             log("docker unavailable: %s" % e)
+            d_state = "error"
+            d_detail = ("the agent may not use the Docker socket (on purpose: that is root access). Container "
+                        "logs still arrive with the journald log driver, or give a read-only socket proxy "
+                        "(--docker-endpoint)" if isinstance(e, PermissionError) else str(e))
+    elif sec.get("docker", "auto") != "off":
+        kind = _dockerd_running()
+        d_state = {"rootless": "rootless", "rootful": "no-socket"}.get(kind, "none")
+        if kind == "rootless":
+            d_detail = ("Docker runs rootless: its socket is out of the agent's reach. Container logs arrive "
+                        "when the containers use the journald log driver")
+        elif kind:
+            d_detail = "dockerd runs but /var/run/docker.sock is missing: set [collect] docker = <socket or URL>"
     for s in custom:
         if s["error"]:
             continue
@@ -930,6 +999,8 @@ def collect_logs(cp, state: dict, journal_works: bool, dry: bool = False) -> tup
                                             s["all"], s["match"], s["label"])
     # bounded state: forget cursors of files that no longer exist
     cur["files"] = {p: c for p, c in cur["files"].items() if os.path.exists(p)}
+    if status is not None:
+        status.update(collection_status(cp, use_journal, jsrc, d_state, d_detail, containers, custom, red, paths))
     return red.events(), containers, cur
 
 
@@ -940,13 +1011,15 @@ def build_report(cp, state: dict, want_full: bool = False) -> tuple:
     send_full = (want_full or state.get("inv_hash") != inv_hash
                  or now() - float(state.get("inv_sent", 0)) > FULL_INVENTORY_EVERY)
     journal_works = True
-    events, containers, cursors = collect_logs(cp, state, journal_works)
+    collection = {}
+    events, containers, cursors = collect_logs(cp, state, journal_works, status=collection)
     rep = {
         "client_version": VERSION, "hostname": hostname(), "machine": machine_hash(),
         "os": collect_os(), "inventory_hash": inv_hash,
         "metrics": collect_metrics(), "disks": collect_disks(),
         "ports": collect_ports() if cp["collect"].get("ports", "on") != "off" else [],
         "containers": containers, "logs": events, "hygiene": self_checks(cp, state),
+        "collection": collection,
     }
     if send_full:
         rep["packages"] = pkgs

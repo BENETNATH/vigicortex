@@ -374,3 +374,52 @@ def test_fleet_shows_the_address_seen_by_the_hub(hub):
     c = TestClient(app_admin.create_app(hub))
     assert c.get("/api/v1/hosts", headers=basic()).json()["hosts"][0]["ip"] == "192.0.2.33"
     assert "192.0.2.33" in c.get("/", headers=basic()).text
+
+
+def test_host_logs_page_lists_sources_and_filters(hub):
+    import json as _j
+    from vigicortex import logs
+    from vigicortex.models import LogEvent
+    enroll(hub, "vm1", bash("4.2-1"))
+    now = time.time()
+    with dbm.session(hub.db_path) as c:
+        hid = c.execute("SELECT id FROM hosts WHERE name='vm1'").fetchone()[0]
+        logs.store_events(c, hid, [
+            LogEvent(src="docker:shop", tpl="ERROR payment <n> refused", n=3, sev="err", sample="ERROR payment 42 refused",
+                     first=now - 60, last=now - 30),
+            LogEvent(src="sshd", tpl="Failed password for <u> from <ip> port <n> ssh2", n=2, sev="warn")], now)
+        c.execute("INSERT INTO host_state(host_id, updated_at, collection) VALUES(?,?,?) ON CONFLICT(host_id) "
+                  "DO UPDATE SET collection=excluded.collection",
+                  (hid, now, _j.dumps({"journal": "ok", "docker": "error", "docker_detail": "permission <b>",
+                                       "containers": 0, "read": {"docker:shop": 1200, "docker:quiet": 50, "sshd": 9},
+                                       "sources": [{"name": "app", "type": "file", "target": "/var/log/app/*.log",
+                                                    "state": "unreadable"}]})))
+    c = TestClient(app_admin.create_app(hub))
+    page = c.get("/hosts/vm1/logs", headers=basic()).text
+    assert "docker:quiet" in page and "1200" in page and "payment 42 refused" in page
+    assert "permission &lt;b&gt;" in page and "setfacl" in page and "How to fill the filter?" in page
+    page = c.get("/hosts/vm1/logs?source=sshd", headers=basic()).text
+    assert "Failed password" in page and "payment" not in page.split("<h2>Events")[1].split("Add a log source")[0]
+    page = c.get("/hosts/vm1/logs?q=refused&severity=err", headers=basic()).text
+    assert "payment" in page.split("<h2>Events")[1]
+    assert c.get("/hosts/nope/logs", headers=basic()).status_code == 200      # not-found page
+    assert "open the logs of this machine" in c.get("/hosts/vm1", headers=basic()).text
+
+
+def test_enrollment_name_check_is_clear_and_tolerant(hub):
+    ing = TestClient(app_ingest.create_app(hub))
+
+    def code_for(label):
+        code = security.new_enroll_code()
+        with dbm.session(hub.db_path) as c:
+            c.execute("INSERT INTO enroll_codes(code_hash, label, created_at, expires_at) VALUES(?,?,?,?)",
+                      (security.hash_secret(security.normalize_code(code)), label, time.time(), time.time() + 600))
+        return code
+    code = code_for("web-02")
+    r = ing.post("/api/v1/enroll", json={"code": code, "hostname": "web-2", "machine": "b" * 64})
+    assert r.status_code == 403 and "for host 'web-02'" in r.text and "named 'web-2'" in r.text
+    # the refused code is still usable by the right machine
+    assert ing.post("/api/v1/enroll", json={"code": code, "hostname": "web-02", "machine": "b" * 64}).status_code == 200
+    # typed with capitals or as a full name: same machine
+    assert ing.post("/api/v1/enroll", json={"code": code_for("DB-01.example.org"), "hostname": "db-01",
+                                            "machine": "c" * 64}).status_code == 200

@@ -945,6 +945,17 @@ def create_app(settings: Settings) -> FastAPI:
             return page(request, "notfound.html", me, what="host", nav="fleet")
         return page(request, "host.html", me, h=d, q=q[:64], nav="fleet")
 
+    @app.get("/hosts/{name}/logs", response_class=HTMLResponse)
+    async def host_logs_page(request: Request, name: str, source: str = "", severity: str = "",
+                             q: str = "", hours: int = 24):
+        me = await authenticate(request, "read")
+        hours = hours if hours in (1, 6, 24, 72, 168) else 24
+        v = await rd(_host_logs_view, name, source[:64], severity[:5], q.strip()[:100], hours)
+        if v is None:
+            return page(request, "notfound.html", me, what="host", nav="fleet")
+        return page(request, "host_logs.html", me, name=name, v=v, source=source[:64], severity=severity[:5],
+                    q=q.strip()[:100], hours=hours, nav="fleet")
+
     @app.get("/findings", response_class=HTMLResponse)
     async def findings_page(request: Request, status: str = "open", min_severity: str = "low",
                             host: str = "", kind: str = ""):
@@ -1202,7 +1213,40 @@ def _host_detail(c, name: str, settings, q: str = ""):
             "ORDER BY CASE f.severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END DESC, "
             "f.last_seen DESC", (h["name"], hid))],
         "pending_updates": pend, "packages": pk, "package_total": npk, "untrusted_log_templates": tpl,
+        "collection": json.loads(s["collection"]) if s and "collection" in s.keys() else {},
     }
+
+
+def _host_logs_view(c, name: str, source: str, severity: str, q: str, hours: int):
+    """Reduced log events of a host (what the agent shipped: patterns, never raw logs), filtered,
+    plus every source seen in the period and what the agent read in its last report."""
+    h = c.execute("SELECT id FROM hosts WHERE name=?", (name,)).fetchone()
+    if not h:
+        return None
+    since = time.time() - hours * 3600
+    sources = [dict(r) for r in c.execute(
+        "SELECT source, SUM(count) n, MAX(COALESCE(last_ts, ts)) last, "
+        "SUM(CASE WHEN severity='err' THEN count ELSE 0 END) errs FROM log_events "
+        "WHERE host_id=? AND ts>=? GROUP BY source ORDER BY n DESC LIMIT 300", (h["id"], since))]
+    sql = ("SELECT source, template, severity, SUM(count) count, MIN(COALESCE(first_ts, ts)) first_ts, "
+           "MAX(COALESCE(last_ts, ts)) last_ts, MAX(sample) sample FROM log_events WHERE host_id=? AND ts>=?")
+    args: list = [h["id"], since]
+    if source:
+        sql += " AND source=?"
+        args.append(source)
+    if severity in ("err", "warn", "info"):
+        sql += " AND severity=?"
+        args.append(severity)
+    if q:
+        sql += " AND (template LIKE ? ESCAPE '\\' OR sample LIKE ? ESCAPE '\\')"
+        like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        args += [like, like]
+    sql += " GROUP BY tpl_hash ORDER BY last_ts DESC LIMIT 500"
+    events = [dict(r) for r in c.execute(sql, args)]
+    st = c.execute("SELECT collection, updated_at FROM host_state WHERE host_id=?", (h["id"],)).fetchone()
+    col = json.loads(st["collection"]) if st and "collection" in st.keys() else {}
+    return {"sources": sources, "events": events, "collection": col,
+            "report_at": st["updated_at"] if st else None}
 
 
 def _host_logs(c, name: str, hours: int, limit: int):

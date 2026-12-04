@@ -10,7 +10,7 @@
 <div class="grid2">
 <div class="panel">
 <form data-enroll class="stack">
-  <label for="label">Host name <span class="faint">(the output of <code>hostname -s</code> on that machine)</span></label>
+  <label for="label">Host name <span class="faint">(exactly what <code>hostname -s</code> prints on that machine: the code only works there)</span></label>
   <input id="label" name="label" required maxlength="63" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" placeholder="web-01">
   <label for="ttl">Code valid for</label>
   <select id="ttl" name="ttl_minutes"><option value="15">15 minutes</option><option value="60">1 hour</option><option value="1440">24 hours</option></select>
