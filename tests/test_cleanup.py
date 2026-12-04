@@ -206,3 +206,22 @@ def test_client_role_on_the_v1_hub_never_touches_the_hub(box):
     r = run(env, "--apply", "--yes")
     assert r.returncode == 0 and not (root / "opt/vigicortex").exists()
     assert list((root / "root").glob("vigicortex-v1-backup-*.tar.gz"))
+
+
+def test_hub_notification_settings_are_mapped_and_archived(box):
+    root, env, log = box
+    (root / "opt/vigicortex/hub/alert.env").write_text(
+        "# synced\nEMAIL_SMTP_HOST='smtp.example.org'\nEMAIL_SMTP_PORT='465'\nEMAIL_ADDRESS='bot@example.org'\n"
+        "EMAIL_PASSWORD='s3cr;et'\nVIGICORTEX_ALERT_TO='me@example.org'\nVIGICORTEX_CRITICAL_TO=''\n"
+        "MATRIX_URL='https://matrix.example.org'\nMATRIX_ROOM='#a:example.org'\nNTFY_URL=''\n")
+    (root / "opt/vigicortex/hub/admin-secret.env").write_text("X=1\n")
+    dry = run(env)
+    out = dry.stdout
+    assert "EMAIL_SMTP_HOST -> VC_SMTP_HOST" in out and "VIGICORTEX_ALERT_TO -> VC_SMTP_TO" in out
+    assert "MATRIX_URL -> VC_MATRIX_URL" in out and "CRITICAL_TO" not in out and "NTFY_URL" not in out
+    assert "s3cr" not in out and "smtp.example.org" not in out           # names only, never values
+    assert run(env, "--apply", "--yes").returncode == 0
+    arch = next((root / "root").glob("vigicortex-v1-backup-*.tar.gz"))
+    with tarfile.open(arch) as t:
+        names = t.getnames()
+        assert any(n.endswith("hub/alert.env") for n in names) and any(n.endswith("admin-secret.env") for n in names)

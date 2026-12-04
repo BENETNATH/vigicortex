@@ -105,6 +105,21 @@ def cmd_check(a) -> int:
     return 0
 
 
+def cmd_notify_test(args) -> int:
+    from . import notify
+    s = config.load()
+    chans = notify.channels(s)
+    if not chans:
+        print("no notification channel configured (see VC_SMTP_*, VC_NTFY_*, VC_MATRIX_*, VC_WEBHOOK_*)")
+        return 1
+    ok = notify.deliver(s, "VigiCortex test notification",
+                        "If you read this, this channel works.", "critical",
+                        {"title": "VigiCortex test notification", "severity": "critical", "test": True})
+    for ch in chans:
+        print("%-8s %s" % (ch, "OK" if ch in ok else "FAILED (see journalctl -u vigicortex-hub or run again)"))
+    return 0 if len(ok) == len(chans) else 1
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="vigicortex-hub")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -128,6 +143,8 @@ def main(argv=None) -> int:
     sd.add_argument("--no-send", action="store_true")
     sd.set_defaults(fn=cmd_daily)
     sub.add_parser("check").set_defaults(fn=cmd_check)
+    sub.add_parser("notify-test", help="send a test message on every configured channel").set_defaults(
+        fn=cmd_notify_test)
     a = p.parse_args(argv)
     return a.fn(a)
 

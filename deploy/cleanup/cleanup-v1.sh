@@ -136,13 +136,15 @@ step_hub() {
   else
     say "  (docker not available: skipped)"
   fi
-  if (( BACKUP && ! KEEP_DATA )) && [[ -d "$OPT/hub/data" || -d "$ETC" ]]; then
-    local b stamp
+  v1_notify_hint
+  if (( BACKUP && ! KEEP_DATA )) && [[ -d "$OPT/hub/data" || -d "$ETC" || -n "$(ls "$OPT"/hub/*.env 2>/dev/null)" ]]; then
+    local b stamp f
     stamp="$(date +%F)"
     b="$ROOT/root/vigicortex-v1-backup-$stamp.tar.gz"
     local -a what=()
     [[ -d "$OPT/hub/data" ]] && what+=("${OPT#"$ROOT"/}/hub/data")
     [[ -d "$ETC" ]] && what+=("${ETC#"$ROOT"/}")
+    for f in "$OPT"/hub/*.env; do [[ -f "$f" ]] && what+=("${f#"$ROOT"/}"); done   # alert.env: your notification settings
     act "archive v1 hub data and config to $b (mode 600; delete it once v2 is validated)"
     if (( APPLY )); then
       mkdir -p "$(dirname "$b")"
@@ -150,6 +152,35 @@ step_hub() {
     fi
   fi
   if (( KEEP_DATA )); then say "  keeping $OPT/hub/data (--keep-data)"; fi
+  return 0
+}
+
+v1_notify_hint() {
+  # v1 kept the hub's notification settings in /opt/vigicortex/hub/alert.env (synced from operator.env).
+  # Print which ones are set (names only, never values) and their v2 names in hub.env.
+  local f="$OPT/hub/alert.env" k v any=0
+  [[ -f "$f" ]] || return 0
+  say "  v1 notification settings found in ${f#"$ROOT"} (values are in the backup archive):"
+  while IFS='=' read -r k v; do
+    [[ "$k" =~ ^[A-Z_]+$ ]] || continue
+    v="${v#\'}"; v="${v%\'}"; v="${v#\"}"; v="${v%\"}"
+    [[ -n "$v" ]] || continue
+    any=1
+    case "$k" in
+      EMAIL_SMTP_HOST) say "    $k -> VC_SMTP_HOST" ;;
+      EMAIL_SMTP_PORT) say "    $k -> VC_SMTP_PORT (465 = implicit TLS, supported)" ;;
+      EMAIL_ADDRESS) say "    $k -> VC_SMTP_USER (and sender, unless VC_SMTP_FROM is set)" ;;
+      EMAIL_PASSWORD) say "    $k -> VC_SMTP_PASSWORD" ;;
+      VIGICORTEX_ALERT_TO) say "    $k -> VC_SMTP_TO" ;;
+      VIGICORTEX_CRITICAL_TO) say "    $k -> VC_SMTP_CRITICAL_TO" ;;
+      MATRIX_URL|MATRIX_USER|MATRIX_PASSWORD|MATRIX_ROOM) say "    $k -> VC_$k" ;;
+      NTFY_URL) say "    $k -> VC_NTFY_URL (append /<topic> from NTFY_TOPIC)" ;;
+      NTFY_TOPIC) say "    $k -> part of VC_NTFY_URL" ;;
+      *) say "    $k -> (no v2 equivalent, check by hand)" ;;
+    esac
+  done < "$f"
+  if (( ! any )); then say "    (all empty)"; fi
+  say "  read the values later with:  sudo tar xOzf /root/vigicortex-v1-backup-<date>.tar.gz ${f#"$ROOT"/}"
   return 0
 }
 

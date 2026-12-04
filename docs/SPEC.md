@@ -22,7 +22,7 @@ can use.
 | F4 | CVE matching covers Debian (Security Tracker, by source package) and Ubuntu (Canonical OVAL, by binary package). Unsupported OS/suite is reported as *unsupported*, never as "clean". |
 | F5 | Log attack detection with deterministic rules (SSH brute force / invalid users, sudo/su failures, web 4xx/5xx floods, OOM, segfaults, container crash loops, …) and novelty/spike detection on log templates. |
 | F6 | One unified **findings** model (CVE, watch, log, host health, hygiene) with dedup, severity, ack, mute, auto-resolve and an audit trail. |
-| F7 | Alerts: deterministic, immediate for severity ≥ configured threshold (ntfy, e-mail, signed webhook). A daily deterministic digest is always produced. |
+| F7 | Alerts: deterministic, immediate for severity ≥ configured threshold (ntfy, e-mail, Matrix, signed webhook). A daily deterministic digest is always produced. |
 | F8 | Agent-agnostic integration: read API, write-back of notes and digests, CLI. The LLM *adds* context; it never gates an alert. |
 | F9 | Small web portal (HTTP basic auth): fleet grid, host page, findings inbox, CVE/package query, watches, enrollment, digests, hub status. |
 | F10 | Hygiene of flows on both sides: bounded retention, purge, DB maintenance and rotated backups on the hub; bounded state, no raw log persistence, self-checks and a full uninstall on clients. |

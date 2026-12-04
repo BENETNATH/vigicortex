@@ -43,7 +43,8 @@ client/vc-deploy cleanup-v1 --hosts-file hosts.txt --ask-pass --accept-new-host-
 client/vc-deploy cleanup-v1 --hosts-file hosts.txt --ask-pass --accept-new-host-keys --apply  # exécution
 ```
 
-**2. Nettoyer le hub (v1)** — sauvegarde dans `/root`, `operator.env` conservé :
+**2. Nettoyer le hub (v1)** — sauvegarde dans `/root` (données + réglages de notification
+`alert.env`) ; la simulation affiche vos réglages v1 (e-mail, Matrix, ntfy) avec leur nom en v2 :
 
 ```bash
 sudo deploy/cleanup/cleanup-v1.sh            # simulation
@@ -55,9 +56,11 @@ sudo deploy/cleanup/cleanup-v1.sh --apply    # taper « yes »
 ```bash
 sudo ./deploy/install-hub.sh --preflight --tls-ip 192.0.2.10   # vérifications seules
 sudo ./deploy/install-hub.sh --tls-ip 192.0.2.10               # installe, demande le mot de passe du portail
-sudoedit /etc/vigicortex-hub/hub.env    # notifications : reprendre /etc/vigicortex/operator.env
+sudo tar xOzf /root/vigicortex-v1-backup-*.tar.gz opt/vigicortex/hub/alert.env   # vos réglages v1
+sudoedit /etc/vigicortex-hub/hub.env    # notifications, avec les noms v2 affichés par le nettoyage du hub
 sudo systemctl restart vigicortex-hub
 sudo vigicortex-hub check
+sudo vigicortex-hub notify-test         # message de test sur chaque canal : OK / FAILED
 ```
 
 `--tls-ip` crée le certificat pour l'adresse IP (pas besoin de DNS), ouvre l'ingestion TLS sur le

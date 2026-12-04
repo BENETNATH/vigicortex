@@ -1,4 +1,4 @@
-"""Alert delivery: ntfy, SMTP e-mail, signed webhook. Targets are operator
+"""Alert delivery: ntfy, SMTP e-mail, Matrix, signed webhook. Targets are operator
 configuration only (environment); nothing client-provided is ever a URL."""
 from __future__ import annotations
 
@@ -8,6 +8,10 @@ import json
 import logging
 import smtplib
 import ssl
+import threading
+import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from email.message import EmailMessage
 
@@ -23,17 +27,34 @@ def channels(settings) -> list[str]:
         out.append("ntfy")
     if settings.smtp_host and settings.smtp_to and settings.smtp_from:
         out.append("email")
+    if settings.matrix_url and settings.matrix_room and (
+            settings.matrix_token or (settings.matrix_user and settings.matrix_password)):
+        out.append("matrix")
     if settings.webhook_url:
         out.append("webhook")
     return out
 
 
-def _post(url: str, data: bytes, headers: dict, timeout: int = 15) -> None:
+def _check_url(url: str) -> None:
     if not url.startswith("https://") and not url.startswith("http://127.0.0.1"):
         raise ValueError("notification URL must be https")
+
+
+def _post(url: str, data: bytes, headers: dict, timeout: int = 15) -> None:
+    _check_url(url)
     req = urllib.request.Request(url, data=data, headers=headers, method="POST")
     with urllib.request.urlopen(req, timeout=timeout) as r:
         r.read(1024)
+
+
+def _json_request(method: str, url: str, body: dict | None, headers: dict, timeout: int = 15) -> dict:
+    _check_url(url)
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method,
+                                 headers={"Content-Type": "application/json", **headers})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        out = json.loads(r.read(65536) or b"{}")
+    return out if isinstance(out, dict) else {}
 
 
 def _ascii(s: str) -> str:
@@ -48,16 +69,66 @@ def send_ntfy(settings, title: str, body: str, severity: str) -> None:
     _post(settings.ntfy_url, body.encode("utf-8"), h)
 
 
-def send_email(settings, subject: str, body: str) -> None:
+def send_email(settings, subject: str, body: str, severity: str = "") -> None:
+    to = list(settings.smtp_to)
+    if severity == "critical":   # extra recipients for critical alerts only (v1 VIGICORTEX_CRITICAL_TO)
+        to += [a for a in settings.smtp_critical_to if a not in to]
     msg = EmailMessage()
-    msg["Subject"], msg["From"], msg["To"] = subject[:200], settings.smtp_from, ", ".join(settings.smtp_to)
+    msg["Subject"], msg["From"], msg["To"] = subject[:200], settings.smtp_from, ", ".join(to)
     msg.set_content(body)
-    with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=20) as s:
-        if settings.smtp_starttls:
-            s.starttls(context=ssl.create_default_context())
+    ctx = ssl.create_default_context()
+    if settings.smtp_port == 465:          # implicit TLS ("SMTPS")
+        server = smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port, timeout=20, context=ctx)
+    else:
+        server = smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=20)
+    with server as s:
+        if settings.smtp_port != 465 and settings.smtp_starttls:
+            s.starttls(context=ctx)
         if settings.smtp_user:
             s.login(settings.smtp_user, settings.smtp_password)
         s.send_message(msg)
+
+
+_matrix_lock = threading.Lock()
+_matrix_cache: dict = {}   # access token from a password login and resolved room id, per process
+
+
+def send_matrix(settings, title: str, body: str, severity: str) -> None:
+    """Matrix client-server API: an access token (VC_MATRIX_TOKEN, preferred) or a password login done
+    once per process; VC_MATRIX_ROOM may be a room id (!x:server) or an alias (#x:server)."""
+    base = settings.matrix_url.rstrip("/")
+    api = base + "/_matrix/client/v3"
+    with _matrix_lock:
+        token = settings.matrix_token or _matrix_cache.get(("token", base, settings.matrix_user))
+        if not token:
+            r = _json_request("POST", api + "/login", {
+                "type": "m.login.password", "identifier": {"type": "m.id.user", "user": settings.matrix_user},
+                "password": settings.matrix_password, "initial_device_display_name": "VigiCortex hub"}, {})
+            token = r.get("access_token") or ""
+            if not token:
+                raise ValueError("matrix login refused")
+            _matrix_cache[("token", base, settings.matrix_user)] = token
+        room = settings.matrix_room
+        if room.startswith("#"):
+            rid = _matrix_cache.get(("room", base, room))
+            if not rid:
+                r = _json_request("GET", api + "/directory/room/" + urllib.parse.quote(room, safe=""), None,
+                                  {"Authorization": "Bearer " + token})
+                rid = r.get("room_id") or ""
+                if not rid:
+                    raise ValueError("matrix room alias not found")
+                _matrix_cache[("room", base, room)] = rid
+            room = rid
+    txn = "vc%d%04d" % (time.time() * 1000, threading.get_ident() % 10000)
+    text = "[%s] %s\n\n%s" % (severity.upper(), title, body)
+    try:
+        _json_request("PUT", "%s/rooms/%s/send/m.room.message/%s" % (api, urllib.parse.quote(room, safe=""), txn),
+                      {"msgtype": "m.text", "body": text[:8000]}, {"Authorization": "Bearer " + token})
+    except urllib.error.HTTPError as e:
+        if e.code == 401 and not settings.matrix_token:   # cached session expired: log in again next time
+            with _matrix_lock:
+                _matrix_cache.pop(("token", base, settings.matrix_user), None)
+        raise
 
 
 def send_webhook(settings, payload: dict) -> None:
@@ -77,7 +148,9 @@ def deliver(settings, title: str, body: str, severity: str, payload: dict | None
             if ch == "ntfy":
                 send_ntfy(settings, title, body, severity)
             elif ch == "email":
-                send_email(settings, title, body)
+                send_email(settings, title, body, severity)
+            elif ch == "matrix":
+                send_matrix(settings, title, body, severity)
             else:
                 send_webhook(settings, payload or {"title": title, "body": body, "severity": severity})
             ok.append(ch)

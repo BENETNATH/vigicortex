@@ -380,3 +380,142 @@ def test_backup_skipped_on_low_disk_raises_finding_and_digest_still_runs(s, monk
     scheduler.run_daily(s, send=False)                       # space back: backup made, finding resolved
     with dbm.reader(s.db_path) as c:
         assert c.execute("SELECT status FROM findings WHERE key='hub:backup'").fetchone()["status"] == "resolved"
+
+
+# ------------------------------------------------------------------ e-mail variants and Matrix (v1 parity)
+
+class FakeSMTP:
+    sent = []
+
+    def __init__(self, host, port, timeout=20, context=None):
+        self.kind = "ssl" if context is not None and port == 465 else "plain"
+        self.calls = [(self.kind, host, port)]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        FakeSMTP.sent.append(self.calls)
+
+    def starttls(self, context=None):
+        self.calls.append("starttls")
+
+    def login(self, u, p):
+        self.calls.append(("login", u))
+
+    def send_message(self, msg):
+        self.calls.append(("to", msg["To"], msg["From"]))
+
+
+def test_email_465_starttls_and_critical_recipients(monkeypatch, tmp_path):
+    import smtplib
+    FakeSMTP.sent = []
+    monkeypatch.setattr(smtplib, "SMTP", FakeSMTP)
+    monkeypatch.setattr(smtplib, "SMTP_SSL", FakeSMTP)
+    st = settings_with(monkeypatch, DATA_DIR=str(tmp_path), SMTP_HOST="smtp.example.org", SMTP_PORT="465",
+                       SMTP_USER="bot@example.org", SMTP_PASSWORD="x", SMTP_TO="me@example.org",
+                       SMTP_CRITICAL_TO="oncall@example.org,me@example.org")
+    assert "email" in notify.channels(st)                       # From defaults to the SMTP user
+    notify.send_email(st, "t", "b", "high")
+    notify.send_email(st, "t", "b", "critical")
+    first, second = FakeSMTP.sent
+    assert first[0] == ("ssl", "smtp.example.org", 465) and "starttls" not in first
+    assert ("to", "me@example.org", "bot@example.org") in first
+    assert ("to", "me@example.org, oncall@example.org", "bot@example.org") in second
+    FakeSMTP.sent = []
+    st = settings_with(monkeypatch, DATA_DIR=str(tmp_path), SMTP_HOST="smtp.example.org", SMTP_PORT="587",
+                       SMTP_FROM="vc@example.org", SMTP_TO="me@example.org")
+    notify.send_email(st, "t", "b", "high")
+    assert FakeSMTP.sent[0][0] == ("plain", "smtp.example.org", 587) and "starttls" in FakeSMTP.sent[0]
+
+
+@pytest.fixture()
+def matrix_server():
+    import http.server
+    import threading
+    state = {"logins": 0, "sent": [], "expire_next": False}
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _json(self, code, obj):
+            raw = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _body(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            return json.loads(self.rfile.read(n) or b"{}")
+
+        def do_POST(self):
+            b = self._body()
+            if self.path.endswith("/login") and b.get("password") == "pw":
+                state["logins"] += 1
+                return self._json(200, {"access_token": "tok%d" % state["logins"]})
+            self._json(403, {"errcode": "M_FORBIDDEN"})
+
+        def do_GET(self):
+            if "/directory/room/%23alerts%3Aexample.org" in self.path:
+                return self._json(200, {"room_id": "!abc:example.org"})
+            self._json(404, {})
+
+        def do_PUT(self):
+            b = self._body()
+            if state["expire_next"]:
+                state["expire_next"] = False
+                return self._json(401, {"errcode": "M_UNKNOWN_TOKEN"})
+            state["sent"].append((self.path.split("/send/")[0].rsplit("/", 1)[1], self.headers["Authorization"],
+                                  b["body"]))
+            self._json(200, {"event_id": "$e"})
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield "http://127.0.0.1:%d" % srv.server_port, state
+    srv.shutdown()
+
+
+def test_matrix_login_alias_send_and_relogin(matrix_server, monkeypatch, tmp_path):
+    url, state = matrix_server
+    notify._matrix_cache.clear()
+    st = settings_with(monkeypatch, DATA_DIR=str(tmp_path), MATRIX_URL=url, MATRIX_USER="vc",
+                       MATRIX_PASSWORD="pw", MATRIX_ROOM="#alerts:example.org")
+    assert "matrix" in notify.channels(st)
+    assert notify.deliver(st, "SSH brute force", "host vm1", "high") == ["matrix"]
+    notify.send_matrix(st, "again", "b", "low")
+    assert state["logins"] == 1                                         # token reused
+    assert [s[0] for s in state["sent"]] == ["%21abc%3Aexample.org"] * 2   # alias resolved once
+    assert state["sent"][0][2].startswith("[HIGH] SSH brute force")
+    state["expire_next"] = True
+    with pytest.raises(Exception):
+        notify.send_matrix(st, "x", "b", "low")                         # 401: delivery fails, retried next cycle
+    notify.send_matrix(st, "y", "b", "low")
+    assert state["logins"] == 2                                         # ... with a fresh login
+
+
+def test_matrix_token_mode_and_https_only(matrix_server, monkeypatch, tmp_path):
+    url, state = matrix_server
+    notify._matrix_cache.clear()
+    st = settings_with(monkeypatch, DATA_DIR=str(tmp_path), MATRIX_URL=url, MATRIX_TOKEN="static",
+                       MATRIX_ROOM="!abc:example.org")
+    notify.send_matrix(st, "t", "b", "critical")
+    assert state["logins"] == 0 and state["sent"][-1][1] == "Bearer static"
+    st = settings_with(monkeypatch, DATA_DIR=str(tmp_path), MATRIX_URL="http://matrix.example.org",
+                       MATRIX_TOKEN="t", MATRIX_ROOM="!a:b")
+    with pytest.raises(ValueError):
+        notify.send_matrix(st, "t", "b", "low")
+
+
+def test_notify_test_command(matrix_server, monkeypatch, tmp_path, capsys):
+    from vigicortex import cli
+    url, state = matrix_server
+    notify._matrix_cache.clear()
+    settings_with(monkeypatch, DATA_DIR=str(tmp_path), MATRIX_URL=url, MATRIX_TOKEN="t", MATRIX_ROOM="!a:b",
+                  WEBHOOK_URL="https://hooks.example.invalid/x")
+    rc = cli.main(["notify-test"])
+    out = capsys.readouterr().out
+    assert rc == 1 and "matrix   OK" in out and "webhook  FAILED" in out
+    settings_with(monkeypatch, DATA_DIR=str(tmp_path))
+    assert cli.main(["notify-test"]) == 1 and "no notification channel" in capsys.readouterr().out

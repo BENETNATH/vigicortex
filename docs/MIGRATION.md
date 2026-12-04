@@ -21,8 +21,8 @@ nano hosts.txt                     # one client per line: web1  or  you@db1:2222
                                    # add the hub's own address too if it must be monitored
 ```
 
-Note your v1 notification settings (mail, ntfy…): they are in `/etc/vigicortex/operator.env`,
-which the cleanup keeps.
+Your v1 notification settings (e-mail, Matrix, ntfy) are in `/opt/vigicortex/hub/alert.env`; the hub
+cleanup (step 2) shows their v2 names and saves the values in its backup archive.
 
 ## 1. Clean the clients
 
@@ -53,6 +53,11 @@ sudo deploy/cleanup/cleanup-v1.sh            # dry run
 sudo deploy/cleanup/cleanup-v1.sh --apply    # asks you to type "yes"
 ```
 
+The dry run also lists which v1 notification settings you had (names only — e-mail, Matrix,
+ntfy, from `/opt/vigicortex/hub/alert.env`) with their v2 names; the values go into the backup
+archive and can be read back with
+`sudo tar xOzf /root/vigicortex-v1-backup-<date>.tar.gz opt/vigicortex/hub/alert.env`.
+
 It stops and removes the v1 Docker stack (project `vigicortex-hub`: `vc-loki`, `vc-gateway`, the
 `loki-data` volume and network), all v1 timers and services, `/opt/vigicortex`, and archives v1
 data and configuration to `/root/vigicortex-v1-backup-<date>.tar.gz` (0600) first.
@@ -64,9 +69,11 @@ If the hub was also a v1 client, both roles are cleaned.
 ```bash
 sudo ./deploy/install-hub.sh --preflight --tls-ip 192.0.2.10   # checks only, changes nothing
 sudo ./deploy/install-hub.sh --tls-ip 192.0.2.10               # asks for the portal password
-sudoedit /etc/vigicortex-hub/hub.env      # notifications: copy from /etc/vigicortex/operator.env
+sudo tar xOzf /root/vigicortex-v1-backup-*.tar.gz opt/vigicortex/hub/alert.env   # your v1 settings
+sudoedit /etc/vigicortex-hub/hub.env      # notifications, with the v2 names shown by the dry run
 sudo systemctl restart vigicortex-hub
 sudo vigicortex-hub check
+sudo vigicortex-hub notify-test           # a test message on each channel: OK / FAILED
 ```
 
 `--tls-ip` creates a private CA and a certificate for that address (no DNS, no Let's Encrypt

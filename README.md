@@ -45,7 +45,7 @@ standard library.
 | **Log attack detection** | Deterministic rules: SSH brute force, root login, SSH success *after* a brute force from the same address (critical), sudo/su failures, OOM kills, segfaults, kernel faults, filesystem errors, failed systemd units, web scanning (`../`, `/.env`, `wp-login.php`, `${jndi:`…), HTTP 4xx and 5xx floods. Plus novelty (an error template never seen before) and spike detection. |
 | **Host health** | Silent hosts, disk/memory pressure, reboot required, new listening ports, unstable containers (restart loops, unhealthy). |
 | **Findings** | One inbox for everything: deduplicated, severity, ack / mute (with expiry) / resolve / reopen, auto-resolve when the cause disappears, escalation; first/last seen, occurrence count, notes, and every action in the audit trail. |
-| **Notifications** | ntfy, e-mail and HMAC-signed webhook, for findings at or above a threshold. A deterministic daily digest. Failed deliveries are retried. |
+| **Notifications** | ntfy, e-mail, Matrix and HMAC-signed webhook, for findings at or above a threshold. A deterministic daily digest. Failed deliveries are retried. |
 | **Agent-ready** | REST API with scoped tokens, `vcctl` CLI with JSON output. Agents can annotate findings and post digests; they can never change a severity or close an alert ("the LLM adds, it never gates"). |
 
 What it deliberately does **not** do: run commands on clients, query clients live, ship raw
@@ -452,8 +452,12 @@ deterministic. Fields coming from clients are marked `untrusted_*` and responses
 
 ## Notifications and digests
 
-Configure any of ntfy (`VC_NTFY_URL`, `VC_NTFY_TOKEN`), e-mail (`VC_SMTP_*`) and webhook
-(`VC_WEBHOOK_URL`, `VC_WEBHOOK_SECRET`: body signed with HMAC-SHA256 in `X-VigiCortex-Signature`).
+Configure any of ntfy (`VC_NTFY_URL`, `VC_NTFY_TOKEN`), e-mail (`VC_SMTP_*`; port 465 uses implicit
+TLS, other ports STARTTLS; `VC_SMTP_CRITICAL_TO` adds recipients for critical alerts only), Matrix
+(`VC_MATRIX_URL`, `VC_MATRIX_ROOM` as room id or alias, and `VC_MATRIX_TOKEN` or
+`VC_MATRIX_USER`/`VC_MATRIX_PASSWORD`) and webhook (`VC_WEBHOOK_URL`, `VC_WEBHOOK_SECRET`: body signed
+with HMAC-SHA256 in `X-VigiCortex-Signature`). `sudo vigicortex-hub notify-test` sends a test message
+on every configured channel and says which ones work.
 Findings at or above `VC_NOTIFY_MIN_SEVERITY` (default `high`) are sent once per severity level;
 an escalation or a reopen is sent again; delivery failures are retried at the next cycle.
 A deterministic digest is built every day at `VC_DIGEST_HOUR_UTC` and sent on every channel.

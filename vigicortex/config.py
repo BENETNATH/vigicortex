@@ -74,6 +74,12 @@ class Settings:
     digest_hour_utc: int
     cycle_seconds: int
     feed_refresh_hours: int = 6
+    smtp_critical_to: tuple[str, ...] = ()
+    matrix_url: str = ""
+    matrix_token: str = ""
+    matrix_user: str = ""
+    matrix_password: str = ""
+    matrix_room: str = ""
     max_body_bytes: int = 4 * 1024 * 1024
     extra: dict = field(default_factory=dict)
 
@@ -130,7 +136,7 @@ def load() -> Settings:
         smtp_port=_int("SMTP_PORT", 587),
         smtp_user=_env("SMTP_USER"),
         smtp_password=_env("SMTP_PASSWORD"),
-        smtp_from=_env("SMTP_FROM"),
+        smtp_from=_env("SMTP_FROM") or _env("SMTP_USER"),
         smtp_to=_csv("SMTP_TO"),
         smtp_starttls=_env("SMTP_STARTTLS", "1") != "0",
         webhook_url=_env("WEBHOOK_URL"),
@@ -138,4 +144,10 @@ def load() -> Settings:
         digest_hour_utc=_int("DIGEST_HOUR_UTC", 6),
         cycle_seconds=_int("CYCLE_SECONDS", 900),
         feed_refresh_hours=max(1, min(168, _int("FEED_REFRESH_HOURS", 6))),
+        smtp_critical_to=_csv("SMTP_CRITICAL_TO"),
+        matrix_url=_env("MATRIX_URL"),
+        matrix_token=_env("MATRIX_TOKEN"),
+        matrix_user=_env("MATRIX_USER"),
+        matrix_password=_env("MATRIX_PASSWORD"),
+        matrix_room=_env("MATRIX_ROOM"),
     )
