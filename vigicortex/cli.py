@@ -21,7 +21,9 @@ def cmd_init(a) -> int:
     s.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(s.data_dir, 0o700)
     dbm.init(s.db_path)
-    print(f"initialised {s.data_dir}\nnext: vigicortex-hub set-password && systemctl enable --now vigicortex-hub")
+    print(f"initialised {s.data_dir}")
+    if not (s.operator_password_hash or s.operator_file.exists()):
+        print("next: vigicortex-hub set-password && systemctl enable --now vigicortex-hub")
     return 0
 
 

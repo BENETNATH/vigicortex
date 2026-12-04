@@ -241,12 +241,19 @@ if (( ! DRY )); then
     runuser -u "$USER_NAME" -- env VC_DATA_DIR="$VC_DATA_DIR" "$APP/venv/bin/vigicortex-hub" set-password </dev/tty
   fi
 fi
-run systemctl enable --now vigicortex-hub
+run systemctl enable vigicortex-hub
+# restart (not just start): on an upgrade the running hub must pick up the new code and settings
+run systemctl restart vigicortex-hub
+if (( ! DRY )); then
+  sleep 3
+  if systemctl is-active --quiet vigicortex-hub; then echo "vigicortex-hub is running"
+  else echo "vigicortex-hub did NOT start: journalctl -u vigicortex-hub -n 30 --no-pager" >&2; exit 1; fi
+fi
 echo
 echo "Hub installed. Check:  vigicortex-hub check   |  journalctl -u vigicortex-hub -f"
 if (( ${#TLS_IPS[@]} )); then
   echo "Clients reach the hub at https://${TLS_IPS[0]}:${INGEST_PORT:-8780} (open that port on the internal firewall)."
-  echo "Portal: from your computer   ssh -L 8781:127.0.0.1:${ADMIN_PORT:-8781} <you>@${TLS_IPS[0]}"
+  echo "Portal: from your computer   ssh -L 8781:127.0.0.1:${ADMIN_PORT:-8781} ${SUDO_USER:-you}@${TLS_IPS[0]}"
   echo "        then open https://127.0.0.1:8781 (accept the private certificate once)."
   echo "Deploy: sudo vigicortex-hub token --label deploy --scope admin, export VC_ADMIN_TOKEN=..., then client/vc-deploy."
 else
