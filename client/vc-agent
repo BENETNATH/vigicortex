@@ -1459,8 +1459,10 @@ def cmd_install(args) -> int:
     # 2. everything that can fail locally, BEFORE enrolling
     try:
         if subprocess.run(["id", SERVICE_USER], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+            # a group of that name may remain from VigiCortex v1: reuse it instead of failing
+            group_opt = ["--gid", SERVICE_USER] if _group_exists(SERVICE_USER) else []
             sh(["useradd", "--system", "--no-create-home", "--home-dir", "/nonexistent",
-                "--shell", "/usr/sbin/nologin", SERVICE_USER], False)
+                "--shell", "/usr/sbin/nologin"] + group_opt + [SERVICE_USER], False)
         groups = [g for g in ("adm", "systemd-journal") if _group_exists(g)]
         if args.docker and _group_exists("docker"):
             groups.append("docker")

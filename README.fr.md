@@ -72,11 +72,13 @@ port 8780 (réservée au sous-réseau du hub) et garde le portail sur `127.0.0.1
 **4. Déployer les clients** :
 
 ```bash
-sudo vigicortex-hub token --label deploy --scope admin    # copier le jeton vca_... (affiché une seule fois)
-export VC_ADMIN_TOKEN=vca_...
 client/vc-deploy preflight --hosts-file hosts.txt --ask-pass   # vérifie chaque machine, ne change rien
 client/vc-deploy install   --hosts-file hosts.txt --ask-pass   # installe et vérifie le premier rapport
 ```
+
+Sur le hub, aucun jeton à créer : `vc-deploy` obtient lui-même un code d'enrôlement à usage unique
+par machine (`sudo vigicortex-hub enroll-code`, même mot de passe). Depuis un autre ordinateur, il
+faut un jeton `admin` dans `VC_ADMIN_TOKEN`.
 
 Avant toute installation, une **vérification préalable** tourne sur chaque machine, sans rien
 modifier et sans consommer de code d'enrôlement : Python ≥ 3.8, Debian/Ubuntu, systemd, **liste de

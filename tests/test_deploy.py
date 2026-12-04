@@ -406,3 +406,30 @@ def test_on_hub_guards(dep, fake_env, monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/agent.sock")
     assert dep.main(["status", "vm-a"]) == 0
     assert "SSH agent" in capsys.readouterr().err
+
+
+def test_explain_keeps_the_real_cause():
+    import subprocess
+    d = load_deploy()
+    out = (b"+ useradd --system vigicortex\nuseradd: group vigicortex exists\n"
+           b"vc-agent: local installation failed before enrollment: command failed: useradd\n"
+           b"vc-agent: the enrollment code was NOT used; fix the problem, run `vc-agent uninstall`, then install again\n")
+    msg = d.explain(subprocess.CompletedProcess([], 1, out, b""))
+    assert "failed before enrollment: command failed: useradd" in msg and "NOT used" in msg
+
+
+def test_on_the_hub_codes_come_from_the_local_cli(monkeypatch):
+    import subprocess
+    d = load_deploy()
+    calls = []
+
+    def fake_run(argv, **kw):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, b"VC-ABCD-EFGH-IJKL-MNOP\n", b"")
+    monkeypatch.setattr(d.subprocess, "run", fake_run)
+    assert d.local_enroll_code("web1", 15) == "VC-ABCD-EFGH-IJKL-MNOP"
+    assert calls[0][:4] == ["sudo", "-n", d.HUB_CLI, "enroll-code"] and "web1" in calls[0]
+    monkeypatch.setattr(d.subprocess, "run",
+                        lambda argv, **kw: subprocess.CompletedProcess(argv, 1, b"", b"sudo: a password is required"))
+    with pytest.raises(RuntimeError, match="local hub"):
+        d.local_enroll_code("web1", 15)

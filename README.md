@@ -180,8 +180,8 @@ Then:
    from the hub), then `sudo systemctl restart vigicortex-hub`.
 2. **Check**: `sudo vigicortex-hub check` and `journalctl -u vigicortex-hub -f`. The first
    vulnerability feed download starts within a minute.
-3. **Admin token for deployments** (shown once, stored hashed):
-   `sudo vigicortex-hub token --label deploy --scope admin`
+3. **Admin token for deployments from another computer** (shown once, stored hashed):
+   `sudo vigicortex-hub token --label deploy --scope admin`. Not needed on the hub itself.
 
 ## Enroll clients
 
@@ -193,10 +193,9 @@ and checks that the first report was accepted.
 
 ```bash
 cd ~/vigicortex                                   # the same checkout on the hub
-export VC_ADMIN_TOKEN=vca_...                     # the token from the step above
 printf 'web1\nbenoit@db1:2222\n' > hosts.txt      # [user@]host[:port], one per line, # comments
 client/vc-deploy preflight --hosts-file hosts.txt --ask-pass --accept-new-host-keys
-client/vc-deploy install   --hosts-file hosts.txt --ask-pass
+client/vc-deploy install   --hosts-file hosts.txt --ask-pass   # codes come from the local hub (sudo)
 ```
 
 URLs and CA come from `/etc/vigicortex-hub/deploy.env`. What this costs, and the two rules that

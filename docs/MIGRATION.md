@@ -86,11 +86,12 @@ are no longer used.
 ## 4. Enroll the clients
 
 ```bash
-sudo vigicortex-hub token --label deploy --scope admin    # copy the vca_... token (shown once)
-export VC_ADMIN_TOKEN=vca_...
 client/vc-deploy preflight --hosts-file hosts.txt --ask-pass   # every host checked, nothing changed
 client/vc-deploy install   --hosts-file hosts.txt --ask-pass   # installs, enrolls, checks the 1st report
 ```
+
+On the hub no token is needed: `vc-deploy` gets one single-use enrollment code per host from the
+local hub (`sudo vigicortex-hub enroll-code`, same password).
 
 The preflight blocks a host that still has v1 leftovers, lacks space, cannot write its install
 locations or cannot reach `https://192.0.2.10:8780`; fix what it says and run it again. A host is
@@ -111,8 +112,8 @@ ssh -L 8781:127.0.0.1:8781 you@192.0.2.10
 - [ ] Fleet: every host present, *last seen* < 15 min, OS and kernel correct.
 - [ ] Status: Debian and Ubuntu feeds `ok` (the first download takes a few minutes), a
       notification channel listed.
-- [ ] On the hub: `export VC_URL=https://127.0.0.1:8781 VC_CA=/etc/vigicortex-hub/ca.pem VC_TOKEN=$VC_ADMIN_TOKEN`
-      then `vcctl pkg 'openssl<99'` lists every host and `vcctl cve <a CVE you know>` the exposed ones.
+- [ ] On the hub: `sudo vigicortex-hub token --label me --scope read`, then
+      `export VC_URL=https://127.0.0.1:8781 VC_CA=/etc/vigicortex-hub/ca.pem VC_TOKEN=vca_...`, then `vcctl pkg 'openssl<99'` lists every host and `vcctl cve <a CVE you know>` the exposed ones.
 - [ ] A test alert: about thirty failed `ssh nosuchuser@<client>` → an `ssh-auth-fail` finding.
 - [ ] `client/vc-deploy check --hosts-file hosts.txt --ask-pass`: everything `ok`.
 - [ ] The daily digest arrives the next morning.
