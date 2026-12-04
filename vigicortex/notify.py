@@ -82,6 +82,32 @@ def send_ntfy(settings, title: str, body: str, severity: str) -> None:
     _post(settings.ntfy_url, raw, h)
 
 
+def smtp_context(settings) -> ssl.SSLContext:
+    """System CAs, or the CA of an internal mail server (VC_SMTP_CA_FILE). Verification can only be
+    switched off explicitly (VC_SMTP_TLS_VERIFY=0), and `vigicortex-hub check` then warns."""
+    ctx = ssl.create_default_context(cafile=settings.smtp_ca_file or None)
+    if not settings.smtp_tls_verify:
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
+def explain_error(e: Exception) -> str:
+    """A short reason an operator can act on (never includes credentials)."""
+    if isinstance(e, ssl.SSLCertVerificationError):
+        why = getattr(e, "verify_message", "") or str(e)
+        return (f"server certificate not trusted ({why}). The mail server uses a self-signed or internal "
+                "certificate, or VC_SMTP_HOST is not the name in its certificate. Fix: VC_SMTP_HOST = the name "
+                "in the certificate, or VC_SMTP_CA_FILE = its CA (PEM); last resort VC_SMTP_TLS_VERIFY=0")
+    if isinstance(e, smtplib.SMTPAuthenticationError):
+        return "login refused (check VC_SMTP_USER / VC_SMTP_PASSWORD)"
+    if isinstance(e, smtplib.SMTPNotSupportedError):
+        return "the server does not offer STARTTLS on this port (port 465 = implicit TLS)"
+    if isinstance(e, (ConnectionRefusedError, TimeoutError, OSError)) and not isinstance(e, ssl.SSLError):
+        return f"cannot reach the server ({type(e).__name__}: {e})"
+    return f"{type(e).__name__}: {e}"[:300]
+
+
 def send_email(settings, subject: str, body: str, severity: str = "") -> None:
     to = list(settings.smtp_to)
     if severity == "critical":   # extra recipients for critical alerts only (v1 VIGICORTEX_CRITICAL_TO)
@@ -89,7 +115,7 @@ def send_email(settings, subject: str, body: str, severity: str = "") -> None:
     msg = EmailMessage()
     msg["Subject"], msg["From"], msg["To"] = subject[:200], settings.smtp_from, ", ".join(to)
     msg.set_content(body)
-    ctx = ssl.create_default_context()
+    ctx = smtp_context(settings)
     if settings.smtp_port == 465:          # implicit TLS ("SMTPS")
         server = smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port, timeout=20, context=ctx)
     else:
@@ -153,8 +179,10 @@ def send_webhook(settings, payload: dict) -> None:
     _post(settings.webhook_url, raw, h)
 
 
-def deliver(settings, title: str, body: str, severity: str, payload: dict | None = None) -> list[str]:
-    """Send on every configured channel. Returns the channels that succeeded."""
+def deliver(settings, title: str, body: str, severity: str, payload: dict | None = None,
+            errors: dict | None = None) -> list[str]:
+    """Send on every configured channel. Returns the channels that succeeded; `errors` (optional)
+    receives a readable reason per failed channel."""
     ok = []
     for ch in channels(settings):
         try:
@@ -168,7 +196,10 @@ def deliver(settings, title: str, body: str, severity: str, payload: dict | None
                 send_webhook(settings, payload or {"title": title, "body": body, "severity": severity})
             ok.append(ch)
         except Exception as e:  # noqa: BLE001 — one broken channel must not block the others
-            log.warning("notification via %s failed: %s", ch, type(e).__name__)
+            reason = explain_error(e)
+            log.warning("notification via %s failed: %s", ch, reason)
+            if errors is not None:
+                errors[ch] = reason
     return ok
 
 

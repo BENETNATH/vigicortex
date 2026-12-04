@@ -69,6 +69,21 @@ hub asks for them).
 * Clients: `client/vc-deploy upgrade --hosts-file hosts.txt --ask-pass`, or with the restricted
   key `client/vc-deploy upgrade --hosts-file hosts.txt --restricted` (signed).
 
+## E-mail notifications
+
+`sudo vigicortex-hub notify-test` prints, per channel, OK or the reason of the failure.
+
+| reason | fix |
+|---|---|
+| server certificate not trusted (self-signed / internal CA) | put the mail server's CA in a PEM file and set `VC_SMTP_CA_FILE`; to see the certificate: `openssl s_client -connect HOST:587 -starttls smtp -servername HOST </dev/null 2>/dev/null \| openssl x509 -noout -subject -issuer -ext subjectAltName` |
+| hostname mismatch | set `VC_SMTP_HOST` to a name listed in the certificate (not an IP or an alias) |
+| login refused | `VC_SMTP_USER` / `VC_SMTP_PASSWORD` |
+| no STARTTLS on this port | port 465 means implicit TLS; 587 means STARTTLS |
+
+Other tools' switches such as `MAIL_USE_TLS` are not needed: VigiCortex always uses TLS (STARTTLS,
+or implicit TLS on 465), and `check` lists any `VC_*` variable it does not know.
+`VC_SMTP_TLS_VERIFY=0` (no certificate check) exists as a last resort; `check` warns while it is set.
+
 ## Hosts
 
 * Rename or rebuild a machine: revoke the old host (`vcctl revoke NAME` or portal), uninstall the

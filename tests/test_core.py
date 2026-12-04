@@ -537,3 +537,98 @@ def test_unknown_settings_are_reported(monkeypatch, tmp_path, capsys):
     out = capsys.readouterr().out
     assert "e-mail        : smtp.example.org:587, STARTTLS" in out
     assert "VC_SMTP_MAIL_USE_TLS is ignored" in out and "did you mean VC_NTFY_URL?" in out
+
+
+# ------------------------------------------------------------------ hub.env read like systemd, never by a shell
+
+TRICKY_ENV = """# comment
+; other comment
+VC_SMTP_PASSWORD=ab<i>c;d&e$HOME`id`
+VC_SMTP_FROM="VigiCortex <alerts@example.org>"
+VC_SMTP_TO='me@example.org, you@example.org'
+export VC_NTFY_URL=https://ntfy.example.org/t
+VC_ESCAPED="say \\"hi\\" \\$5"
+not a line
+VC_EMPTY=
+"""
+
+
+def test_envfile_parses_like_systemd(tmp_path):
+    from vigicortex import envfile
+    v = envfile.parse(TRICKY_ENV)
+    assert v["VC_SMTP_PASSWORD"] == "ab<i>c;d&e$HOME`id`"            # nothing interpreted, nothing executed
+    assert v["VC_SMTP_FROM"] == "VigiCortex <alerts@example.org>"
+    assert v["VC_SMTP_TO"] == "me@example.org, you@example.org"
+    assert v["VC_NTFY_URL"] == "https://ntfy.example.org/t"
+    assert v["VC_ESCAPED"] == 'say "hi" $5' and v["VC_EMPTY"] == ""
+    assert "not a line" not in " ".join(v)
+
+
+def test_cli_loads_env_file_and_explains_unreadable(tmp_path, monkeypatch, capsys):
+    from vigicortex import cli
+    f = tmp_path / "hub.env"
+    f.write_text(TRICKY_ENV + f"VC_DATA_DIR={tmp_path}/data\nVC_SMTP_HOST=smtp.example.org\n")
+    for k in list(os.environ):
+        if k.startswith("VC_"):
+            monkeypatch.delenv(k)
+    monkeypatch.setenv("VC_ENV_FILE", str(f))
+    for k in __import__("vigicortex.envfile", fromlist=["x"]).parse(f.read_text()):
+        monkeypatch.setenv(k, "__placeholder__")     # registered so monkeypatch restores them afterwards
+        monkeypatch.delenv(k)
+    cli.main(["check"])
+    out = capsys.readouterr().out
+    assert "e-mail        : smtp.example.org:587, STARTTLS, to me@example.org, you@example.org" in out
+    assert os.environ["VC_SMTP_PASSWORD"] == "ab<i>c;d&e$HOME`id`"
+    monkeypatch.setenv("VC_ENV_FILE", str(tmp_path / "missing.env"))
+    with pytest.raises(SystemExit):
+        cli.main(["check"])
+
+
+def test_install_script_reads_hub_env_without_a_shell(tmp_path):
+    import subprocess
+    from pathlib import Path
+    script = (Path(__file__).resolve().parent.parent / "deploy" / "install-hub.sh").read_text()
+    fn = script[script.index("envget() {"):script.index("\n}\n", script.index("envget() {")) + 3]
+    (tmp_path / "hub.env").write_text(TRICKY_ENV + "VC_DATA_DIR=/data/vigicortex\nVC_INGEST_PORT='8790'\n")
+    marker = tmp_path / "pwned"
+    (tmp_path / "hub.env").write_text((tmp_path / "hub.env").read_text() + f"VC_X=$(touch {marker})\n")
+    out = subprocess.run(["bash", "-c", fn + f'\nETC={tmp_path}\nenvget VC_DATA_DIR /var/lib/vigicortex; '
+                          'envget VC_INGEST_PORT 8780; envget VC_ADMIN_PORT 8781; envget VC_SMTP_PASSWORD x'],
+                         capture_output=True, text=True)
+    assert out.stdout.splitlines() == ["/data/vigicortex", "8790", "8781", "ab<i>c;d&e$HOME`id`"]
+    assert not marker.exists()
+
+
+def test_smtp_certificate_options_and_readable_errors(monkeypatch, tmp_path):
+    import ssl
+    st = settings_with(monkeypatch, DATA_DIR=str(tmp_path), SMTP_HOST="smtp.example.org", SMTP_TO="a@example.org")
+    assert st.smtp_tls_verify and notify.smtp_context(st).verify_mode == ssl.CERT_REQUIRED
+    st = settings_with(monkeypatch, DATA_DIR=str(tmp_path), SMTP_TLS_VERIFY="0")
+    ctx = notify.smtp_context(st)
+    assert ctx.verify_mode == ssl.CERT_NONE and not ctx.check_hostname
+    err = ssl.SSLCertVerificationError(1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: "
+                                          "self-signed certificate in certificate chain")
+    err.verify_message = "self-signed certificate in certificate chain"
+    msg = notify.explain_error(err)
+    assert "self-signed certificate" in msg and "VC_SMTP_CA_FILE" in msg
+    import smtplib
+    assert "VC_SMTP_PASSWORD" in notify.explain_error(smtplib.SMTPAuthenticationError(535, b"bad"))
+    assert "cannot reach" in notify.explain_error(ConnectionRefusedError(111, "refused"))
+
+
+def test_notify_test_prints_the_reason(monkeypatch, tmp_path, capsys):
+    import smtplib
+    import ssl
+    from vigicortex import cli
+
+    class Boom(FakeSMTP):
+        def starttls(self, context=None):
+            e = ssl.SSLCertVerificationError(1, "certificate verify failed")
+            e.verify_message = "Hostname mismatch, certificate is not valid for 'smtp.example.org'"
+            raise e
+    monkeypatch.setattr(smtplib, "SMTP", Boom)
+    settings_with(monkeypatch, DATA_DIR=str(tmp_path), SMTP_HOST="smtp.example.org", SMTP_TO="a@example.org",
+                  SMTP_USER="b@example.org")
+    assert cli.main(["notify-test"]) == 1
+    out = capsys.readouterr().out
+    assert "email    FAILED: server certificate not trusted (Hostname mismatch" in out

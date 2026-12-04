@@ -106,6 +106,10 @@ def cmd_check(a) -> int:
     print("notifications :", ", ".join(notify.channels(s)) or "none")
     if "email" in notify.channels(s):
         mode = "implicit TLS" if s.smtp_port == 465 else ("STARTTLS" if s.smtp_starttls else "NO TLS (VC_SMTP_STARTTLS=0)")
+        if s.smtp_ca_file:
+            mode += ", certificate checked against " + s.smtp_ca_file
+        elif not s.smtp_tls_verify:
+            mode += ", certificate NOT verified (VC_SMTP_TLS_VERIFY=0: a network attacker could read alerts)"
         print("e-mail        : %s:%d, %s, to %s%s" % (s.smtp_host, s.smtp_port, mode, ", ".join(s.smtp_to),
                                                        " (+critical: %s)" % ", ".join(s.smtp_critical_to)
                                                        if s.smtp_critical_to else ""))
@@ -125,15 +129,30 @@ def cmd_notify_test(args) -> int:
     if not chans:
         print("no notification channel configured (see VC_SMTP_*, VC_NTFY_*, VC_MATRIX_*, VC_WEBHOOK_*)")
         return 1
+    errors: dict = {}
     ok = notify.deliver(s, "VigiCortex test notification",
                         "If you read this, this channel works.", "critical",
-                        {"title": "VigiCortex test notification", "severity": "critical", "test": True})
+                        {"title": "VigiCortex test notification", "severity": "critical", "test": True}, errors)
     for ch in chans:
-        print("%-8s %s" % (ch, "OK" if ch in ok else "FAILED (see journalctl -u vigicortex-hub or run again)"))
+        print("%-8s %s" % (ch, "OK" if ch in ok else "FAILED: " + errors.get(ch, "unknown error")))
     return 0 if len(ok) == len(chans) else 1
 
 
+def _load_env_file() -> None:
+    path = os.environ.get("VC_ENV_FILE", "")
+    if not path:
+        return
+    from . import envfile
+    try:
+        envfile.load(path)
+    except PermissionError:
+        raise SystemExit(f"cannot read {path}: run with sudo") from None
+    except OSError as e:
+        raise SystemExit(f"cannot read {path}: {e.strerror}") from None
+
+
 def main(argv=None) -> int:
+    _load_env_file()
     p = argparse.ArgumentParser(prog="vigicortex-hub")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("init").set_defaults(fn=cmd_init)

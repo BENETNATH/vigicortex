@@ -108,6 +108,8 @@ class Settings:
     matrix_password: str = ""
     matrix_room: str = ""
     admin_allow_cidrs: tuple[str, ...] = ()
+    smtp_ca_file: str = ""
+    smtp_tls_verify: bool = True
     agent_alerts: bool = False
     agent_grace_min: int = 15
     agent_grace_critical_min: int = 5
@@ -183,6 +185,8 @@ def load() -> Settings:
         matrix_password=_env("MATRIX_PASSWORD"),
         matrix_room=_env("MATRIX_ROOM"),
         admin_allow_cidrs=_csv("ADMIN_ALLOW_CIDRS"),
+        smtp_ca_file=_env("SMTP_CA_FILE"),
+        smtp_tls_verify=_env("SMTP_TLS_VERIFY", "1").lower() not in ("0", "false", "no", "off"),
         agent_alerts=_env("AGENT_ALERTS", "0").lower() in ("1", "true", "yes", "on"),
         agent_grace_min=max(1, min(240, _int("AGENT_GRACE_MIN", 15))),
         agent_grace_critical_min=max(1, min(240, _int("AGENT_GRACE_CRITICAL_MIN", 5))),

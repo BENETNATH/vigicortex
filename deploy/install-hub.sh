@@ -51,7 +51,29 @@ else chk fail "Python >= 3.10 is required for the hub"; fi
 python3 -c "import venv, ensurepip" 2>/dev/null && chk ok "python3-venv" || chk fail "python3-venv is missing (apt install python3-venv)"
 [[ -d /run/systemd/system ]] && chk ok "systemd is the running init" || chk fail "systemd is required"
 DATA_DIR="${VC_DATA_DIR:-/var/lib/vigicortex}"
-[[ -r "$ETC/hub.env" ]] && DATA_DIR="$( (set -a; . "$ETC/hub.env"; echo "${VC_DATA_DIR:-/var/lib/vigicortex}") )"
+envget() {   # envget KEY DEFAULT: read hub.env like systemd does (never with a shell: values may hold < > ; $)
+  python3 - "$ETC/hub.env" "$1" "${2:-}" <<'PY'
+import re, sys
+path, key, default = sys.argv[1:4]
+try:
+    text = open(path, encoding="utf-8").read()
+except OSError:
+    print(default); sys.exit(0)
+val = default
+for line in text.splitlines():
+    line = line.strip()
+    if line.startswith("export "):
+        line = line[7:].lstrip()
+    k, sep, v = line.partition("=")
+    if sep and k.strip() == key and not line.startswith(("#", ";")):
+        v = v.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
+            v = v[1:-1]
+        val = v
+print(val or default)
+PY
+}
+[[ -r "$ETC/hub.env" ]] && DATA_DIR="$(envget VC_DATA_DIR /var/lib/vigicortex)"
 ENV_DATA_DIR="$DATA_DIR"
 [[ -n "$DATA_DIR_OPT" ]] && DATA_DIR="${DATA_DIR_OPT%/}"
 case "$DATA_DIR" in
@@ -163,8 +185,8 @@ if (( ${#TLS_IPS[@]} )); then
   else
     run "$SRC/deploy/make-tls.sh" --dir "$TLS_DIR" --group "$USER_NAME" "${args[@]}"
   fi
-  INGEST_PORT="$( (set -a; . "$ETC/hub.env" 2>/dev/null; echo "${VC_INGEST_PORT:-8780}") )"
-  ADMIN_PORT="$( (set -a; . "$ETC/hub.env" 2>/dev/null; echo "${VC_ADMIN_PORT:-8781}") )"
+  INGEST_PORT="$(envget VC_INGEST_PORT 8780)"
+  ADMIN_PORT="$(envget VC_ADMIN_PORT 8781)"
   if (( NEW_ENV )); then
     set_env VC_TLS_CERT "$TLS_DIR/hub.pem"
     set_env VC_TLS_KEY "$TLS_DIR/hub.key"
@@ -201,10 +223,9 @@ echo "+ write /usr/local/bin/vigicortex-hub (wrapper)"
 if (( ! DRY )); then
   cat > /usr/local/bin/vigicortex-hub <<WRAP
 #!/bin/sh
-set -a; . $ETC/hub.env; set +a
-export VC_DATA_DIR="\${VC_DATA_DIR:-/var/lib/vigicortex}"
-if [ "\$(id -u)" = 0 ]; then exec runuser -u $USER_NAME -- $APP/venv/bin/vigicortex-hub "\$@"; fi
-exec $APP/venv/bin/vigicortex-hub "\$@"
+# hub.env is read by the program itself, like systemd does (no shell parsing of passwords).
+if [ "\$(id -u)" = 0 ]; then exec runuser -u $USER_NAME -- env VC_ENV_FILE=$ETC/hub.env $APP/venv/bin/vigicortex-hub "\$@"; fi
+exec env VC_ENV_FILE=$ETC/hub.env $APP/venv/bin/vigicortex-hub "\$@"
 WRAP
   chmod 0755 /usr/local/bin/vigicortex-hub
 fi
@@ -212,8 +233,7 @@ run ln -sf "$APP/venv/bin/vcctl" /usr/local/bin/vcctl
 run systemctl daemon-reload
 
 if (( ! DRY )); then
-  set -a; . "$ETC/hub.env"; set +a
-  export VC_DATA_DIR="${VC_DATA_DIR:-/var/lib/vigicortex}"
+  VC_DATA_DIR="$(envget VC_DATA_DIR /var/lib/vigicortex)"
   install -d -o "$USER_NAME" -g "$USER_NAME" -m 0700 "$VC_DATA_DIR"
   runuser -u "$USER_NAME" -- env VC_DATA_DIR="$VC_DATA_DIR" "$APP/venv/bin/vigicortex-hub" init
   if [[ ! -s "$VC_DATA_DIR/operator.json" ]]; then
