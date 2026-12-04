@@ -12,7 +12,7 @@ from pathlib import Path
 
 _SEEN: set[str] = set()      # every VC_* name the hub reads (to spot typos and foreign settings)
 # read by other tools (agent, vc-deploy, vcctl, tests), never by the hub itself
-_OTHER_TOOLS = {"ENV_FILE", "CA", "URL", "TOKEN", "ADMIN_URL", "INGEST_URL", "ADMIN_TOKEN", "DEPLOY_ENV", "ENROLL_CODE",
+_OTHER_TOOLS = {"ENV_FILE", "CA", "URL", "TOKEN", "ADMIN_URL", "ADMIN_TOKEN", "DEPLOY_ENV", "ENROLL_CODE",
                 "CA_PEM", "AGENT_ETC", "AGENT_STATE", "TLS_TEST", "CLEANUP_ROOT"}
 
 
@@ -114,6 +114,8 @@ class Settings:
     agent_grace_min: int = 15
     agent_grace_critical_min: int = 5
     agent_max_messages_per_hour: int = 30
+    ingest_url: str = ""
+    dist_dir: Path = Path("/opt/vigicortex-hub/dist")
     max_body_bytes: int = 4 * 1024 * 1024
     extra: dict = field(default_factory=dict)
 
@@ -191,4 +193,6 @@ def load() -> Settings:
         agent_grace_min=max(1, min(240, _int("AGENT_GRACE_MIN", 15))),
         agent_grace_critical_min=max(1, min(240, _int("AGENT_GRACE_CRITICAL_MIN", 5))),
         agent_max_messages_per_hour=max(1, min(1000, _int("AGENT_MAX_MESSAGES_PER_HOUR", 30))),
+        ingest_url=_env("INGEST_URL").rstrip("/"),
+        dist_dir=Path(_env("DIST_DIR", "/opt/vigicortex-hub/dist")),
     )

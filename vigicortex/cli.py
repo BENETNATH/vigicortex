@@ -23,27 +23,109 @@ def cmd_init(a) -> int:
     os.chmod(s.data_dir, 0o700)
     dbm.init(s.db_path)
     print(f"initialised {s.data_dir}")
-    if not (s.operator_password_hash or s.operator_file.exists()):
+    if not _has_admin(s):
         print("next: vigicortex-hub set-password && systemctl enable --now vigicortex-hub")
     return 0
 
 
-def cmd_set_password(a) -> int:
-    s = _settings()
-    pw = a.password or getpass.getpass("operator password: ")
-    if len(pw) < 12:
-        print("password must be at least 12 characters", file=sys.stderr)
-        return 2
-    if not a.password and getpass.getpass("again: ") != pw:
+def _has_admin(s) -> bool:
+    from . import accounts
+    dbm.init(s.db_path)
+    accounts.bootstrap(s.db_path, s)
+    with dbm.reader(s.db_path) as c:
+        return bool(c.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND disabled=0").fetchone()[0])
+
+
+def cmd_has_admin(a) -> int:
+    """Exit 0 when an enabled admin account exists (install-hub.sh asks for a password otherwise)."""
+    return 0 if _has_admin(_settings()) else 1
+
+
+def _ask_password(given: str = "") -> str | None:
+    from . import accounts
+    pw = given or getpass.getpass("password: ")
+    try:
+        accounts.check_password(pw)
+    except accounts.AccountError as e:
+        print(e, file=sys.stderr)
+        return None
+    if not given and getpass.getpass("again: ") != pw:
         print("passwords differ", file=sys.stderr)
-        return 2
+        return None
+    return pw
+
+
+def cmd_set_password(a) -> int:
+    """Password of a portal account (default: the first admin, VC_OPERATOR_USER). Creates it as
+    an admin when it does not exist: this is also the recovery path when nobody can log in."""
+    from . import accounts
+    s = _settings()
     s.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    tmp = s.operator_file.with_suffix(".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump({"user": a.user or s.operator_user, "hash": security.hash_password(pw)}, f)
-    os.replace(tmp, s.operator_file)
-    print(f"operator password set for user {a.user or s.operator_user}")
+    _has_admin(s)
+    user = a.user or s.operator_user
+    pw = _ask_password(a.password)
+    if pw is None:
+        return 2
+    with dbm.session(s.db_path) as c:
+        try:
+            if accounts.get_user(c, user):
+                accounts.set_password(c, user, pw)
+                dbm.audit(c, "cli", "user-password-reset", user)
+                print(f"password set for {user} (their sessions were closed)")
+            else:
+                accounts.create_user(c, user, pw, "admin")
+                dbm.audit(c, "cli", "user-created", f"{user}:admin")
+                print(f"admin account {user} created")
+        except accounts.AccountError as e:
+            print(e, file=sys.stderr)
+            return 2
+    return 0
+
+
+def cmd_user(a) -> int:
+    from . import accounts
+    s = _settings()
+    _has_admin(s)
+    if a.action == "list":
+        with dbm.reader(s.db_path) as c:
+            rows = accounts.list_users(c)
+        day = lambda t: time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t else "never"
+        for r in rows:
+            print("%-24s %-9s last sign-in %s%s" % (r["username"], r["role"], day(r["last_login"]),
+                                                   "  DISABLED" if r["disabled"] else ""))
+        if not rows:
+            print("no account: vigicortex-hub set-password")
+        return 0
+    if not a.name:
+        print("a user name is required", file=sys.stderr)
+        return 2
+    if a.action == "role" and not a.role:
+        print("--role viewer|operator|admin is required", file=sys.stderr)
+        return 2
+    pw = None
+    if a.action in ("add", "passwd"):
+        pw = _ask_password()
+        if pw is None:
+            return 2
+    with dbm.session(s.db_path) as c:
+        try:
+            if a.action == "add":
+                accounts.create_user(c, a.name, pw, a.role or "operator")
+            elif a.action == "passwd":
+                accounts.set_password(c, a.name, pw)
+            elif a.action == "role":
+                accounts.update_user(c, a.name, role=a.role)
+            elif a.action == "disable":
+                accounts.update_user(c, a.name, disabled=True)
+            elif a.action == "enable":
+                accounts.update_user(c, a.name, disabled=False)
+            elif a.action == "delete":
+                accounts.delete_user(c, a.name)
+            dbm.audit(c, "cli", f"user-{a.action}", a.name)
+        except accounts.AccountError as e:
+            print(e, file=sys.stderr)
+            return 2
+    print(f"{a.action}: {a.name} done")
     return 0
 
 
@@ -134,7 +216,7 @@ def cmd_check(a) -> int:
     if urllib.parse.urlsplit(s.public_url).hostname in ("127.0.0.1", "::1", "localhost"):
         print("note          : alert links point to %s: they open only through the SSH tunnel. Set "
               "VC_PUBLIC_URL to the portal address you use (e.g. your HAProxy name)" % s.public_url)
-    print("operator      :", "set" if (s.operator_password_hash or s.operator_file.exists()) else "NOT SET")
+    print("portal admin  :", "yes" if _has_admin(s) else "NONE: run vigicortex-hub set-password")
     print("notifications :", ", ".join(notify.channels(s)) or "none")
     if "email" in notify.channels(s):
         mode = "implicit TLS" if s.smtp_port == 465 else ("STARTTLS" if s.smtp_starttls else "NO TLS (VC_SMTP_STARTTLS=0)")
@@ -197,6 +279,11 @@ def main(argv=None) -> int:
     sp.add_argument("--user")
     sp.add_argument("--password", help="avoid: visible in the process list; prefer the prompt")
     sp.set_defaults(fn=cmd_set_password)
+    su = sub.add_parser("user", help="portal accounts: list | add | passwd | role | disable | enable | delete")
+    su.add_argument("action", choices=("list", "add", "passwd", "role", "disable", "enable", "delete"))
+    su.add_argument("name", nargs="?")
+    su.add_argument("--role", choices=("viewer", "operator", "admin"))
+    su.set_defaults(fn=cmd_user)
     st = sub.add_parser("token")
     st.add_argument("--label", required=True)
     st.add_argument("--scope", choices=("read", "agent", "admin"), required=True)
@@ -209,6 +296,7 @@ def main(argv=None) -> int:
     se.add_argument("--label", default="")
     se.add_argument("--ttl", type=int, default=15, help="minutes")
     se.set_defaults(fn=cmd_enroll_code)
+    sub.add_parser("has-admin", help="exit 0 if an enabled admin account exists").set_defaults(fn=cmd_has_admin)
     sub.add_parser("serve").set_defaults(fn=cmd_serve)
     sub.add_parser("feeds-sync").set_defaults(fn=cmd_feeds)
     sub.add_parser("cycle").set_defaults(fn=cmd_cycle)

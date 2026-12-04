@@ -131,7 +131,7 @@ def evaluate(conn, host_id: int, now: float | None = None) -> dict:
     for rule in RULES:
         since = now - rule.window
         rows = [r for r in conn.execute(
-            "SELECT source, template, count, ips, sample FROM log_events "
+            "SELECT source, template, count, ips, sample, ts FROM log_events "
             "WHERE host_id=? AND ts>=?", (host_id, since))
             if (rule.sources is None or rule.sources.search(r["source"]))
             and rule.pattern.search(r["template"] if rule.id != "web-probe"
@@ -144,11 +144,12 @@ def evaluate(conn, host_id: int, now: float | None = None) -> dict:
         active.add(key)
         fnd.upsert(conn, host_id, "log", key, sev, f"{rule.title}: {total} in the last hour",
                    {"rule": rule.id, "count": total, "window_s": rule.window,
-                    "top_ips": _top_ips(rows), "untrusted_sample": rows[0]["sample"] if rows else ""}, now)
+                    "top_ips": _top_ips(rows), "untrusted_sample": rows[0]["sample"] if rows else ""}, now,
+                   evidence_ts=max(r["ts"] for r in rows))
     # success after brute force from the same address = probable compromise
     fails_24h = _top_ips_all(conn, host_id, now - 86400, _FAIL_RULE)
     accepts = [r for r in conn.execute(
-        "SELECT template, ips, sample, last_ts FROM log_events WHERE host_id=? AND ts>=? AND source LIKE 'sshd%'",
+        "SELECT template, ips, sample, ts FROM log_events WHERE host_id=? AND ts>=? AND source LIKE 'sshd%'",
         (host_id, now - 86400)) if _ACCEPT.search(r["template"])]
     for r in accepts:
         for ip in json.loads(r["ips"] or "{}"):
@@ -162,7 +163,7 @@ def evaluate(conn, host_id: int, now: float | None = None) -> dict:
                             # one example line of each (accounts used, time): lets a human tell a
                             # mistyped deployment password from a real compromise
                             "untrusted_sample_success": r["sample"] if ip in (r["sample"] or "") else "",
-                            "untrusted_sample_failure": fail}, now)
+                            "untrusted_sample_failure": fail}, now, evidence_ts=r["ts"])
     active |= _novelty_and_spikes(conn, host_id, now)
     resolved = fnd.resolve_absent(conn, host_id, "log", active, now)
     return {"active": sorted(active), "resolved": resolved}
@@ -191,7 +192,7 @@ def _novelty_and_spikes(conn, host_id: int, now: float) -> set[str]:
     oldest = conn.execute("SELECT MIN(ts) FROM log_events WHERE host_id=?", (host_id,)).fetchone()[0]
     if oldest is not None and now - oldest >= 2 * 86400:
         new = conn.execute(
-            "SELECT source, template, SUM(count) c FROM log_events WHERE host_id=? AND severity='err' "
+            "SELECT source, template, SUM(count) c, MAX(ts) last FROM log_events WHERE host_id=? AND severity='err' "
             "GROUP BY tpl_hash HAVING MIN(ts) >= ? ORDER BY c DESC LIMIT 10",
             (host_id, now - 86400)).fetchall()
         if new:
@@ -200,7 +201,8 @@ def _novelty_and_spikes(conn, host_id: int, now: float) -> set[str]:
             active.add(key)
             fnd.upsert(conn, host_id, "log", key, sev, f"{len(new)}+ new error pattern(s) in the last 24h",
                        {"rule": "novel-errors", "untrusted_templates": [
-                           {"source": r["source"], "template": r["template"], "count": r["c"]} for r in new]}, now)
+                           {"source": r["source"], "template": r["template"], "count": r["c"]} for r in new]}, now,
+                       evidence_ts=max(r["last"] for r in new))
     # spikes: this window vs the per-push average over the previous 7 days
     cur = conn.execute(
         "SELECT tpl_hash, source, template, SUM(count) c FROM log_events WHERE host_id=? AND severity='err' "

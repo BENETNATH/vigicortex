@@ -39,7 +39,7 @@ write a bad paragraph above correct facts, or let the hub send the raw alert a f
 On the hub:
 
 ```bash
-sudo vigicortex-hub token --label hermes --scope agent      # shown once
+sudo vigicortex-hub token --label hermes --scope agent      # shown once (or portal > API tokens)
 sudoedit /etc/vigicortex-hub/hub.env
 #   VC_AGENT_ALERTS=1
 #   VC_AGENT_GRACE_CRITICAL_MIN=5     (optional)

@@ -215,6 +215,19 @@ DEP
     install -m 0644 "$TLS_DIR/ca.pem" "$ETC/ca.pem"     # readable copy for vc-deploy (tls/ is 0750)
     chmod 0644 "$ETC/deploy.env"
   fi
+  # the address machines use to reach the hub: the portal's "Add a host" command needs it
+  if [[ -z "$(envget VC_INGEST_URL '')" ]]; then
+    set_env VC_INGEST_URL "https://${TLS_IPS[0]}:$INGEST_PORT"
+  fi
+fi
+# public files for the one-command install of the portal ("Add a host"): the agent of THIS
+# checkout and the private CA. Root-owned, read-only for the hub; pinned by SHA-256 in the command.
+run install -d -m 0755 "$APP/dist"
+run install -m 0644 "$SRC/client/vc-agent" "$APP/dist/vc-agent"
+if [[ -f "$ETC/tls/ca.pem" ]]; then
+  run install -m 0644 "$ETC/tls/ca.pem" "$APP/dist/ca.pem"
+else
+  run rm -f "$APP/dist/ca.pem"     # public certificate: clients use the system CAs
 fi
 (( NEW_ENV )) && echo "-> review $ETC/hub.env (notifications) and restart the hub after editing it"
 run install -m 0644 "$SRC/deploy/systemd/vigicortex-hub.service" /etc/systemd/system/vigicortex-hub.service
@@ -236,9 +249,9 @@ if (( ! DRY )); then
   VC_DATA_DIR="$(envget VC_DATA_DIR /var/lib/vigicortex)"
   install -d -o "$USER_NAME" -g "$USER_NAME" -m 0700 "$VC_DATA_DIR"
   runuser -u "$USER_NAME" -- env VC_DATA_DIR="$VC_DATA_DIR" "$APP/venv/bin/vigicortex-hub" init
-  if [[ ! -s "$VC_DATA_DIR/operator.json" ]]; then
-    echo "Set the portal password now (12+ characters):"
-    runuser -u "$USER_NAME" -- env VC_DATA_DIR="$VC_DATA_DIR" "$APP/venv/bin/vigicortex-hub" set-password </dev/tty
+  if ! runuser -u "$USER_NAME" -- env VC_ENV_FILE="$ETC/hub.env" "$APP/venv/bin/vigicortex-hub" has-admin; then
+    echo "Create the first portal account (admin), password 12+ characters:"
+    runuser -u "$USER_NAME" -- env VC_ENV_FILE="$ETC/hub.env" "$APP/venv/bin/vigicortex-hub" set-password </dev/tty
   fi
 fi
 run systemctl enable vigicortex-hub
@@ -255,7 +268,8 @@ if (( ${#TLS_IPS[@]} )); then
   echo "Clients reach the hub at https://${TLS_IPS[0]}:${INGEST_PORT:-8780} (open that port on the internal firewall)."
   echo "Portal: from your computer   ssh -L 8781:127.0.0.1:${ADMIN_PORT:-8781} ${SUDO_USER:-you}@${TLS_IPS[0]}"
   echo "        then open https://127.0.0.1:8781 (accept the private certificate once)."
-  echo "Deploy: sudo vigicortex-hub token --label deploy --scope admin, export VC_ADMIN_TOKEN=..., then client/vc-deploy."
+  echo "Add hosts: portal > Add a host (one command per machine), or from here:"
+  echo "        client/vc-deploy install --hosts-file hosts.txt --ask-pass   (no token needed on the hub)"
 else
   echo "Next: TLS. Internal network without DNS: re-run with --tls-ip <hub address>."
   echo "      Public names: put a reverse proxy in front (deploy/Caddyfile.example)."

@@ -394,19 +394,45 @@ Collector settings (`[collect]` section):
 
 ### Portal
 
-Layout A: `ssh -L 8781:127.0.0.1:8781 you@<hub>` then `https://127.0.0.1:8781`; layout B: your
-admin name. HTTP basic auth (user `admin` by default, password set at install; change it with
-`sudo vigicortex-hub set-password`).
+Layout A: `ssh -L 8781:127.0.0.1:8781 you@<hub>` then `https://127.0.0.1:8781`, or behind your
+HAProxy on the internal network ([deploy/haproxy.cfg.example](deploy/haproxy.cfg.example));
+layout B: your admin name. Sign in with a **portal account**: the first one (admin) is created at
+install; after an upgrade from 2.0 the former single operator becomes that admin account.
+
+**Accounts and roles** (page *Accounts*, admins only):
+
+| role | can |
+|---|---|
+| viewer | see everything |
+| operator | + acknowledge, mute, resolve findings, add notes, add hosts, manage standing queries |
+| admin | + accounts, API tokens, host revocation |
+
+Sessions: HttpOnly cookie (only its hash is stored), 12 h idle / 7 days maximum, closed on
+sign-out, password change, or when the account is disabled. A role change applies at once.
+Lost access: `sudo vigicortex-hub set-password` (or `user passwd <name>`) on the hub.
 
 | page | |
 |---|---|
-| Fleet | every host: state, OS and kernel, open findings by severity, pending security updates, disk, load, last seen |
-| Host | findings, pending security updates, metrics, disks, containers, ports, top log patterns (24 h), packages |
-| Findings | the inbox: filter, ack, mute, resolve, reopen; each finding shows its details and notes |
-| CVE / package | "who is exposed to CVE-X", "who has P < V", and standing watches |
-| Enroll | one-time enrollment codes |
+| Fleet | every host: address, state, OS and kernel, open findings by severity, security updates, disk, memory, load, last report |
+| Host | findings, security updates, disks, containers, ports, log patterns (24 h), packages |
+| Findings | the inbox: filter, bulk acknowledge / mute / resolve; each finding shows readable details and notes |
+| Who is exposed? | "who is exposed to CVE-X", "who has P < V", and standing queries |
+| Add a host | a one-time code and **one command to paste on the machine** (see below) |
 | Digests | daily and agent digests |
-| Status | hub health: feeds, last cycle, notification channels, API tokens, audit trail |
+| Hub status | feeds, last cycle, notification channels, audit trail |
+| Accounts, API tokens | admins: accounts and roles; create and revoke tokens (shown once) |
+
+**Resolve** is offered only for findings that do not close by themselves (logs, security events):
+a resolved log finding comes back only if new events arrive. CVE, disk or service findings close
+when their cause is gone; acknowledge them (they return only if they get worse) or mute them.
+
+**Add a host from the portal.** Type the host name; the portal shows a command to paste in an SSH
+session on that machine. It downloads the hub CA and the agent from the ingest port, checks both
+against SHA-256 fingerprints written in the command, runs the agent's preflight, installs,
+enrolls with a one-time code and checks the first report. The hub itself never connects to your
+machines (it holds no SSH or root access to them, by design). Trust: the files come from the hub,
+so this trusts the hub at the moment you install, exactly like running `vc-deploy` on the hub;
+already installed agents never take anything from the hub.
 
 ### CLI: `vcctl`
 
@@ -429,17 +455,20 @@ All output is JSON.
 
 ### API
 
-Base path `/api/v1` on the admin listener; `Authorization: Bearer <token>` or basic auth
-(state-changing basic-auth calls also need the header `X-VC-CSRF: 1`). Scopes:
-`read` < `agent` < `admin`.
+Base path `/api/v1` on the admin listener; `Authorization: Bearer <token>`, or a portal account
+(session cookie, or basic auth for scripts; state-changing calls also need the header
+`X-VC-CSRF: 1`). Token scopes: `read`, `agent` (read + notes, digests, agent alerts), `admin`.
+Accounts: viewer = read, operator = read + operate, admin = everything.
 
 | method & path | scope |
 |---|---|
 | `GET /status`, `/hosts`, `/hosts/{name}`, `/hosts/{name}/packages?q=`, `/hosts/{name}/logs?hours=` | read |
 | `GET /findings?status=&min_severity=&host=&kind=`, `/findings/{id}` | read |
 | `GET /cve/{CVE-ID}`, `/query/package?target=`, `/watches`, `/digests`, `/digests/{id}` | read |
-| `POST /findings/{id}/notes`, `POST /digests` | agent |
-| `POST /findings/{id}/{ack|mute|reopen|resolve}`, `POST/DELETE /watches`, `POST /enroll-codes`, `DELETE /hosts/{name}`, `/api-tokens` | admin |
+| `POST /findings/{id}/notes`, `POST /digests` | agent, operator |
+| `POST /findings/{id}/{ack|mute|reopen|resolve}`, `POST /findings-bulk`, `POST/DELETE /watches`, `POST /enroll-codes` | operator, admin |
+| `DELETE /hosts/{name}`, `/api-tokens`, `/users` | admin |
+| `GET /me`, `POST /me/password` | any account |
 
 Tokens: `sudo vigicortex-hub token --label hermes --scope agent` on the hub, or
 `POST /api/v1/api-tokens` as admin. (No public OpenAPI schema is served: this table is the reference.)
@@ -518,7 +547,7 @@ for every variable with its default. Most used:
 | `VC_FEED_REFRESH_HOURS` | `6` | vulnerability feed refresh (conditional download); a failing feed is retried every 30 min |
 | `VC_DATA_DIR` | `/var/lib/vigicortex` | |
 
-Hub administration on the hub VM: `sudo vigicortex-hub {check|set-password|token|enroll-code|feeds-sync|cycle|daily}`.
+Hub administration on the hub VM: `sudo vigicortex-hub {check|set-password|user|token|tokens|token-revoke|enroll-code|feeds-sync|cycle|daily|notify-test}`.
 
 ## Uninstall
 

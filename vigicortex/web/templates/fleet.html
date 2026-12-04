@@ -1,29 +1,38 @@
 {% extends "base.html" %}
 {% block body %}
-<h1>Fleet <small>{{ hosts|length }} host{{ '' if hosts|length == 1 else 's' }}</small></h1>
-<div class="pills">
-  {% for s in ['critical','high','medium','low'] %}
-    <a class="pill sev-{{ s }}" href="/findings?min_severity={{ s }}">{{ summary[s] }} {{ s }}</a>
-  {% endfor %}
+<div class="head">
+  <div><h1>Fleet</h1><div class="sub">{{ hosts|length }} host{{ '' if hosts|length == 1 else 's' }} reporting every few minutes</div></div>
+  {% if me and me.can('operate') %}<div class="actions"><a class="btn primary" href="/enroll">+ Add a host</a></div>{% endif %}
 </div>
+
+<div class="cards">
+  <a class="card crit" href="/findings?min_severity=critical"><div class="k">Critical findings</div><div class="v">{{ summary['critical'] }}</div></a>
+  <a class="card high" href="/findings?min_severity=high"><div class="k">High findings</div><div class="v">{{ summary['high'] }}</div></a>
+  <a class="card med" href="/findings?min_severity=medium"><div class="k">Medium</div><div class="v">{{ summary['medium'] }}</div></a>
+  <div class="card {{ 'ok' if not (states.silent or states.down or states.never) else 'high' }}"><div class="k">Hosts reporting</div><div class="v">{{ states.ok }}<span class="of"> / {{ hosts|length }}</span></div></div>
+  <div class="card {{ 'med' if updates else 'ok' }}"><div class="k">Hosts with security updates</div><div class="v">{{ updates }}</div></div>
+</div>
+
 {% if not hosts %}
-<p class="empty">No host enrolled yet. <a href="/enroll">Enroll the first one</a>.</p>
+<div class="panel empty">No host enrolled yet. {% if me and me.can('operate') %}<a href="/enroll">Add the first one</a>.{% endif %}</div>
 {% else %}
-<table>
-<thead><tr><th>Host</th><th>State</th><th>OS / kernel</th><th>Open findings</th><th>Security updates</th><th>Disk</th><th>Load</th><th>Last report</th></tr></thead>
+<div class="tablewrap"><table>
+<thead><tr><th>Host</th><th>Address</th><th>State</th><th>System</th><th>Open findings</th><th>Updates</th><th>Disk</th><th>Memory</th><th class="num">Load</th><th>Last report</th></tr></thead>
 <tbody>
 {% for h in hosts %}
 <tr>
-  <td><a href="/hosts/{{ h.name }}"><strong>{{ h.name }}</strong></a><br><small title="address the hub received the last report from">{{ h.ip or '-' }}</small></td>
-  <td><span class="dot {{ h.state }}"></span> {{ h.state }}{% if h.reboot %} <span class="tag">reboot</span>{% endif %}</td>
-  <td>{{ h.os }}<br><small>{{ h.kernel }}</small></td>
-  <td>{% for s in ['critical','high','medium','low'] %}{% if h.findings.get(s) %}<span class="pill sev-{{ s }}">{{ h.findings[s] }}</span> {% endif %}{% endfor %}{% if not h.findings %}<small>none</small>{% endif %}</td>
-  <td>{% if h.pending_updates %}<span class="tag warn">{{ h.pending_updates }} package{{ '' if h.pending_updates == 1 else 's' }}</span>{% else %}<small>-</small>{% endif %}</td>
-  <td>{{ '%.0f%%'|format(h.disk_max) if h.disk_max is not none else '-' }}</td>
-  <td>{{ '%.1f'|format(h.load5) if h.load5 is not none else '-' }}</td>
-  <td title="{{ h.last_seen|ts }}">{{ h.last_seen|ago }}</td>
+  <td><a href="/hosts/{{ h.name }}"><strong>{{ h.name }}</strong></a></td>
+  <td class="mono" title="address the hub received the last report from">{{ h.ip or '-' }}</td>
+  <td class="nowrap"><span class="dot {{ h.state }}"></span>{{ {'ok': 'reporting', 'silent': 'late', 'down': 'down', 'never': 'never reported'}[h.state] }}{% if h.reboot %} <span class="badge warn">reboot</span>{% endif %}</td>
+  <td>{{ h.os }}<br><span class="faint mono">{{ h.kernel }}</span></td>
+  <td class="nowrap">{% for s in ['critical','high','medium','low'] %}{% if h.findings.get(s) %}<a class="sev compact sev-{{ s }}" href="/findings?host={{ h.name }}&amp;min_severity={{ s }}">{{ h.findings[s] }} {{ s }}</a> {% endif %}{% endfor %}{% if not h.findings %}<span class="badge ok">none</span>{% endif %}</td>
+  <td>{% if h.pending_updates %}<span class="badge warn">{{ h.pending_updates }} package{{ '' if h.pending_updates == 1 else 's' }}</span>{% else %}<span class="faint">up to date</span>{% endif %}</td>
+  <td>{% if h.disk_max is not none %}<div class="bar {{ 'bad' if h.disk_max >= 90 else ('warn' if h.disk_max >= 80) }}" title="fullest partition: {{ '%.0f'|format(h.disk_max) }}%"><i class="w{{ (h.disk_max / 5)|round|int * 5 }}"></i></div>{% else %}-{% endif %}</td>
+  <td>{% if h.mem_pct is not none %}<div class="bar {{ 'bad' if h.mem_pct >= 95 else ('warn' if h.mem_pct >= 85) }}" title="{{ '%.0f'|format(h.mem_pct) }}% used"><i class="w{{ (h.mem_pct / 5)|round|int * 5 }}"></i></div>{% else %}-{% endif %}</td>
+  <td class="num">{{ '%.1f'|format(h.load5) if h.load5 is not none else '-' }}</td>
+  <td class="nowrap" title="{{ h.last_seen|ts }}">{{ h.last_seen|ago }}</td>
 </tr>
 {% endfor %}
-</tbody></table>
+</tbody></table></div>
 {% endif %}
 {% endblock %}

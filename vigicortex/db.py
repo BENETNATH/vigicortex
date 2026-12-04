@@ -6,7 +6,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE hosts(
@@ -131,6 +131,20 @@ CREATE TABLE audit(
   action TEXT NOT NULL, detail TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE users(
+  id INTEGER PRIMARY KEY,
+  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  pw_hash TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('viewer', 'operator', 'admin')),
+  disabled INTEGER NOT NULL DEFAULT 0,
+  created_at REAL NOT NULL, last_login REAL, pw_changed_at REAL
+);
+CREATE TABLE sessions(
+  sid_hash TEXT PRIMARY KEY,                   -- SHA-256 of the cookie value; the value is never stored
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at REAL NOT NULL, last_seen REAL NOT NULL, ip TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX sessions_user ON sessions(user_id);
 """
 
 
@@ -154,6 +168,22 @@ MIGRATIONS = {
   delivered_at REAL, channels TEXT NOT NULL DEFAULT '', attempts INTEGER NOT NULL DEFAULT 0,
   next_try REAL NOT NULL DEFAULT 0
 );
+""",
+    # 2 -> 3: portal accounts (roles) and login sessions
+    2: """CREATE TABLE users(
+  id INTEGER PRIMARY KEY,
+  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  pw_hash TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('viewer', 'operator', 'admin')),
+  disabled INTEGER NOT NULL DEFAULT 0,
+  created_at REAL NOT NULL, last_login REAL, pw_changed_at REAL
+);
+CREATE TABLE sessions(
+  sid_hash TEXT PRIMARY KEY,                   -- SHA-256 of the cookie value; the value is never stored
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at REAL NOT NULL, last_seen REAL NOT NULL, ip TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX sessions_user ON sessions(user_id);
 """,
 }
 

@@ -662,3 +662,18 @@ def test_cli_tokens_list_and_revoke(monkeypatch, tmp_path, capsys):
     assert cli.main(["token-revoke", "deploy"]) == 0
     assert cli.main(["tokens"]) == 0 and "REVOKED" in capsys.readouterr().out
     assert cli.main(["token-revoke", "deploy"]) == 1
+
+
+def test_log_finding_closed_by_hand_reopens_only_on_new_events(s):
+    hid = add_host(s)
+    t0 = time.time() - 600
+    fail = ev("sshd", "Failed password for <u> from <ip> port <n> ssh2", n=25, ips={"1.2.3.4": 25})
+    evaluate(s, hid, [fail], now=t0)
+    with dbm.session(s.db_path) as c:
+        fid = c.execute("SELECT id FROM findings WHERE key='log:ssh-auth-fail'").fetchone()[0]
+        fnd.set_status(c, fid, "resolve", now=t0 + 60)
+        logs.evaluate(c, hid, t0 + 120)             # next report, no new event: stays closed
+        assert c.execute("SELECT status FROM findings WHERE id=?", (fid,)).fetchone()[0] == "resolved"
+    evaluate(s, hid, [fail], now=t0 + 180)          # new failures: reopened
+    with dbm.reader(s.db_path) as c:
+        assert c.execute("SELECT status FROM findings WHERE id=?", (fid,)).fetchone()[0] == "open"

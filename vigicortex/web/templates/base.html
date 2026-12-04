@@ -8,20 +8,30 @@
 <script src="/static/app.js" defer></script>
 </head>
 <body>
-<header>
-  <a class="brand" href="/">VigiCortex</a>
-  <nav>
-    <a href="/" class="{{ 'on' if nav == 'fleet' }}">Fleet</a>
-    <a href="/findings" class="{{ 'on' if nav == 'findings' }}">Findings</a>
-    <a href="/cve" class="{{ 'on' if nav == 'cve' }}">CVE query</a>
-    <a href="/digests" class="{{ 'on' if nav == 'digests' }}">Digests</a>
-    <a href="/enroll" class="{{ 'on' if nav == 'enroll' }}">Enroll</a>
-    <a href="/status" class="{{ 'on' if nav == 'status' }}">Hub</a>
-  </nav>
-</header>
+<aside class="side">
+  <a class="brand" href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/></svg>VigiCortex</a>
+  <a class="nav {{ 'on' if nav == 'fleet' }}" href="/">Fleet</a>
+  <a class="nav {{ 'on' if nav == 'findings' }}" href="/findings">Findings</a>
+  <a class="nav {{ 'on' if nav == 'cve' }}" href="/cve">Who is exposed?</a>
+  <a class="nav {{ 'on' if nav == 'digests' }}" href="/digests">Digests</a>
+  {% if me and me.can('operate') %}<a class="nav {{ 'on' if nav == 'enroll' }}" href="/enroll">Add a host</a>{% endif %}
+  <a class="nav {{ 'on' if nav == 'status' }}" href="/status">Hub status</a>
+  {% if me and me.can('admin') %}
+  <div class="sep">Administration</div>
+  <a class="nav {{ 'on' if nav == 'users' }}" href="/admin/users">Accounts</a>
+  <a class="nav {{ 'on' if nav == 'tokens' }}" href="/admin/tokens">API tokens</a>
+  {% endif %}
+  {% if me %}
+  <div class="me">
+    <div><strong>{{ me.label }}</strong></div>
+    <div class="role">{{ me.scope }}</div>
+    <div class="links">{% if me.kind == 'user' %}<a href="/account">My account</a>{% endif %}{% if me.via == 'session' %}<button data-logout>Sign out</button>{% endif %}</div>
+  </div>
+  {% endif %}
+</aside>
 <main>
 {% block body %}{% endblock %}
 </main>
-<footer>VigiCortex {{ version }} · host-supplied text is untrusted and shown escaped</footer>
+<footer>VigiCortex {{ version }} · text coming from monitored hosts is untrusted and shown escaped</footer>
 </body>
 </html>

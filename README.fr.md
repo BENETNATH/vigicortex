@@ -92,8 +92,11 @@ accepté par le hub.
 
 ```bash
 ssh -L 8781:127.0.0.1:8781 vous@192.0.2.10
-# puis ouvrir https://127.0.0.1:8781 (accepter une fois le certificat privé), utilisateur admin
+# puis ouvrir https://127.0.0.1:8781 (accepter une fois le certificat privé)
 ```
+
+Connexion avec le compte admin créé à l'installation (après une mise à jour depuis la 2.0, l'ancien
+« operator » devient ce compte admin, même mot de passe).
 
 Sans tunnel, depuis le réseau interne : derrière votre HAProxy, avec un nom réservé aux adresses
 internes, la liaison HAProxy → hub chiffrée et le certificat du hub vérifié. Le hub applique la même
@@ -138,10 +141,34 @@ sudo vc-agent logs test monappli      # montre ce qui serait envoyé, n'envoie r
 ou à l'installation : `vc-deploy install … --log monappli:file:/var/log/monappli/*.log`.
 Ces sources sont configurées sur le client uniquement : le hub ne peut pas les modifier.
 
+## Le portail
+
+* **Comptes** (page *Accounts*, réservée aux admins) : trois rôles. **viewer** voit tout sans rien
+  changer ; **operator** acquitte, met en sourdine, résout, annote, ajoute des machines et gère les
+  requêtes permanentes ; **admin** gère en plus les comptes, les jetons d'API et la révocation des
+  machines. Chacun change son mot de passe dans *My account*. Une session dure 12 h sans activité
+  (7 jours au plus) et se ferme à la déconnexion, au changement de mot de passe ou à la
+  désactivation du compte. Plus personne ne peut se connecter : `sudo vigicortex-hub set-password`
+  sur le hub (ou `sudo vigicortex-hub user passwd <nom>`).
+* **Ajouter une machine** (*Add a host*) : vous tapez son nom, le portail affiche **une commande à
+  coller dans une session SSH sur cette machine**. Elle télécharge la CA et l'agent depuis le hub,
+  vérifie leurs empreintes SHA-256 inscrites dans la commande, lance la vérification préalable,
+  installe, enrôle avec un code à usage unique et vérifie le premier rapport. Le hub ne se connecte
+  jamais à vos machines : il n'a aucun accès SSH ni root sur elles, volontairement (un hub piraté
+  ne doit pas donner vos machines). Cette commande fait confiance au hub au moment de
+  l'installation, comme `vc-deploy` lancé depuis le hub ; les agents déjà installés ne prennent
+  jamais rien au hub. Pour plusieurs machines : `client/vc-deploy install` (sans jeton depuis le hub).
+* **Alertes** : filtres, sélection multiple (acquitter, sourdine 7 jours, résoudre). *Resolve*
+  n'est proposé que pour les alertes qui ne se ferment pas seules (logs, sécurité) : une alerte de
+  logs résolue ne revient que si de nouveaux événements arrivent. Une alerte CVE, disque ou service
+  se ferme seule quand la cause disparaît : acquittez-la (elle ne revient que si elle s'aggrave) ou
+  mettez-la en sourdine.
+* **Flotte** : adresse de chaque machine (celle d'où le hub a reçu le dernier rapport), état,
+  système, alertes, mises à jour de sécurité, disque, mémoire, charge.
+
 ## Au quotidien
 
-* Portail (par tunnel SSH) : flotte, hôte, alertes (acquitter, mettre en sourdine, résoudre),
-  recherche CVE/paquet, requêtes permanentes, enrôlement, digests, état du hub.
+* Portail (tunnel SSH ou HAProxy interne) : voir ci-dessus.
 * CLI sur le hub : `export VC_URL=https://127.0.0.1:8781 VC_CA=/etc/vigicortex-hub/ca.pem VC_TOKEN=vca_...`
   puis `vcctl cve CVE-2024-6387`, `vcctl pkg 'openssl<3.0.11'`, `vcctl findings --min-severity high`.
 * Votre agent IA (Hermes ou autre) : voir « Alertes analysées par Hermes » ci-dessous.

@@ -220,7 +220,8 @@ def test_portal_pages_and_csp(hub):
         assert "script-src 'self'" in r.headers["content-security-policy"] and "unsafe-inline" not in \
             r.headers["content-security-policy"].split("script-src")[1].split(";")[0]
         assert "<script>" not in r.text                                   # no inline script anywhere
-    assert c.get("/").status_code == 401
+    r = c.get("/", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith("/login?next=")
 
 
 def test_hostile_log_content_is_escaped_in_portal(hub):

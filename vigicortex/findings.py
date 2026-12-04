@@ -20,10 +20,22 @@ def _dump(detail: dict) -> str:
     return s
 
 
+# Kinds a person may close by hand. The others describe a condition the hub re-evaluates on
+# every report or cycle (a vulnerable package, a full disk...): they resolve by themselves
+# when the condition is gone, and closing them by hand would only reopen them.
+MANUAL_RESOLVE_KINDS = ("log", "security", "hub")
+
+
 def upsert(conn, host_id, kind: str, key: str, severity: str, title: str,
-           detail: dict | None = None, now: float | None = None) -> tuple[int, str]:
+           detail: dict | None = None, now: float | None = None,
+           evidence_ts: float | None = None) -> tuple[int, str]:
     """Create or refresh a finding. Returns (id, event) where event is one of
-    new | reopened | escalated | updated | suppressed."""
+    new | reopened | escalated | updated | suppressed.
+
+    `evidence_ts`: when the newest piece of evidence was received. A resolved finding is
+    reopened only by evidence newer than its resolution (log rules look back over a window:
+    without this, a finding closed by hand would reopen at the next report from the same,
+    already-seen events)."""
     now = now if now is not None else time.time()
     if severity not in RANK:
         raise ValueError(f"bad severity {severity!r}")
@@ -41,6 +53,8 @@ def upsert(conn, host_id, kind: str, key: str, severity: str, title: str,
     event = "updated"
     new_status = status
     if status == "resolved":
+        if evidence_ts is not None and row["resolved_at"] and evidence_ts <= row["resolved_at"]:
+            return fid, "suppressed"          # nothing new since it was closed
         new_status, event = "open", "reopened"
     elif status == "acked" and _rank(severity) > _rank(old):
         new_status, event = "open", "escalated"

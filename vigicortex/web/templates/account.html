@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block body %}
+<div class="head"><div><h1>My account</h1><div class="sub">{{ me.label }} · {{ me.scope }}</div></div></div>
+<div class="panel">
+<h2>Change my password</h2>
+<form data-me-password class="stack">
+  <label for="c">Current password</label><input id="c" name="current" type="password" autocomplete="current-password" required>
+  <label for="n">New password <span class="faint">(12 characters or more)</span></label><input id="n" name="password" type="password" autocomplete="new-password" minlength="12" required>
+  <label for="n2">New password again</label><input id="n2" name="password2" type="password" autocomplete="new-password" minlength="12" required>
+  <div><button class="primary">Change password</button></div>
+</form>
+<p class="faint">Changing it signs you out everywhere.</p>
+</div>
+{% endblock %}

@@ -15,7 +15,7 @@ Please do not open a public issue. Use the repository's private vulnerability re
 |---|---|---|
 | your machines (clients) | fleet | the hub has **no way** to act on them |
 | the hub database (inventory, findings) | hub, `/var/lib/vigicortex` (0700) | dedicated user, hardened unit, hostile-input handling |
-| portal password | hub, scrypt hash in `operator.json` (0600) | lockout after 5 failures / 10 min |
+| portal accounts | hub database (0600): scrypt hashes, roles; sessions stored as SHA-256 of the cookie | lockout after 5 failures / 10 min per address; 12 h idle / 7 d max sessions |
 | API tokens, client tokens | hub stores SHA-256 only; clients keep theirs in `/etc/vigicortex/token` (0640 root:vigicortex) | revocable, scoped, machine-bound (clients) |
 | enrollment codes | hub stores SHA-256 only | single use, 15 min default, bound to a host name, lockout |
 | your SSH credentials, admin deploy token | wherever you run `vc-deploy` (the hub or your computer), only during a run | password in a private tmpfs file deleted at exit; never stored by the hub service; never in argv/env |
@@ -65,11 +65,15 @@ operator → clients (SSH, out of band; from the hub or from your computer throu
 
 ### Web attacker against the portal (S6)
 
-* HTTP basic auth over TLS, lockout, constant-time comparisons.
-* CSP `default-src 'self'` with no inline script, `frame-ancestors 'none'`, `nosniff`,
-  `no-referrer`, HSTS when served over HTTPS.
-* State-changing calls with basic credentials require the `X-VC-CSRF: 1` header (sent by the
-  portal's own script) and reject cross-site `Origin` / `Sec-Fetch-Site`.
+* Portal accounts with roles (viewer / operator / admin) checked on every request; login form,
+  session cookie `__Host-vc_session` (HttpOnly, Secure, SameSite=Lax) whose value is never stored
+  (SHA-256 only); sessions end on sign-out, idle timeout, password change, disabling; the last
+  enabled admin cannot be removed. Same scrypt cost and timing whether the account exists or not.
+* CSP `default-src 'none'`, scripts and styles from the hub only (no inline script or style),
+  `frame-ancestors 'none'`, `nosniff`, `Referrer-Policy: same-origin`, HSTS over HTTPS.
+* State-changing calls made by an account require the `X-VC-CSRF: 1` header (a cross-site form
+  cannot set it) and reject cross-site `Sec-Fetch-Site` / `Origin`; the login form rejects
+  cross-site posts (no login CSRF); the post-login redirect only accepts local paths.
 * Jinja2 autoescaping everywhere; no unauthenticated OpenAPI schema or docs page.
 
 ### Prompt injection through logs (S10)
@@ -111,8 +115,8 @@ period (5 min critical, 15 min otherwise) is sent raw by the hub; agent messages
 
 ### Audit (S9)
 
-Every state change made by the operator, an API token or the CLI (enrollment codes, tokens,
-revocations, finding actions, watches, digests) is recorded in the `audit` table (kept 365 days)
+Every state change made by an account, an API token or the CLI (sign-ins, accounts, enrollment
+codes, tokens, revocations, finding actions, watches, digests) is recorded in the `audit` table (kept 365 days)
 and shown on the Status page.
 
 ## Out of scope / known limits
@@ -121,5 +125,10 @@ and shown on the Status page.
   It cannot affect other clients or the hub beyond its own records.
 * Availability under a determined denial-of-service on the ingest listener is bounded by rate
   limits but not guaranteed; put ingest behind your normal network filtering.
-* Basic auth has no second factor: keep the admin listener on a management network or VPN.
+* Accounts have no second factor yet: keep the admin listener on a management network, behind
+  an SSH tunnel or a reverse proxy restricted to your workstations.
+* "Add a host" in the portal downloads the agent from the hub: an attacker who controls the hub
+  at that moment could serve a modified agent with matching fingerprints. It is the same trust as
+  running `vc-deploy` on the hub; for the strictest setup, deploy from your own checkout
+  (`vc-deploy --jump`). Installed agents never fetch code from the hub.
 * The hub trusts the Debian and Ubuntu feeds it downloads over HTTPS.

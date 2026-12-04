@@ -199,7 +199,8 @@ def test_schema_migration_from_v1(tmp_path):
     db = tmp_path / "old.db"
     dbm.init(db)
     con = sqlite3.connect(db)
-    con.executescript("DROP TABLE agent_messages; ALTER TABLE findings DROP COLUMN alert_since; "
+    con.executescript("DROP TABLE sessions; DROP TABLE users; "
+                      "DROP TABLE agent_messages; ALTER TABLE findings DROP COLUMN alert_since; "
                       "INSERT INTO findings(host_id, kind, key, severity, title, first_seen, last_seen) "
                       "VALUES(NULL,'hub','hub:x','high','t',100,200); PRAGMA user_version=1;")
     con.close()
@@ -208,6 +209,7 @@ def test_schema_migration_from_v1(tmp_path):
     assert con.execute("PRAGMA user_version").fetchone()[0] == dbm.SCHEMA_VERSION
     assert con.execute("SELECT alert_since FROM findings").fetchone()[0] == 200
     con.execute("SELECT * FROM agent_messages").fetchall()
+    con.execute("SELECT * FROM users").fetchall()
     con.close()
 
 

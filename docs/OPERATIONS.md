@@ -7,7 +7,7 @@
 | program | `/opt/vigicortex-hub/venv` (wrappers `/usr/local/bin/vigicortex-hub`, `vcctl`) |
 | configuration | `/etc/vigicortex-hub/hub.env` (root:vc-hub 0640); `deploy.env` and `ca.pem` (0644, not secret) |
 | TLS (layout A) | `/etc/vigicortex-hub/tls/` (0750): `ca.key` root 0600, `hub.key` 0640, `ca.pem`/`hub.pem` |
-| data | `/var/lib/vigicortex/vigicortex.db` (+ `-wal`), `operator.json`, `backups/` — all 0600/0700 |
+| data | `/var/lib/vigicortex/vigicortex.db` (+ `-wal`), `backups/` — all 0600/0700 |
 | service | `vigicortex-hub.service`, logs in `journalctl -u vigicortex-hub` |
 
 `sudo vigicortex-hub …` loads `hub.env` and runs as `vc-hub`, so files keep the right owner.
@@ -23,13 +23,14 @@ sudo vigicortex-hub check          # configuration sanity (TLS policy, operator,
 sudo vigicortex-hub feeds-sync     # force a vulnerability feed refresh now
 sudo vigicortex-hub cycle          # run one analysis cycle now
 sudo vigicortex-hub daily          # purge + maintenance + backup + digest now
-sudo vigicortex-hub set-password   # change the portal password
+sudo vigicortex-hub set-password [--user NAME]   # set a password; creates an admin if NAME does not exist (recovery)
+sudo vigicortex-hub user list|add|passwd|role|disable|enable|delete NAME [--role viewer|operator|admin]
 sudo vigicortex-hub token --label NAME --scope read|agent|admin
 sudo vigicortex-hub enroll-code --label HOSTNAME [--ttl MINUTES]
 ```
 
 The hub reports its own problems as findings of kind `hub` (disk ≥ 90 %, a feed failing or
-older than 48 h, no feed ever loaded, no notification channel, no operator password, database
+older than 48 h, no feed ever loaded, no notification channel, no admin account, database
 integrity failure).
 
 ## Portal and TLS (internal network)
@@ -148,3 +149,11 @@ the next run.
 `sudo vigicortex-hub tokens` lists them (label, scope, last use; never the value).
 `sudo vigicortex-hub token-revoke <label>` revokes them. Revoke a token as soon as it is no longer
 used (e.g. an old `deploy` token: deployments from the hub need none).
+
+## Portal accounts
+
+Managed on the *Accounts* page (admins) or with `sudo vigicortex-hub user ...`. Roles: viewer
+(read), operator (+ acknowledge, mute, resolve, notes, add hosts, standing queries), admin
+(+ accounts, API tokens, host revocation). After an upgrade from 2.0, the single operator of
+`operator.json` becomes an admin account with the same password (the file is no longer used).
+Nobody can sign in any more: `sudo vigicortex-hub set-password --user <name>` on the hub.

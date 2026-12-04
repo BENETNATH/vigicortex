@@ -2,7 +2,10 @@
 
 It exposes no portal, no API, no docs, and returns two small JSON shapes. A
 compromised client can reach nothing else on this listener, and the admin
-listener need not be reachable from client networks at all (S2)."""
+listener need not be reachable from client networks at all (S2).
+
+It also serves two PUBLIC files for the one-command install shown in the portal:
+/dist/vc-agent and /dist/ca.pem. The command pins both by SHA-256."""
 from __future__ import annotations
 
 import json
@@ -13,7 +16,7 @@ from fastapi import FastAPI
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 
 from . import db as dbm, ingest
 from .config import Settings
@@ -47,6 +50,19 @@ def create_app(settings: Settings) -> FastAPI:
         if not ip_allowed(client_ip(request, settings.trusted_proxies), settings.ingest_allow_cidrs):
             return json_error(403, "forbidden")
         return {"ok": True, "server_time": int(time.time())}   # lets clients check their clock
+
+    @app.get("/dist/{name}")
+    async def dist(request: Request, name: str):
+        if not ip_allowed(client_ip(request, settings.trusted_proxies), settings.ingest_allow_cidrs):
+            return json_error(403, "forbidden")
+        if name not in ("vc-agent", "ca.pem"):
+            return json_error(404, "not found")
+        try:
+            data = (settings.dist_dir / name).read_bytes()
+        except OSError:
+            return json_error(404, "not found")
+        return Response(data, media_type="text/plain; charset=utf-8",
+                        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
     @app.post("/api/v1/enroll")
     async def enroll(request: Request):
