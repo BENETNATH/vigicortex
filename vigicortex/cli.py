@@ -234,6 +234,12 @@ def cmd_check(a) -> int:
         print("e-mail        : %s:%d, %s, to %s%s" % (s.smtp_host, s.smtp_port, mode, ", ".join(s.smtp_to),
                                                        " (+critical: %s)" % ", ".join(s.smtp_critical_to)
                                                        if s.smtp_critical_to else ""))
+    from . import logs
+    bad = [r for r in s.log_rules_off if r not in logs.RULE_IDS]
+    if bad:
+        print("warning       : VC_LOG_RULES_OFF: unknown rule(s) %s; known: %s" % (", ".join(bad), ", ".join(logs.RULE_IDS)))
+    elif s.log_rules_off:
+        print("log rules off :", ", ".join(s.log_rules_off))
     problems = notify.config_problems(s)
     for msg in problems:
         print("warning       :", msg)

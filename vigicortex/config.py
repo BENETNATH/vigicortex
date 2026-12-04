@@ -117,6 +117,7 @@ class Settings:
     ingest_url: str = ""
     require_2fa: bool = False
     admin_tls: bool = True
+    log_rules_off: tuple = ()
     dist_dir: Path = Path("/opt/vigicortex-hub/dist")
     max_body_bytes: int = 4 * 1024 * 1024
     extra: dict = field(default_factory=dict)
@@ -198,5 +199,6 @@ def load() -> Settings:
         ingest_url=_env("INGEST_URL").rstrip("/"),
         require_2fa=_env("REQUIRE_2FA", "0").lower() in ("1", "true", "yes", "on"),
         admin_tls=_env("ADMIN_TLS", "1").lower() not in ("0", "false", "no", "off"),
+        log_rules_off=tuple(x.strip() for x in _env("LOG_RULES_OFF").split(",") if x.strip()),
         dist_dir=Path(_env("DIST_DIR", "/opt/vigicortex-hub/dist")),
     )

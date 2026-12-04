@@ -143,7 +143,7 @@ def test_kernel_and_service_rules(s):
         ev("kernel", "Out of memory: Killed process <n> (java)", n=1, sev="err"),
         ev("kernel", "EXT4-fs error (device sda1): ext4_find_entry", n=1, sev="err"),
         ev("systemd", "app.service: Failed with result 'exit-code'.", n=1, sev="warn"),
-        ev("sudo", "pam_unix(sudo:auth): authentication failure; logname=<u> uid=<n>", n=4, sev="warn")])
+        ev("sudo", "pam_sss(sudo:auth): authentication failure; logname=<u> uid=<n>", n=4, sev="warn")])
     keys = {x["key"].split(":")[1] for x in f if x["kind"] == "log"}
     assert {"oom-kill", "fs-error", "service-failed", "sudo-fail"} <= keys
     assert max(x["severity"] for x in f if "fs-error" in x["key"]) == "high"
@@ -749,3 +749,38 @@ def test_old_events_sent_again_do_not_raise_alerts(s):
                    first=now - 60, last=now - 60)
     f = evaluate(s, hid, [new], now=now)
     assert [x for x in f if x["key"] == "log:oom-kill"]
+
+
+def test_directory_logins_are_not_failures(s):
+    """Seen on the real fleet (SSSD): every successful login or sudo writes
+    'pam_unix(...:auth): authentication failure' just before pam_sss succeeds. 13 normal
+    deployment logins became a critical 'SSH login succeeded after 13 failures'."""
+    hid = add_host(s)
+    ip = {"192.0.2.24": 15}
+    f = evaluate(s, hid, [
+        ev("sshd-session", "pam_unix(sshd:auth): authentication failure; logname= uid=<n> euid=<n> tty=ssh ruser= "
+           "rhost=<ip> user=<u>", n=15, sev="warn", ips=ip),
+        ev("sshd-session", "pam_sss(sshd:auth): authentication success; logname= uid=<n> euid=<n> tty=ssh ruser= "
+           "rhost=<ip> user=<u>", n=15, ips=ip),
+        ev("sshd-session", "Accepted password for <u> from <ip> port <n> ssh2", n=15, ips=ip,
+           sample="Accepted password for petitdadm from 192.0.2.24 port 54144 ssh2"),
+        ev("sudo", "pam_unix(sudo:auth): authentication failure; logname=<u> uid=<n> euid=<n> tty=<p> ruser=<u> "
+           "rhost= user=<u>", n=8, sev="warn"),
+        ev("sudo", "pam_sss(sudo:auth): authentication success; logname=<u> uid=<n>", n=8)])
+    assert not [x for x in f if x["kind"] == "log"], f
+    # a real failure with a directory account is still caught
+    f = evaluate(s, hid, [ev("sshd-session", "Failed password for <u> from <ip> port <n> ssh2", n=25,
+                             ips={"203.0.113.7": 25})])
+    assert [x for x in f if x["key"] == "log:ssh-auth-fail"]
+
+
+def test_log_rules_can_be_switched_off(s):
+    hid = add_host(s)
+    evs = [ev("kernel", "Out of memory: Killed process <n> (java)", n=1, sev="err"),
+           ev("sshd", "Failed password for <u> from <ip> port <n> ssh2", n=25, ips={"1.2.3.4": 25})]
+    with dbm.session(s.db_path) as c:
+        logs.store_events(c, hid, evs, time.time())
+        logs.evaluate(c, hid, time.time(), disabled=("oom-kill",))
+        open_keys = {r[0] for r in c.execute("SELECT key FROM findings WHERE status='open'")}
+    assert "log:ssh-auth-fail" in open_keys and "log:oom-kill" not in open_keys
+    assert set(logs.RULE_IDS) >= {"oom-kill", "ssh-compromise", "novel-errors", "spike"}

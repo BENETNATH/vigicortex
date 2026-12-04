@@ -46,7 +46,7 @@ def run_cycle(settings, now: float | None = None) -> dict:
     with dbm.session(settings.db_path) as c:
         out["watches"] = analysis.evaluate_watches(c, settings.debian_suites, settings.ubuntu_codenames, now)
         for h in c.execute("SELECT id FROM hosts WHERE status='active'").fetchall():
-            logs.evaluate(c, h["id"], now)   # lets log findings resolve while a host is quiet
+            logs.evaluate(c, h["id"], now, settings.log_rules_off)   # resolves findings of quiet hosts
         hygiene.self_checks(c, settings, now=now)
         _kv_set(c, "last_cycle", str(now))
     out["notified"] = notify.dispatch_pending(settings)

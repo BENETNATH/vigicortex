@@ -91,7 +91,7 @@ def handle_report(conn, host, report: Report, ip: str, settings, now: float | No
                      (hid, now, m.load1, m.mem_pct, worst))
     if report.logs:
         logs.store_events(conn, hid, report.logs, now)
-    logs.evaluate(conn, hid, now)
+    logs.evaluate(conn, hid, now, settings.log_rules_off)
     analysis.health_findings(conn, fresh, report, previous_ports, now)
     if inventory_changed:
         status = store.rematch_host(conn, fresh, settings.debian_suites, settings.ubuntu_codenames)["status"]

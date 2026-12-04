@@ -174,3 +174,12 @@ Nobody can sign in any more: `sudo vigicortex-hub set-password --user <name>` on
 Two-factor authentication: each user sets it up in *My account* (app or e-mail). Required for
 everyone with `VC_REQUIRE_2FA=1`. Lost phone or mailbox, no recovery code left: an admin clicks
 *Reset 2FA* on the *Accounts* page, or `sudo vigicortex-hub user reset-2fa <name>` on the hub.
+
+## Log rules
+
+The hub's log rules are listed in `vigicortex/logs.py` (`RULE_IDS`). Switch off the ones that do
+not fit your fleet with `VC_LOG_RULES_OFF=id1,id2` in `hub.env` (e.g. `web-4xx` on a fleet of
+public web servers); their findings close at the next cycle. `vigicortex-hub check` lists them
+and flags unknown ids. Directory logins (SSSD, LDAP, Kerberos) are handled out of the box:
+`pam_unix` "authentication failure" lines written before a successful directory login are not
+counted as failures.

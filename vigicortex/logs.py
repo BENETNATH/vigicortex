@@ -47,16 +47,19 @@ RULES: tuple[Rule, ...] = (
        r"^(Failed (password|publickey|keyboard-interactive)|Invalid user|"
        r"Connection closed by (invalid|authenticating) user|"
        r"Disconnected from (invalid|authenticating) user|maximum authentication attempts|"
-       r"Unable to negotiate|Received disconnect from .*\[preauth\]|"
-       r"pam_unix\(sshd:auth\): authentication failure)",
+       r"Unable to negotiate|Received disconnect from .*\[preauth\])",
        [(20, "low"), (60, "medium"), (300, "high")], r"^sshd"),
     _r("ssh-root-login", "Successful SSH login as root",
        r"^Accepted \w+ for root ", [(1, "medium")], r"^sshd"),
+    # pam_unix lines are left out on purpose: with a directory (SSSD, LDAP, Kerberos) PAM tries
+    # pam_unix first, which "fails" for every directory account just before pam_sss succeeds.
+    # A real failure is still seen: sshd's "Failed password", pam_sss/pam_ldap failures, sudo's
+    # "incorrect password attempts".
     _r("sudo-fail", "sudo authentication failures",
-       r"(authentication failure|incorrect password attempt|NOT in sudoers)",
+       r"^(?!pam_unix\().*(authentication failure|incorrect password attempt|NOT in sudoers)",
        [(3, "low"), (10, "medium")], r"^sudo"),
     _r("su-fail", "su failures",
-       r"(FAILED SU|authentication failure|failed)", [(3, "low"), (10, "medium")], r"^su(-l)?$"),
+       r"^(?!pam_unix\().*(FAILED SU|authentication failure|failed)", [(3, "low"), (10, "medium")], r"^su(-l)?$"),
     _r("oom-kill", "Out-of-memory kills",
        r"(Out of memory|oom-kill|Killed process)", [(1, "medium"), (5, "high")], r"^kernel$"),
     _r("segfault", "Process crashes (segfault)",
@@ -130,13 +133,18 @@ def _severity_for(rule: Rule, total: int) -> str | None:
 # alert every 15 minutes. CLOCK_MARGIN absorbs a small clock difference between client and hub.
 CLOCK_MARGIN = 600
 _RECENT = "COALESCE(last_ts, ts)>=?"
+# every id VC_LOG_RULES_OFF accepts
+RULE_IDS = tuple(r.id for r in RULES) + ("ssh-compromise", "novel-errors", "spike")
 
 
-def evaluate(conn, host_id: int, now: float | None = None) -> dict:
-    """Recompute every log finding of a host from the stored window."""
+def evaluate(conn, host_id: int, now: float | None = None, disabled: tuple = ()) -> dict:
+    """Recompute every log finding of a host from the stored window.
+    `disabled`: rule ids switched off by the operator (VC_LOG_RULES_OFF); their findings resolve."""
     now = now if now is not None else time.time()
     active: set[str] = set()
     for rule in RULES:
+        if rule.id in disabled:
+            continue
         since = now - rule.window
         rows = [r for r in conn.execute(
             "SELECT source, template, count, ips, sample, ts FROM log_events "
@@ -156,7 +164,7 @@ def evaluate(conn, host_id: int, now: float | None = None) -> dict:
                    evidence_ts=max(r["ts"] for r in rows))
     # success after brute force from the same address = probable compromise
     fails_24h = _top_ips_all(conn, host_id, now - 86400, _FAIL_RULE)
-    accepts = [r for r in conn.execute(
+    accepts = [] if "ssh-compromise" in disabled else [r for r in conn.execute(
         "SELECT template, ips, sample, ts FROM log_events WHERE host_id=? AND ts>=? AND source LIKE 'sshd%' AND "
         + _RECENT, (host_id, now - 86400, now - 86400 - CLOCK_MARGIN)) if _ACCEPT.search(r["template"])]
     for r in accepts:
@@ -172,7 +180,7 @@ def evaluate(conn, host_id: int, now: float | None = None) -> dict:
                             # mistyped deployment password from a real compromise
                             "untrusted_sample_success": r["sample"] if ip in (r["sample"] or "") else "",
                             "untrusted_sample_failure": fail}, now, evidence_ts=r["ts"])
-    active |= _novelty_and_spikes(conn, host_id, now)
+    active |= _novelty_and_spikes(conn, host_id, now, disabled)
     resolved = fnd.resolve_absent(conn, host_id, "log", active, now)
     return {"active": sorted(active), "resolved": resolved}
 
@@ -194,12 +202,12 @@ def _top_ips_all(conn, host_id: int, since: float, rule: Rule) -> dict[str, int]
     return _top_ips(rows, n=1000)
 
 
-def _novelty_and_spikes(conn, host_id: int, now: float) -> set[str]:
+def _novelty_and_spikes(conn, host_id: int, now: float, disabled: tuple = ()) -> set[str]:
     active: set[str] = set()
     # novelty: error templates whose very first appearance is within 24h, after a
     # baseline of at least 2 days of history (otherwise everything is "new")
     oldest = conn.execute("SELECT MIN(ts) FROM log_events WHERE host_id=?", (host_id,)).fetchone()[0]
-    if oldest is not None and now - oldest >= 2 * 86400:
+    if "novel-errors" not in disabled and oldest is not None and now - oldest >= 2 * 86400:
         new = conn.execute(
             "SELECT source, template, SUM(count) c, MAX(ts) last FROM log_events WHERE host_id=? AND severity='err' "
             "GROUP BY tpl_hash HAVING MIN(ts) >= ? ORDER BY c DESC LIMIT 10",
@@ -216,7 +224,7 @@ def _novelty_and_spikes(conn, host_id: int, now: float) -> set[str]:
     cur = conn.execute(
         "SELECT tpl_hash, source, template, SUM(count) c FROM log_events WHERE host_id=? AND severity='err' "
         "AND ts>=? GROUP BY tpl_hash HAVING c>=50", (host_id, now - 900 - 60)).fetchall()
-    for r in cur[:5]:
+    for r in ([] if "spike" in disabled else cur[:5]):
         base = conn.execute(
             "SELECT AVG(c) FROM (SELECT SUM(count) c FROM log_events WHERE host_id=? AND tpl_hash=? "
             "AND ts<? AND ts>=? GROUP BY CAST(ts/900 AS INTEGER))",
