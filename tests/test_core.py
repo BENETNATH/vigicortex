@@ -716,3 +716,20 @@ def test_check_warns_when_the_portal_is_open_to_the_clients_network(monkeypatch,
     assert server.portal_exposure(s) and "192.0.2.8/29" in server.portal_exposure(s)[0]
     s = settings_with(monkeypatch, **base, ADMIN_ALLOW_CIDRS="127.0.0.1/32,192.0.2.9/32,198.51.100.0/24")
     assert server.portal_exposure(s) == []       # the proxy alone, inside the clients' network: fine
+
+
+def test_kernel_cve_finding_says_reboot_when_the_fixed_kernel_is_installed(s):
+    from vigicortex import analysis
+    hid = add_host(s)
+    with dbm.session(s.db_path) as c:
+        c.execute("INSERT INTO packages(host_id, name, version) VALUES(?,?,?),(?,?,?)",
+                  (hid, "linux-image-6.12.115+deb13.1-amd64", "6.12.115-1",
+                   hid, "linux-image-6.12.118+deb13-amd64", "6.12.118-1"))
+        for i in range(3):
+            c.execute("INSERT INTO cve_matches(host_id, cve, package, installed, fixed, severity, classification) "
+                      "VALUES(?,?,?,?,?,?,?)", (hid, f"CVE-2026-{i:04d}", "linux-image-6.12.115+deb13.1-amd64",
+                                                "6.12.115-1", "6.12.118-1", "low", "update-available"))
+        host = c.execute("SELECT * FROM hosts WHERE id=?", (hid,)).fetchone()
+        analysis.sync_cve_findings(c, host, "ok", time.time())
+        t, d = c.execute("SELECT title, detail FROM findings WHERE key LIKE 'cve:linux-image%'").fetchone()
+    assert "fixed by rebooting" in t and "6.12.118-1 is installed" in t and json.loads(d)["action"] == "reboot"

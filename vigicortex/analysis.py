@@ -11,6 +11,20 @@ from .cve.store import SEV_RANK
 _LOOPBACK = ("127.", "::1", "[::1]", "localhost")
 
 
+def _newer_kernel_installed(conn, hid: int, pkg: str, fixed: str | None) -> str | None:
+    """For the RUNNING kernel image: the version of another installed kernel image that already
+    has the fix (the host only needs to reboot into it), else None."""
+    if not (fixed and pkg.startswith("linux-image-")):
+        return None
+    from .cve.versions import vercmp
+    best = None
+    for (v,) in conn.execute("SELECT version FROM packages WHERE host_id=? AND name LIKE 'linux-image-%' "
+                             "AND name<>? AND name NOT LIKE '%-dbg'", (hid, pkg)):
+        if vercmp(v, fixed) >= 0 and (best is None or vercmp(v, best) > 0):
+            best = v
+    return best
+
+
 def sync_cve_findings(conn, host, status: str, now: float) -> None:
     """One finding per package with apt-fixable CVEs, plus one aggregate for
     medium/high CVEs that currently have no fix, plus a coverage notice when
@@ -32,9 +46,12 @@ def sync_cve_findings(conn, host, status: str, now: float) -> None:
         key = f"cve:{pkg}"
         active.add(key)
         fixed = max((r["fixed"] for r in items if r["fixed"]), default=None)
-        fnd.upsert(conn, hid, "cve", key, sev,
-                   f"{pkg}: {len(items)} CVE fixable by upgrading to {fixed or 'latest'}",
+        booted = _newer_kernel_installed(conn, hid, pkg, fixed)
+        title = (f"{pkg}: {len(items)} CVE fixed by rebooting (kernel {booted} is installed, not running)"
+                 if booted else f"{pkg}: {len(items)} CVE fixable by upgrading to {fixed or 'latest'}")
+        fnd.upsert(conn, hid, "cve", key, sev, title,
                    {"package": pkg, "installed": items[0]["installed"], "fixed": fixed,
+                    "action": "reboot" if booted else "upgrade",
                     "cves": [{"id": r["cve"], "severity": r["severity"]} for r in items[:30]],
                     "total": len(items)}, now)
     if nofix:
