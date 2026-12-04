@@ -65,8 +65,11 @@ hub asks for them).
 
 ## Upgrades
 
-* Hub: `git pull && sudo ./deploy/install-hub.sh` (configuration and data are kept; the schema is
-  created idempotently).
+* Hub: `sudo vigicortex-update`. It pulls the checkout the hub was installed from, lists the new
+  commits, and re-runs `install-hub.sh` with the remembered options (`/etc/vigicortex-hub/install.conf`
+  for the TLS address and name, `hub.env` for the data directory); configuration and data are
+  kept, the database schema is migrated, the service restarted and checked. Nothing new: it says
+  so and stops (`--force` re-installs anyway). Other options pass through (`--dry-run`).
 * Clients: `client/vc-deploy upgrade --hosts-file hosts.txt --ask-pass`, or with the restricted
   key `client/vc-deploy upgrade --hosts-file hosts.txt --restricted` (signed).
 

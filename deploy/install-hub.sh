@@ -11,7 +11,9 @@
 #        so vc-deploy run on this machine needs no other setting. --tls-name NAME adds a DNS name.
 #   --data-dir DIR   put the database, feeds and backups on another partition (default
 #                    /var/lib/vigicortex); the preflight suggests one when /var is too small.
-# Re-runnable: configuration (/etc/vigicortex-hub/hub.env) and data are never overwritten.
+# Re-runnable: configuration (/etc/vigicortex-hub/hub.env) and data are never overwritten. The
+# options are remembered (/etc/vigicortex-hub/install.conf, data dir in hub.env): later, just
+#   sudo vigicortex-update        pull this checkout and re-install with the same options
 set -euo pipefail
 
 DRY=0
@@ -33,8 +35,20 @@ while [[ $# -gt 0 ]]; do
 done
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP=/opt/vigicortex-hub
-ETC=/etc/vigicortex-hub   # hub only: /etc/vigicortex belongs to the client agent (the hub VM can be a client too)
+ETC="${VC_TEST_ETC:-/etc/vigicortex-hub}"   # hub only: /etc/vigicortex belongs to the client agent
 USER_NAME=vc-hub
+
+# options of the previous run (no shell parsing: only an IP or a host name is taken from each line)
+SAVED="$ETC/install.conf"
+if (( ${#TLS_IPS[@]} == 0 )) && [[ -r "$SAVED" ]]; then
+  while IFS='=' read -r k v || [[ -n "$k" ]]; do
+    case "$k" in
+      TLS_IP)   [[ "$v" =~ ^[0-9A-Fa-f:.]+$ ]] && TLS_IPS+=("$v") ;;
+      TLS_NAME) [[ "$v" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] && TLS_NAMES+=("$v") ;;
+    esac
+  done < "$SAVED"
+  (( ${#TLS_IPS[@]} )) && echo "options remembered in $SAVED: --tls-ip ${TLS_IPS[*]}${TLS_NAMES[*]:+ --tls-name ${TLS_NAMES[*]}}"
+fi
 
 run() { echo "+ $*"; if (( ! DRY )); then "$@"; fi; }
 [[ $EUID -eq 0 || $DRY -eq 1 || $PREFLIGHT_ONLY -eq 1 ]] || { echo "run as root (sudo)" >&2; exit 1; }
@@ -243,6 +257,36 @@ WRAP
   chmod 0755 /usr/local/bin/vigicortex-hub
 fi
 run ln -sf "$APP/venv/bin/vcctl" /usr/local/bin/vcctl
+# remember the options and install the one-word updater for this checkout
+echo "+ write $SAVED and /usr/local/bin/vigicortex-update"
+if (( ! DRY )); then
+  { echo "# written by install-hub.sh: options reused by the next run and by vigicortex-update"
+    for a in "${TLS_IPS[@]}"; do echo "TLS_IP=$a"; done
+    for n in "${TLS_NAMES[@]}"; do echo "TLS_NAME=$n"; done
+  } > "$SAVED"
+  chmod 0644 "$SAVED"
+  cat > /usr/local/bin/vigicortex-update <<UPD
+#!/bin/sh
+# Update the VigiCortex hub: pull $SRC, show what changed, re-run the installer with the
+# remembered options (TLS address and name, data directory). --force: re-install even if nothing changed.
+set -e
+[ "\$(id -u)" = 0 ] || exec sudo "\$0" "\$@"
+SRC='$SRC'
+git() { command git -c safe.directory="\$SRC" -C "\$SRC" "\$@"; }
+force=0
+if [ "\${1:-}" = "--force" ]; then force=1; shift; fi
+before=\$(git rev-parse HEAD)
+git pull --ff-only --quiet
+after=\$(git rev-parse HEAD)
+if [ "\$before" = "\$after" ] && [ "\$force" = 0 ]; then
+  echo "Already up to date: \$(git log -1 --format='%h %s (%cr)'). Use --force to re-install anyway."
+  exit 0
+fi
+[ "\$before" = "\$after" ] || { echo "New since the last update:"; git log --format='  %h %s' "\$before..\$after"; echo; }
+exec "\$SRC/deploy/install-hub.sh" "\$@"
+UPD
+  chmod 0755 /usr/local/bin/vigicortex-update
+fi
 run systemctl daemon-reload
 
 if (( ! DRY )); then
@@ -264,6 +308,7 @@ if (( ! DRY )); then
 fi
 echo
 echo "Hub installed. Check:  vigicortex-hub check   |  journalctl -u vigicortex-hub -f"
+echo "Update later with:     sudo vigicortex-update"
 if (( ${#TLS_IPS[@]} )); then
   echo "Clients reach the hub at https://${TLS_IPS[0]}:${INGEST_PORT:-8780} (open that port on the internal firewall)."
   echo "Portal: from your computer   ssh -L 8781:127.0.0.1:${ADMIN_PORT:-8781} ${SUDO_USER:-you}@${TLS_IPS[0]}"

@@ -80,3 +80,16 @@ def test_forbidden_data_dirs(tmp_path):
     for bad in ("/home/hermes/vc", "/tmp/vc", "relative/vc"):
         r = run(tmp_path, "--tls-ip", "192.0.2.10", "--data-dir", bad)
         assert r.returncode == 3 and "data directory" in r.stdout, bad
+
+
+def test_options_are_remembered_and_read_without_a_shell(tmp_path, monkeypatch):
+    etc = tmp_path / "etc"
+    etc.mkdir()
+    (etc / "install.conf").write_text("# saved\nTLS_IP=192.0.2.10\nTLS_NAME=hub-01\n"
+                                      "TLS_IP=$(touch /tmp/pwned-vc)\nTLS_NAME=a;b\n")
+    monkeypatch.setenv("VC_TEST_ETC", str(etc))
+    r = run(tmp_path)
+    assert "options remembered in" in r.stdout and "--tls-ip 192.0.2.10 --tls-name hub-01" in r.stdout
+    assert "pwned" not in r.stdout and not os.path.exists("/tmp/pwned-vc")
+    r = run(tmp_path, "--tls-ip", "192.0.2.20")                  # explicit options win
+    assert "options remembered" not in r.stdout

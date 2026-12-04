@@ -13,7 +13,7 @@ from pathlib import Path
 _SEEN: set[str] = set()      # every VC_* name the hub reads (to spot typos and foreign settings)
 # read by other tools (agent, vc-deploy, vcctl, tests), never by the hub itself
 _OTHER_TOOLS = {"ENV_FILE", "CA", "URL", "TOKEN", "ADMIN_URL", "ADMIN_TOKEN", "DEPLOY_ENV", "ENROLL_CODE",
-                "CA_PEM", "AGENT_ETC", "AGENT_STATE", "TLS_TEST", "CLEANUP_ROOT"}
+                "CA_PEM", "AGENT_ETC", "AGENT_STATE", "TLS_TEST", "CLEANUP_ROOT", "TEST_ETC"}
 
 
 def _env(name: str, default: str = "") -> str:

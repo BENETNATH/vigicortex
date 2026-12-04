@@ -175,7 +175,8 @@ service is given write access to that directory only).
 It then creates the `vc-hub` user, a virtualenv in `/opt/vigicortex-hub`, the configuration
 `/etc/vigicortex-hub/hub.env` (from [deploy/hub.env.example](deploy/hub.env.example), never
 overwritten on upgrade), the data directory `/var/lib/vigicortex` (0700), the hardened
-`vigicortex-hub` service, and asks for the portal password. It is re-runnable for upgrades.
+`vigicortex-hub` service, and asks for the portal password. It is re-runnable, remembers its
+options, and installs **`sudo vigicortex-update`**: pull + re-install in one word.
 The hub's files live under `/etc/vigicortex-hub`; `/etc/vigicortex` belongs to the client agent,
 so the hub VM can also be monitored as a client.
 

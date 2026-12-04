@@ -141,6 +141,17 @@ sudo vc-agent logs test monappli      # montre ce qui serait envoyé, n'envoie r
 ou à l'installation : `vc-deploy install … --log monappli:file:/var/log/monappli/*.log`.
 Ces sources sont configurées sur le client uniquement : le hub ne peut pas les modifier.
 
+## Mettre à jour le hub
+
+```bash
+sudo vigicortex-update
+```
+
+Récupère les nouveautés du dépôt (affiche les changements), puis relance l'installation avec les
+options déjà utilisées (adresse et nom TLS, dossier de données) : réglages et données conservés,
+base migrée, service redémarré et vérifié. Rien de nouveau : il le dit et s'arrête (`--force` pour
+réinstaller quand même).
+
 ## Le portail
 
 * **Comptes** (page *Accounts*, réservée aux admins) : trois rôles. **viewer** voit tout sans rien
