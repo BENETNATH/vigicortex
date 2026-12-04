@@ -27,8 +27,7 @@
 {% if col %}
 <p class="faint">
 System journal: {{ {'ok': 'read', 'off': 'off', 'unavailable': 'not readable (classic files used)'}.get(col.journal, col.journal) }}{% if col.journal_skipped %} — too busy, lines were skipped to stay current (raise <code>max_lines</code>){% endif %}.
-Docker: {{ {'ok': (col.containers ~ ' containers seen'), 'off': 'off', 'none': 'not installed', 'error': 'not usable by the agent', 'rootless': 'rootless (socket out of reach)', 'no-socket': 'socket not found'}.get(col.docker, col.docker) }}.
-{% if col.docker_detail %}{{ col.docker_detail }}{% endif %}
+Docker: {% if col.docker_detail %}{{ col.docker_detail }}{% else %}{{ {'ok': (col.containers ~ ' containers seen'), 'off': 'off', 'none': 'not installed'}.get(col.docker, col.docker) }}{% endif %}.
 {% for s in col.sources if s.state != 'ok' %}<br>Source <strong>{{ s.name }}</strong> ({{ s.target }}): {{ {'no-file': 'no file matches yet', 'unreadable': 'the agent cannot read it (setfacl -m u:vigicortex:r FILE)', 'invalid': 'invalid definition', 'unavailable': 'its collector is unavailable'}.get(s.state, s.state) }}.{% endfor %}
 </p>
 <p class="faint">“Lines read” proves a source is alive even when it has nothing to report. A container that never appears here is not collected.</p>
