@@ -532,6 +532,11 @@ def test_unknown_settings_are_reported(monkeypatch, tmp_path, capsys):
     assert "STARTTLS by default" in names["VC_SMTP_MAIL_USE_TLS"]
     assert names["VC_NTFY_UR"] == "did you mean VC_NTFY_URL?"
     assert "VC_CA" not in names                                     # used by other tools, not a typo
+    os.environ["VC_ENV_FILE"] = "/etc/vigicortex-hub/hub.env"       # set by the admin wrapper
+    try:
+        assert "VC_ENV_FILE" not in dict(config.unknown_vars())
+    finally:
+        del os.environ["VC_ENV_FILE"]
     (tmp_path).mkdir(exist_ok=True)
     assert cli.main(["check"]) == 1
     out = capsys.readouterr().out
