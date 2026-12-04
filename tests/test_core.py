@@ -677,3 +677,33 @@ def test_log_finding_closed_by_hand_reopens_only_on_new_events(s):
     evaluate(s, hid, [fail], now=t0 + 180)          # new failures: reopened
     with dbm.reader(s.db_path) as c:
         assert c.execute("SELECT status FROM findings WHERE id=?", (fid,)).fetchone()[0] == "open"
+
+
+def test_plain_http_portal_only_behind_an_allow_list(monkeypatch, tmp_path):
+    from vigicortex import server
+    base = dict(DATA_DIR=str(tmp_path), TLS_CERT="/x/hub.pem", TLS_KEY="/x/hub.key", ADMIN_BIND="0.0.0.0")
+    s = settings_with(monkeypatch, **base)
+    server.check_transport(s)                                     # TLS: fine
+    assert server.admin_tls(s)
+    s = settings_with(monkeypatch, **base, ADMIN_TLS="0")
+    with pytest.raises(SystemExit, match="VC_ADMIN_ALLOW_CIDRS"):
+        server.check_transport(s)
+    s = settings_with(monkeypatch, **base, ADMIN_TLS="0", ADMIN_ALLOW_CIDRS="0.0.0.0/0")
+    with pytest.raises(SystemExit, match="VC_ADMIN_ALLOW_CIDRS"):
+        server.check_transport(s)
+    s = settings_with(monkeypatch, **base, ADMIN_TLS="0", ADMIN_ALLOW_CIDRS="127.0.0.1/32,192.0.2.5/32")
+    server.check_transport(s)
+    assert not server.admin_tls(s)
+    assert server._config(None, "0.0.0.0", 8781, s, server.admin_tls(s)).ssl_certfile is None
+    assert server._config(None, "0.0.0.0", 8780, s).ssl_certfile == "/x/hub.pem"   # ingest keeps TLS
+
+
+def test_low_port_needs_the_capability(monkeypatch, tmp_path):
+    from vigicortex import server
+    s = settings_with(monkeypatch, DATA_DIR=str(tmp_path), ADMIN_PORT="80")
+    monkeypatch.setattr(server.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(server, "_can_bind_low_ports", lambda: False)
+    with pytest.raises(SystemExit, match="vigicortex-update --force"):
+        server.check_transport(s)
+    monkeypatch.setattr(server, "_can_bind_low_ports", lambda: True)
+    server.check_transport(s)

@@ -287,6 +287,19 @@ exec "\$SRC/deploy/install-hub.sh" "\$@"
 UPD
   chmod 0755 /usr/local/bin/vigicortex-update
 fi
+# a port below 1024 (e.g. the portal on 80 behind a proxy): grant only the right to bind it
+LOWPORT=/etc/systemd/system/vigicortex-hub.service.d/low-port.conf
+low_port() { local p; p="$(envget "$1" "$2")"; [[ "$p" =~ ^[0-9]+$ ]] && (( p < 1024 )); }
+if [[ -r "$ETC/hub.env" ]] && { low_port VC_ADMIN_PORT 8781 || low_port VC_INGEST_PORT 8780; }; then
+  echo "+ $LOWPORT: CAP_NET_BIND_SERVICE (a port below 1024 is configured)"
+  if (( ! DRY )); then
+    install -d -m 0755 "$(dirname "$LOWPORT")"
+    printf '[Service]\nCapabilityBoundingSet=CAP_NET_BIND_SERVICE\nAmbientCapabilities=CAP_NET_BIND_SERVICE\n' > "$LOWPORT"
+    chmod 0644 "$LOWPORT"
+  fi
+else
+  run rm -f "$LOWPORT"
+fi
 run systemctl daemon-reload
 
 if (( ! DRY )); then

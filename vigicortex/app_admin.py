@@ -138,7 +138,9 @@ def create_app(settings: Settings) -> FastAPI:
     env.filters["ago"] = _ago
     env.filters["ts"] = _ts
     lock = Lockout(max_fail=5, window=600, block=900)
-    https = bool(settings.tls_cert) or settings.public_url.startswith("https://")
+    # cookies marked Secure and HSTS when the BROWSER talks HTTPS: to the hub itself, or to a TLS
+    # reverse proxy in front of a plain-HTTP admin listener (VC_ADMIN_TLS=0)
+    https = (bool(settings.tls_cert) and settings.admin_tls) or settings.public_url.startswith("https://")
     origin = urlparse(settings.public_url) if settings.public_url else None
     cookie = "__Host-vc_session" if https else "vc_session"   # __Host-: Secure, no Domain, Path=/
     mfa_cookie = "vc_2fa"                                     # login second step only (Path=/login, 10 min)

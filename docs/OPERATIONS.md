@@ -153,6 +153,17 @@ the next run.
 `sudo vigicortex-hub token-revoke <label>` revokes them. Revoke a token as soon as it is no longer
 used (e.g. an old `deploy` token: deployments from the hub need none).
 
+## Portal port and plain HTTP behind a proxy
+
+`VC_ADMIN_PORT` sets the portal port. Below 1024 (e.g. 80), re-run the installer
+(`sudo vigicortex-update --force`): it adds a systemd drop-in granting only
+`CAP_NET_BIND_SERVICE`; `vigicortex-hub serve` refuses to start with a clear message otherwise.
+A proxy that terminates HTTPS and talks HTTP to the hub: `VC_ADMIN_TLS=0` (the ingest listener
+keeps TLS). The hub then refuses to start unless `VC_ADMIN_ALLOW_CIDRS` is set and narrower than
+`0.0.0.0/0`: put the proxy address and `127.0.0.1/32`. Set `VC_PUBLIC_URL=https://<name>` so
+cookies stay `Secure`, and `VC_TRUSTED_PROXIES=<proxy>` to log real client addresses. Local tools
+(`vcctl`, the AI agent) then use `http://127.0.0.1:<port>`.
+
 ## Portal accounts
 
 Managed on the *Accounts* page (admins) or with `sudo vigicortex-hub user ...`. Roles: viewer

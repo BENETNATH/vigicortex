@@ -98,6 +98,12 @@ ssh -L 8781:127.0.0.1:8781 vous@192.0.2.10
 Connexion avec le compte admin créé à l'installation (après une mise à jour depuis la 2.0, l'ancien
 « operator » devient ce compte admin, même mot de passe).
 
+Port du portail : `VC_ADMIN_PORT` (8781 par défaut ; 80 possible, puis
+`sudo vigicortex-update --force` qui accorde au service le seul droit d'utiliser un port < 1024).
+Si le proxy ne parle à la VM qu'en HTTP : `VC_ADMIN_TLS=0`, avec obligatoirement
+`VC_ADMIN_ALLOW_CIDRS` limité à l'adresse du proxy et `127.0.0.1/32` (le mot de passe circule
+alors en clair entre le proxy et le hub, personne d'autre ne peut s'y connecter).
+
 Sans tunnel, depuis le réseau interne : derrière votre HAProxy, avec un nom réservé aux adresses
 internes, la liaison HAProxy → hub chiffrée et le certificat du hub vérifié. Le hub applique la même
 restriction de son côté (`VC_TRUSTED_PROXIES` + `VC_ADMIN_ALLOW_CIDRS`). Exemple complet :

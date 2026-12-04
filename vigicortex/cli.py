@@ -214,6 +214,9 @@ def cmd_check(a) -> int:
     from . import notify, server
     server.check_transport(s)
     print("data dir      :", s.data_dir)
+    print("listeners     : ingest %s://%s:%d, portal %s://%s:%d" % (
+        "https" if s.tls_cert else "http", s.ingest_bind, s.ingest_port,
+        "https" if server.admin_tls(s) else "http", s.admin_bind, s.admin_port))
     print("public url    :", s.public_url or "(unset: alert links and enrollment hints disabled)")
     if urllib.parse.urlsplit(s.public_url).hostname in ("127.0.0.1", "::1", "localhost"):
         print("note          : alert links point to %s: they open only through the SSH tunnel. Set "
