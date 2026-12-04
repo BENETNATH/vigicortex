@@ -146,3 +146,9 @@ body.login{display:flex;align-items:center;justify-content:center;background:var
 .grid2>.panel+.panel,.grid3>.panel+.panel{margin-top:0}
 body:not(.login){background:linear-gradient(to right,var(--side) 220px,var(--bg) 220px)}
 @media(max-width:900px){body:not(.login){background:var(--bg)}}
+.qr{display:block;width:220px;height:220px;background:#fff;border-radius:8px;margin:.5rem 0}
+.row.top{margin-top:.8rem}.wide{width:100%;max-width:360px}
+.center{text-align:center}.small{font-size:12.5px}
+button.linkish{background:none;border:0;color:var(--accent);padding:.4rem 0;margin:.4rem auto 0;width:auto}
+button.linkish:hover{text-decoration:underline}
+.login-box p{margin-top:1rem}

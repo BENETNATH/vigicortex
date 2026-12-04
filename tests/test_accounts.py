@@ -50,7 +50,8 @@ def test_v20_operator_becomes_admin_and_logs_in_with_a_session(s):
     ck = r.headers["set-cookie"]
     assert "HttpOnly" in ck and "SameSite=lax" in ck.replace("Lax", "lax")
     assert c.get("/api/v1/me").json() == {"name": "admin", "kind": "user", "role": "admin",
-                                            "can": ["admin", "agent", "operate", "read"]}
+                                            "can": ["admin", "agent", "operate", "read"],
+                                            "two_factor": "off", "two_factor_required": False}
     assert "Accounts" in c.get("/").text
     with dbm.reader(s.db_path) as d:
         sid_hashes = [r[0] for r in d.execute("SELECT sid_hash FROM sessions")]
@@ -241,3 +242,118 @@ def test_set_password_recovers_access(s, monkeypatch):
     with dbm.reader(s.db_path) as c:
         u = accounts.authenticate(c, "rescue", "recovered password!")
         assert u and u["role"] == "admin"
+
+
+# ------------------------------------------------------------------ two-factor
+def test_totp_matches_rfc6238_vectors():
+    # RFC 6238 appendix B, SHA-1 key "12345678901234567890" (8-digit values, last 6 digits)
+    import base64
+    secret = base64.b32encode(b"12345678901234567890").decode()
+    assert accounts.totp(secret, 59 // 30) == "287082"
+    assert accounts.totp(secret, 1111111109 // 30) == "081804"
+    assert accounts.totp(secret, 1234567890 // 30) == "005924"
+
+
+def _enable_totp(c_client, pw=PW):
+    j = c_client.post("/api/v1/me/2fa/totp", json={"password": pw}, headers=CSRF).json()
+    assert j["qr"].startswith("data:image/svg+xml") and j["uri"].startswith("otpauth://totp/VigiCortex:")
+    code = accounts.totp(j["secret"], int(time.time() // 30))
+    r = c_client.post("/api/v1/me/2fa/confirm", json={"kind": "totp", "code": code}, headers=CSRF).json()
+    assert r["ok"] and len(r["recovery_codes"]) == 10
+    return j["secret"], r["recovery_codes"]
+
+
+def test_app_2fa_setup_and_login(s):
+    c = TestClient(app_admin.create_app(s))
+    login(c)
+    assert c.post("/api/v1/me/2fa/totp", json={"password": "wrong wrong wrong"}, headers=CSRF).status_code == 422
+    secret, codes = _enable_totp(c)
+    assert c.get("/api/v1/me").json()["two_factor"] == "totp"          # current session kept
+    # new sign-in: password, then the app code
+    n = TestClient(app_admin.create_app(s))
+    r = login(n, nxt="/findings")
+    assert r.headers["location"].startswith("/login/2fa") and "vc_session" not in r.headers.get("set-cookie", "")
+    assert n.get("/api/v1/me").status_code == 401                        # not signed in yet
+    assert "authenticator app" in n.get("/login/2fa").text
+    bad = n.post("/login/2fa", data={"code": "000000", "next": "/findings"}, follow_redirects=False)
+    assert "Wrong code" in bad.text
+    # replay protection: the code used to turn 2FA on cannot be used again in the same step
+    step = int(time.time() // 30)
+    good = accounts.totp(secret, step + 1)
+    r = n.post("/login/2fa", data={"code": good, "next": "/findings"}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/findings"
+    assert n.get("/api/v1/me").json()["name"] == "admin"
+    r2 = TestClient(app_admin.create_app(s))
+    login(r2)
+    assert "Wrong code" in r2.post("/login/2fa", data={"code": good}).text   # same code twice: refused
+    # recovery code works once
+    assert r2.post("/login/2fa", data={"code": codes[0]}, follow_redirects=False).status_code == 303
+    r3 = TestClient(app_admin.create_app(s))
+    login(r3)
+    assert "Wrong code" in r3.post("/login/2fa", data={"code": codes[0]}).text
+
+
+def test_2fa_challenge_is_limited_and_basic_auth_refused(s):
+    c = TestClient(app_admin.create_app(s))
+    login(c)
+    _enable_totp(c)
+    n = TestClient(app_admin.create_app(s))
+    login(n)
+    for _ in range(4):
+        n.post("/login/2fa", data={"code": "111111"})
+    r = n.post("/login/2fa", data={"code": "222222"})
+    assert "sign in again" in r.text.lower() or "too many" in r.text.lower()
+    import base64
+    b = {"Authorization": "Basic " + base64.b64encode(f"admin:{PW}".encode()).decode()}
+    assert TestClient(app_admin.create_app(s)).get("/api/v1/me", headers=b).status_code == 401
+    assert n.get("/login/2fa", follow_redirects=False).status_code == 303     # no challenge without a password
+
+
+def test_email_2fa(s, monkeypatch):
+    from vigicortex import notify
+    sent = []
+    monkeypatch.setattr(notify, "email_ready", lambda st: True)
+    monkeypatch.setattr(notify, "send_email_to", lambda st, to, subj, body: sent.append((to, body)))
+    c = TestClient(app_admin.create_app(s))
+    login(c)
+    assert c.post("/api/v1/me/2fa/email", json={"password": PW, "email": "not-an-address"},
+                  headers=CSRF).status_code == 422
+    r = c.post("/api/v1/me/2fa/email", json={"password": PW, "email": "benoit@example.org"}, headers=CSRF).json()
+    assert r == {"sent_to": "b***@example.org"}
+    code = sent[-1][1].split()[sent[-1][1].split().index("in:") + 1] if "in:" in sent[-1][1] else \
+        [w for w in sent[-1][1].split() if w.isdigit() and len(w) == 6][0]
+    assert sent[-1][0] == ["benoit@example.org"]
+    assert c.post("/api/v1/me/2fa/confirm", json={"kind": "email", "code": "000000"}, headers=CSRF).status_code == 422
+    assert c.post("/api/v1/me/2fa/confirm", json={"kind": "email", "code": code}, headers=CSRF).json()["ok"]
+    n = TestClient(app_admin.create_app(s))
+    login(n)
+    login_code = [w for w in sent[-1][1].split() if w.isdigit() and len(w) == 6][0]
+    assert "b***@example.org" in n.get("/login/2fa").text
+    assert n.post("/login/2fa", data={"code": login_code}, follow_redirects=False).status_code == 303
+
+
+def test_required_2fa_limits_new_accounts_to_set_up(s, monkeypatch):
+    monkeypatch.setenv("VC_REQUIRE_2FA", "1")
+    st = config.load()
+    c = TestClient(app_admin.create_app(st))
+    login(c)
+    r = c.get("/", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/account?setup=2fa"
+    assert c.get("/api/v1/hosts").status_code == 403
+    assert "required on this hub" in c.get("/account").text
+    _enable_totp(c)
+    assert c.get("/").status_code == 200
+    assert c.post("/api/v1/me/2fa/disable", json={"password": PW}, headers=CSRF).status_code == 422
+
+
+def test_admin_resets_2fa(s):
+    add_user(s, "otto", "operator")
+    o = TestClient(app_admin.create_app(s))
+    login(o, "otto")
+    _enable_totp(o)
+    a = TestClient(app_admin.create_app(s))
+    login(a)
+    assert "app" in a.get("/admin/users").text
+    assert a.patch("/api/v1/users/otto", json={"reset_2fa": True}, headers=CSRF).json() == {"ok": True}
+    assert o.get("/api/v1/me").status_code == 401                         # signed out
+    assert login(TestClient(app_admin.create_app(s)), "otto").headers["location"] == "/"

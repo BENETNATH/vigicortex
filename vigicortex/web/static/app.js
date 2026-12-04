@@ -17,7 +17,13 @@
     });
   }
 
-  var toastEl;
+  var toastEl, mfaPw = "";
+  function show(id) { var e = document.getElementById(id); if (e) { e.classList.remove("hidden"); } }
+  function hide(id) { var e = document.getElementById(id); if (e) { e.classList.add("hidden"); } }
+  function showCodes(j) {
+    document.getElementById("mfa-codes-list").textContent = j.recovery_codes.join("\n");
+    hide("mfa-choose"); hide("mfa-totp"); hide("mfa-email"); show("mfa-codes");
+  }
   function toast(msg, bad) {
     if (!toastEl) { toastEl = document.createElement("div"); toastEl.className = "toast"; document.body.appendChild(toastEl); }
     toastEl.textContent = msg;
@@ -44,6 +50,26 @@
           var then = b.getAttribute("data-then");
           if (then) { location.href = then; } else { reloadSoon(b.getAttribute("data-done") || "Done"); }
         }).catch(function (e) { b.disabled = false; fail(e); });
+    } else if (b.hasAttribute("data-mfa-start")) {
+      var kind = b.getAttribute("data-mfa-start"), pw = document.getElementById("mfa-pw").value;
+      if (!pw) { fail(new Error("Type your password first")); return; }
+      mfaPw = pw;
+      if (kind === "totp") {
+        call("POST", "/api/v1/me/2fa/totp", { password: pw }).then(function (j) {
+          document.getElementById("mfa-qr").src = j.qr;
+          document.getElementById("mfa-secret").textContent = j.secret.replace(/(.{4})/g, "$1 ").trim();
+          show("mfa-totp"); hide("mfa-email");
+        }).catch(fail);
+      } else { show("mfa-email"); hide("mfa-totp"); }
+    } else if (b.hasAttribute("data-mfa-recovery") || b.hasAttribute("data-mfa-disable")) {
+      var pw2 = document.getElementById("mfa-pw").value;
+      if (!pw2) { fail(new Error("Type your password first")); return; }
+      if (b.hasAttribute("data-mfa-disable")) {
+        if (!window.confirm("Turn off two-factor authentication? You will be signed out.")) { return; }
+        call("POST", "/api/v1/me/2fa/disable", { password: pw2 }).then(function () { location.href = "/login"; }).catch(fail);
+      } else {
+        call("POST", "/api/v1/me/2fa/recovery", { password: pw2 }).then(showCodes).catch(fail);
+      }
     } else if (b.hasAttribute("data-reset")) {
       var row = document.querySelector('[data-reset-row="' + b.getAttribute("data-reset") + '"]');
       if (row) { row.classList.toggle("hidden"); }
@@ -106,6 +132,19 @@
         document.getElementById("cmd-box").classList.remove("hidden");
         document.getElementById("cmd-expiry").textContent = new Date(j.expires_at * 1000).toLocaleString();
       }).catch(fail);
+      return;
+    }
+    if (f.hasAttribute("data-mfa-email")) {
+      ev.preventDefault();
+      call("POST", "/api/v1/me/2fa/email", { password: mfaPw, email: formData(f).email }).then(function (j) {
+        toast("Code sent to " + j.sent_to); show("mfa-email-confirm");
+      }).catch(fail);
+      return;
+    }
+    if (f.hasAttribute("data-mfa-confirm")) {
+      ev.preventDefault();
+      call("POST", "/api/v1/me/2fa/confirm", { kind: f.getAttribute("data-mfa-confirm"), code: formData(f).code })
+        .then(showCodes).catch(fail);
       return;
     }
     if (f.hasAttribute("data-user-new")) {

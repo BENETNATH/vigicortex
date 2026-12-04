@@ -149,6 +149,16 @@ def send_email(settings, subject: str, body: str, severity: str = "") -> None:
     to = list(settings.smtp_to)
     if severity == "critical":   # extra recipients for critical alerts only (v1 VIGICORTEX_CRITICAL_TO)
         to += [a for a in settings.smtp_critical_to if a not in to]
+    send_email_to(settings, to, subject, body)
+
+
+def email_ready(settings) -> bool:
+    return bool(settings.smtp_host and settings.smtp_from)
+
+
+def send_email_to(settings, to: list, subject: str, body: str) -> None:
+    if not email_ready(settings):
+        raise RuntimeError("e-mail is not configured on the hub (VC_SMTP_HOST, VC_SMTP_FROM)")
     msg = EmailMessage()
     msg["Subject"], msg["From"], msg["To"] = subject[:200], settings.smtp_from, ", ".join(to)
     msg.set_content(body)

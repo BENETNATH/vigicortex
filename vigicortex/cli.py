@@ -91,8 +91,8 @@ def cmd_user(a) -> int:
             rows = accounts.list_users(c)
         day = lambda t: time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t else "never"
         for r in rows:
-            print("%-24s %-9s last sign-in %s%s" % (r["username"], r["role"], day(r["last_login"]),
-                                                   "  DISABLED" if r["disabled"] else ""))
+            print("%-24s %-9s 2FA %-6s last sign-in %s%s" % (r["username"], r["role"], r["mfa"] or "off",
+                                                            day(r["last_login"]), "  DISABLED" if r["disabled"] else ""))
         if not rows:
             print("no account: vigicortex-hub set-password")
         return 0
@@ -121,6 +121,8 @@ def cmd_user(a) -> int:
                 accounts.update_user(c, a.name, disabled=False)
             elif a.action == "delete":
                 accounts.delete_user(c, a.name)
+            elif a.action == "reset-2fa":
+                accounts.disable_mfa(c, a.name)
             dbm.audit(c, "cli", f"user-{a.action}", a.name)
         except accounts.AccountError as e:
             print(e, file=sys.stderr)
@@ -279,8 +281,8 @@ def main(argv=None) -> int:
     sp.add_argument("--user")
     sp.add_argument("--password", help="avoid: visible in the process list; prefer the prompt")
     sp.set_defaults(fn=cmd_set_password)
-    su = sub.add_parser("user", help="portal accounts: list | add | passwd | role | disable | enable | delete")
-    su.add_argument("action", choices=("list", "add", "passwd", "role", "disable", "enable", "delete"))
+    su = sub.add_parser("user", help="portal accounts: list | add | passwd | role | disable | enable | delete | reset-2fa")
+    su.add_argument("action", choices=("list", "add", "passwd", "role", "disable", "enable", "delete", "reset-2fa"))
     su.add_argument("name", nargs="?")
     su.add_argument("--role", choices=("viewer", "operator", "admin"))
     su.set_defaults(fn=cmd_user)

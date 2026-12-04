@@ -150,6 +150,14 @@ Ces sources sont configurées sur le client uniquement : le hub ne peut pas les 
   (7 jours au plus) et se ferme à la déconnexion, au changement de mot de passe ou à la
   désactivation du compte. Plus personne ne peut se connecter : `sudo vigicortex-hub set-password`
   sur le hub (ou `sudo vigicortex-hub user passwd <nom>`).
+* **Double authentification** (*My account*) : **application d'authentification** (scanner le QR
+  code avec Google/Microsoft Authenticator, FreeOTP, Aegis, 1Password, Bitwarden…) ou **code reçu
+  par e-mail** (utilise le SMTP du hub). Dix codes de secours à usage unique sont donnés à
+  l'activation. Un code d'application ne sert qu'une fois ; un code e-mail vaut 10 minutes ; 5
+  erreurs annulent la connexion. `VC_REQUIRE_2FA=1` dans `hub.env` la rend obligatoire : un compte
+  sans 2FA ne peut alors que la configurer. Téléphone perdu : un admin la réinitialise (page
+  *Accounts*, ou `sudo vigicortex-hub user reset-2fa <nom>`). Les scripts utilisent des jetons
+  d'API : l'authentification « basic » est refusée aux comptes avec 2FA.
 * **Ajouter une machine** (*Add a host*) : vous tapez son nom, le portail affiche **une commande à
   coller dans une session SSH sur cette machine**. Elle télécharge la CA et l'agent depuis le hub,
   vérifie leurs empreintes SHA-256 inscrites dans la commande, lance la vérification préalable,

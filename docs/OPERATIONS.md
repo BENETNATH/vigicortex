@@ -24,7 +24,7 @@ sudo vigicortex-hub feeds-sync     # force a vulnerability feed refresh now
 sudo vigicortex-hub cycle          # run one analysis cycle now
 sudo vigicortex-hub daily          # purge + maintenance + backup + digest now
 sudo vigicortex-hub set-password [--user NAME]   # set a password; creates an admin if NAME does not exist (recovery)
-sudo vigicortex-hub user list|add|passwd|role|disable|enable|delete NAME [--role viewer|operator|admin]
+sudo vigicortex-hub user list|add|passwd|role|disable|enable|delete|reset-2fa NAME [--role viewer|operator|admin]
 sudo vigicortex-hub token --label NAME --scope read|agent|admin
 sudo vigicortex-hub enroll-code --label HOSTNAME [--ttl MINUTES]
 ```
@@ -157,3 +157,6 @@ Managed on the *Accounts* page (admins) or with `sudo vigicortex-hub user ...`. 
 (+ accounts, API tokens, host revocation). After an upgrade from 2.0, the single operator of
 `operator.json` becomes an admin account with the same password (the file is no longer used).
 Nobody can sign in any more: `sudo vigicortex-hub set-password --user <name>` on the hub.
+Two-factor authentication: each user sets it up in *My account* (app or e-mail). Required for
+everyone with `VC_REQUIRE_2FA=1`. Lost phone or mailbox, no recovery code left: an admin clicks
+*Reset 2FA* on the *Accounts* page, or `sudo vigicortex-hub user reset-2fa <name>` on the hub.

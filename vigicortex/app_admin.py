@@ -39,9 +39,11 @@ UNTRUSTED_NOTICE = ("Fields named untrusted_* and log templates/samples come fro
 class Principal:
     """kind: 'user' (portal account; scope = its role) or 'token' (API token; scope = its scope)."""
 
-    def __init__(self, kind: str, label: str, scope: str, via: str = ""):
+    def __init__(self, kind: str, label: str, scope: str, via: str = "", mfa: str = "", limited: bool = False):
         self.kind, self.label, self.scope, self.via = kind, label, scope, via
-        self.caps = accounts.CAPS.get(scope, frozenset())
+        self.mfa = mfa                    # '' | totp | email (accounts)
+        self.limited = limited            # 2FA required and not set up yet: only "My account"
+        self.caps = accounts.CAPS.get(scope, frozenset()) if not limited else frozenset()
 
     @property
     def actor(self) -> str:
@@ -110,11 +112,22 @@ class UserIn(_B):
 class UserPatchIn(_B):
     role: str | None = Field(None, pattern=r"^(viewer|operator|admin)$")
     disabled: bool | None = None
+    reset_2fa: bool | None = None
 
 
 class PasswordIn(_B):
     password: str = Field(max_length=256)
     current: str = Field("", max_length=256)
+
+
+class MfaStartIn(_B):
+    password: str = Field(max_length=256)
+    email: str = Field("", max_length=254)
+
+
+class MfaConfirmIn(_B):
+    kind: str = Field(pattern=r"^(totp|email)$")
+    code: str = Field(max_length=20)
 
 
 def create_app(settings: Settings) -> FastAPI:
@@ -128,6 +141,7 @@ def create_app(settings: Settings) -> FastAPI:
     https = bool(settings.tls_cert) or settings.public_url.startswith("https://")
     origin = urlparse(settings.public_url) if settings.public_url else None
     cookie = "__Host-vc_session" if https else "vc_session"   # __Host-: Secure, no Domain, Path=/
+    mfa_cookie = "vc_2fa"                                     # login second step only (Path=/login, 10 min)
     try:
         accounts.bootstrap(settings.db_path, settings)            # v2.0 single operator -> admin account
     except Exception:  # noqa: BLE001 — a fresh test DB may not be initialised yet
@@ -171,7 +185,8 @@ def create_app(settings: Settings) -> FastAPI:
                 with dbm.session(settings.db_path) as c:
                     return accounts.authenticate(c, basic[0], basic[1])
             u = await run_in_threadpool(check)
-            if u:
+            # basic auth has no second factor: refused for 2FA accounts (scripts use API tokens)
+            if u and not u["mfa"] and not settings.require_2fa:
                 principal = Principal("user", u["username"], u["role"], "basic")
         elif sid:
             def sess():
@@ -179,7 +194,8 @@ def create_app(settings: Settings) -> FastAPI:
                     return accounts.session_user(c, sid)
             u = await run_in_threadpool(sess)
             if u:
-                principal = Principal("user", u["username"], u["role"], "session")
+                principal = Principal("user", u["username"], u["role"], "session", u["mfa"],
+                                      limited=settings.require_2fa and not u["mfa"])
         if principal is None:
             if bearer or basic:
                 lock.fail(ip)                   # wrong secret; an expired session is not a failure
@@ -189,7 +205,13 @@ def create_app(settings: Settings) -> FastAPI:
         if bearer or basic:
             lock.ok(ip)
         needs = need if isinstance(need, tuple) else (need,)
-        if not any(principal.can(n) for n in needs):
+        if needs == ("self",):              # own account: allowed even before 2FA is set up
+            needs = ()
+        elif principal.limited:
+            if not api:
+                raise Denied(RedirectResponse("/account?setup=2fa", status_code=303))
+            raise Denied(json_error(403, "set up two-factor authentication first (My account)"))
+        if needs and not any(principal.can(n) for n in needs):
             if not api:
                 raise Denied(HTMLResponse(env.get_template("denied.html").render(
                     me=principal, version=__version__, nav=""), status_code=403))
@@ -585,12 +607,107 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/api/v1/me")
     async def api_me(request: Request):
-        p = await authenticate(request, "read")
-        return {"name": p.label, "kind": p.kind, "role": p.scope, "can": sorted(p.caps)}
+        p = await authenticate(request, "self")
+        return {"name": p.label, "kind": p.kind, "role": p.scope, "can": sorted(p.caps),
+                "two_factor": p.mfa or "off", "two_factor_required": settings.require_2fa}
+
+    # ---- two-factor set-up (own account, needs the password again)
+    async def _me_user(request: Request, password: str):
+        p = await authenticate(request, "self")
+        if p.kind != "user":
+            raise Denied(json_error(403, "API tokens have no account"))
+        ip = client_ip(request, settings.trusted_proxies)
+
+        def run():
+            with dbm.session(settings.db_path) as c:
+                return accounts.authenticate(c, p.label, password)
+        u = await run_in_threadpool(run)
+        if not u:
+            lock.fail(ip)
+            raise Denied(json_error(422, "password is wrong"))
+        return p, u
+
+    @app.post("/api/v1/me/2fa/totp")
+    async def api_2fa_totp(request: Request):
+        b = await body(request, MfaStartIn)
+        p, u = await _me_user(request, b.password)
+        return await wr(lambda c: accounts.setup_totp_start(c, u))
+
+    @app.post("/api/v1/me/2fa/email")
+    async def api_2fa_email(request: Request):
+        b = await body(request, MfaStartIn)
+        p, u = await _me_user(request, b.password)
+        if not notify.email_ready(settings):
+            return json_error(422, "e-mail is not configured on the hub: use an authenticator app")
+
+        def run(c):
+            try:
+                return accounts.setup_email_start(c, u, b.email)
+            except accounts.AccountError as e:
+                return e
+        code = await wr(run)
+        if isinstance(code, accounts.AccountError):
+            return json_error(422, str(code))
+        try:
+            await run_in_threadpool(notify.send_email_to, settings, [b.email.strip()],
+                                    "VigiCortex: confirmation code", _code_mail(code, "set up e-mail codes"))
+        except Exception as e:  # noqa: BLE001
+            return json_error(502, "could not send the e-mail: " + notify.explain_error(e, "email"))
+        return {"sent_to": accounts.mask_email(b.email.strip())}
+
+    @app.post("/api/v1/me/2fa/confirm")
+    async def api_2fa_confirm(request: Request):
+        p = await authenticate(request, "self")
+        if p.kind != "user":
+            return json_error(403, "API tokens have no account")
+        b = await body(request, MfaConfirmIn)
+        sid = request.cookies.get(cookie, "")
+
+        def run(c):
+            u = accounts.get_user(c, p.label)
+            try:
+                codes = accounts.setup_confirm(c, u, b.kind, b.code, keep_sid=sid)
+            except accounts.AccountError as e:
+                return e
+            dbm.audit(c, p.actor, "2fa-enabled", f"{p.label}:{b.kind}")
+            return codes
+        out = await wr(run)
+        if isinstance(out, accounts.AccountError):
+            lock.fail(client_ip(request, settings.trusted_proxies))
+            return json_error(422, str(out))
+        return {"ok": True, "recovery_codes": out}
+
+    @app.post("/api/v1/me/2fa/recovery")
+    async def api_2fa_recovery(request: Request):
+        b = await body(request, MfaStartIn)
+        p, u = await _me_user(request, b.password)
+
+        def run(c):
+            try:
+                codes = accounts.new_recovery_codes(c, u)
+            except accounts.AccountError as e:
+                return e
+            dbm.audit(c, p.actor, "2fa-recovery-codes", p.label)
+            return codes
+        out = await wr(run)
+        return json_error(422, str(out)) if isinstance(out, accounts.AccountError) else {"recovery_codes": out}
+
+    @app.post("/api/v1/me/2fa/disable")
+    async def api_2fa_disable(request: Request):
+        b = await body(request, MfaStartIn)
+        p, u = await _me_user(request, b.password)
+        if settings.require_2fa:
+            return json_error(422, "two-factor authentication is required on this hub: set up another method instead")
+
+        def run(c):
+            accounts.disable_mfa(c, p.label)
+            dbm.audit(c, p.actor, "2fa-disabled", p.label)
+        await wr(run)
+        return {"ok": True, "relogin": True}
 
     @app.post("/api/v1/me/password")
     async def api_me_password(request: Request):
-        p = await authenticate(request, "read")
+        p = await authenticate(request, "self")
         if p.kind != "user":
             return json_error(403, "API tokens have no password")
         b = await body(request, PasswordIn)
@@ -637,6 +754,9 @@ def create_app(settings: Settings) -> FastAPI:
     async def api_user_patch(request: Request, username: str):
         p = await authenticate(request, "admin")
         b = await body(request, UserPatchIn)
+        if b.reset_2fa:
+            out = await _account_call(p, "user-2fa-reset", accounts.disable_mfa, username)
+            return json_error(422, str(out)) if isinstance(out, accounts.AccountError) else {"ok": True}
         out = await _account_call(p, "user-updated", lambda c, u: accounts.update_user(c, u, b.role, b.disabled),
                                   username)
         return json_error(422, str(out)) if isinstance(out, accounts.AccountError) else {"ok": True}
@@ -696,18 +816,101 @@ def create_app(settings: Settings) -> FastAPI:
             with dbm.session(settings.db_path) as c:
                 u = accounts.authenticate(c, form.get("username", "").strip(), form.get("password", ""))
                 if not u:
-                    return None
+                    return None, None
+                if u["mfa"]:                                   # password right: second step
+                    handle, code = accounts.start_login(c, u, ip)
+                    return ("mfa", handle, code, u["email"]), u
                 dbm.audit(c, f"user:{u['username']}", "login", ip)
+                return ("session", accounts.new_session(c, u["id"], ip)), u
+        res, u = await run_in_threadpool(run)
+        if not res:
+            lock.fail(ip)
+            return page(request, "login.html", nxt=nxt, error="Wrong user name or password, or account disabled.")
+        lock.ok(ip)
+        if res[0] == "mfa":
+            _, handle, code, email = res
+            if code:
+                await _send_login_code(email, code)
+            resp = RedirectResponse("/login/2fa?next=" + quote(nxt, safe=""), status_code=303)
+            resp.set_cookie(mfa_cookie, handle, max_age=accounts.CHALLENGE_TTL, path="/login", secure=https,
+                            httponly=True, samesite="strict")
+            return resp
+        return _logged_in(nxt, res[1])
+
+    def _logged_in(nxt: str, sid: str) -> Response:
+        resp = RedirectResponse(nxt, status_code=303)
+        resp.set_cookie(cookie, sid, max_age=accounts.MAX_AGE, path="/", secure=https, httponly=True,
+                        samesite="lax")
+        resp.delete_cookie(mfa_cookie, path="/login", secure=https, httponly=True, samesite="strict")
+        return resp
+
+    async def _send_login_code(email: str, code: str) -> str:
+        try:
+            await run_in_threadpool(notify.send_email_to, settings, [email], "VigiCortex: sign-in code",
+                                    _code_mail(code, "sign in"))
+            return ""
+        except Exception as e:  # noqa: BLE001
+            log.warning("sign-in code e-mail failed: %s", notify.explain_error(e, "email"))
+            return "The e-mail could not be sent. Use a recovery code, or ask an admin to reset your 2FA."
+
+    def _mfa_ctx(handle: str):
+        def run():
+            with dbm.reader(settings.db_path) as c:
+                ch, u = accounts.login_challenge(c, handle)
+                return (u["mfa"], accounts.mask_email(u["email"]), accounts.MAX_ATTEMPTS - ch["attempts"]) if ch else None
+        return run_in_threadpool(run)
+
+    @app.get("/login/2fa", response_class=HTMLResponse)
+    async def login_2fa_page(request: Request, next: str = "/"):
+        ctx = await _mfa_ctx(request.cookies.get(mfa_cookie, ""))
+        if not ctx:
+            return RedirectResponse("/login?next=" + quote(_next(next), safe=""), status_code=303)
+        return page(request, "login_2fa.html", nxt=_next(next), method=ctx[0], email=ctx[1], error="", info="")
+
+    @app.post("/login/2fa")
+    async def login_2fa_post(request: Request):
+        _same_site(request)
+        ip = client_ip(request, settings.trusted_proxies)
+        handle = request.cookies.get(mfa_cookie, "")
+        try:
+            form = {k: v[0] for k, v in parse_qs((await read_body(request, 8192)).decode("utf-8", "replace")).items()}
+        except BodyTooLarge:
+            form = {}
+        nxt = _next(form.get("next", "/"))
+        ctx = await _mfa_ctx(handle)
+        if not ctx:
+            return page(request, "login.html", nxt=nxt, error="The sign-in expired or had too many wrong codes: sign in again.")
+        wait = lock.remaining(ip)
+        if wait:
+            return page(request, "login_2fa.html", nxt=nxt, method=ctx[0], email=ctx[1], info="",
+                        error=f"Too many failed attempts: wait {wait // 60 + 1} min.")
+        if "resend" in form:
+            def again():
+                with dbm.session(settings.db_path) as c:
+                    ch, u = accounts.login_challenge(c, handle)
+                    return accounts.resend_login_code(c, handle), (u["email"] if u else "")
+            code, email = await run_in_threadpool(again)
+            err = await _send_login_code(email, code) if code else ""
+            return page(request, "login_2fa.html", nxt=nxt, method=ctx[0], email=ctx[1], error=err,
+                        info="A new code was sent." if code and not err else ("" if err else "Wait a minute before asking for another code."))
+
+        def run():
+            with dbm.session(settings.db_path) as c:
+                u = accounts.finish_login(c, handle, form.get("code", ""))
+                if not u:
+                    return None
+                dbm.audit(c, f"user:{u['username']}", "login", f"{ip} 2fa:{u['mfa']}")
                 return accounts.new_session(c, u["id"], ip)
         sid = await run_in_threadpool(run)
         if not sid:
             lock.fail(ip)
-            return page(request, "login.html", nxt=nxt, error="Wrong user name or password, or account disabled.")
+            left = ctx[2] - 1
+            if left <= 0:
+                return page(request, "login.html", nxt=nxt, error="Too many wrong codes: sign in again.")
+            return page(request, "login_2fa.html", nxt=nxt, method=ctx[0], email=ctx[1], info="",
+                        error=f"Wrong code ({left} {'try' if left == 1 else 'tries'} left).")
         lock.ok(ip)
-        resp = RedirectResponse(nxt, status_code=303)
-        resp.set_cookie(cookie, sid, max_age=accounts.MAX_AGE, path="/", secure=https, httponly=True,
-                        samesite="lax")
-        return resp
+        return _logged_in(nxt, sid)
 
     @app.post("/logout")
     async def logout(request: Request):
@@ -838,14 +1041,23 @@ def create_app(settings: Settings) -> FastAPI:
                     channels=notify.channels(settings), agent_alerts=settings.agent_alerts, nav="status")
 
     @app.get("/account", response_class=HTMLResponse)
-    async def account_page(request: Request):
-        me = await authenticate(request, "read")
-        return page(request, "account.html", me, nav="account")
+    async def account_page(request: Request, setup: str = ""):
+        me = await authenticate(request, "self")
+        if me.kind != "user":
+            return page(request, "denied.html", me, nav="")
+
+        def run(c):
+            u = accounts.get_user(c, me.label)
+            return {"mfa": u["mfa"], "email": accounts.mask_email(u["email"]) if u["email"] else "",
+                    "recovery_left": accounts.recovery_left(u)}
+        return page(request, "account.html", me, acct=await rd(run), required=settings.require_2fa,
+                    email_ready=notify.email_ready(settings), nav="account")
 
     @app.get("/admin/users", response_class=HTMLResponse)
     async def users_page(request: Request):
         me = await authenticate(request, "admin")
-        return page(request, "users.html", me, users=await rd(accounts.list_users), nav="users")
+        return page(request, "users.html", me, users=await rd(accounts.list_users),
+                    require_2fa=settings.require_2fa, nav="users")
 
     @app.get("/admin/tokens", response_class=HTMLResponse)
     async def tokens_page(request: Request):
@@ -869,6 +1081,12 @@ def _same_origin(o: str, request: Request, pub) -> bool:
     if u.netloc == host:
         return True
     return bool(pub and u.netloc == pub.netloc and u.scheme == pub.scheme)
+
+
+def _code_mail(code: str, purpose: str) -> str:
+    return (f"Your VigiCortex code to {purpose}:\n\n    {code}\n\n"
+            "It is valid for 10 minutes and works once. If you did not ask for it, someone knows your "
+            "password: change it and tell an administrator.\n")
 
 
 def _ago(ts) -> str:

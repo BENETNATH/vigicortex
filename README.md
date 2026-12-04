@@ -411,6 +411,14 @@ Sessions: HttpOnly cookie (only its hash is stored), 12 h idle / 7 days maximum,
 sign-out, password change, or when the account is disabled. A role change applies at once.
 Lost access: `sudo vigicortex-hub set-password` (or `user passwd <name>`) on the hub.
 
+**Two-factor authentication** (*My account*): an **authenticator app** (TOTP: scan the QR code
+with Google/Microsoft Authenticator, FreeOTP, Aegis, 1Password, Bitwarden…) or **a code sent by
+e-mail** (needs the hub's SMTP settings). Each comes with 10 single-use recovery codes. App codes
+are accepted once (no replay), e-mail codes last 10 minutes; 5 wrong codes end the sign-in.
+`VC_REQUIRE_2FA=1` makes it mandatory: an account without it can only set it up. An admin resets a
+user's 2FA (lost phone) on the *Accounts* page or with `sudo vigicortex-hub user reset-2fa <name>`.
+Scripts use API tokens: basic auth is refused for accounts with 2FA.
+
 | page | |
 |---|---|
 | Fleet | every host: address, state, OS and kernel, open findings by severity, security updates, disk, memory, load, last report |
@@ -468,7 +476,7 @@ Accounts: viewer = read, operator = read + operate, admin = everything.
 | `POST /findings/{id}/notes`, `POST /digests` | agent, operator |
 | `POST /findings/{id}/{ack|mute|reopen|resolve}`, `POST /findings-bulk`, `POST/DELETE /watches`, `POST /enroll-codes` | operator, admin |
 | `DELETE /hosts/{name}`, `/api-tokens`, `/users` | admin |
-| `GET /me`, `POST /me/password` | any account |
+| `GET /me`, `POST /me/password`, `POST /me/2fa/{totp,email,confirm,recovery,disable}` | any account |
 
 Tokens: `sudo vigicortex-hub token --label hermes --scope agent` on the hub, or
 `POST /api/v1/api-tokens` as admin. (No public OpenAPI schema is served: this table is the reference.)

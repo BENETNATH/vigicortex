@@ -15,7 +15,7 @@ Please do not open a public issue. Use the repository's private vulnerability re
 |---|---|---|
 | your machines (clients) | fleet | the hub has **no way** to act on them |
 | the hub database (inventory, findings) | hub, `/var/lib/vigicortex` (0700) | dedicated user, hardened unit, hostile-input handling |
-| portal accounts | hub database (0600): scrypt hashes, roles; sessions stored as SHA-256 of the cookie | lockout after 5 failures / 10 min per address; 12 h idle / 7 d max sessions |
+| portal accounts | hub database (0600): scrypt hashes, roles, TOTP secrets, recovery codes as SHA-256; sessions stored as SHA-256 of the cookie | optional or required 2FA (app or e-mail); lockout after 5 failures / 10 min per address; 5 codes per sign-in; 12 h idle / 7 d max sessions |
 | API tokens, client tokens | hub stores SHA-256 only; clients keep theirs in `/etc/vigicortex/token` (0640 root:vigicortex) | revocable, scoped, machine-bound (clients) |
 | enrollment codes | hub stores SHA-256 only | single use, 15 min default, bound to a host name, lockout |
 | your SSH credentials, admin deploy token | wherever you run `vc-deploy` (the hub or your computer), only during a run | password in a private tmpfs file deleted at exit; never stored by the hub service; never in argv/env |
@@ -69,6 +69,11 @@ operator → clients (SSH, out of band; from the hub or from your computer throu
   session cookie `__Host-vc_session` (HttpOnly, Secure, SameSite=Lax) whose value is never stored
   (SHA-256 only); sessions end on sign-out, idle timeout, password change, disabling; the last
   enabled admin cannot be removed. Same scrypt cost and timing whether the account exists or not.
+* Two-factor authentication: TOTP (RFC 6238, ±30 s, each code accepted once) or e-mailed 6-digit
+  code (10 min); second step bound to a 10-minute `Path=/login` cookie, 5 tries; setting it up,
+  changing it or new recovery codes require the password again; enabling it closes the user's
+  other sessions; basic auth refused for 2FA accounts; `VC_REQUIRE_2FA=1` confines accounts
+  without it to setting it up.
 * CSP `default-src 'none'`, scripts and styles from the hub only (no inline script or style),
   `frame-ancestors 'none'`, `nosniff`, `Referrer-Policy: same-origin`, HSTS over HTTPS.
 * State-changing calls made by an account require the `X-VC-CSRF: 1` header (a cross-site form
@@ -125,8 +130,10 @@ and shown on the Status page.
   It cannot affect other clients or the hub beyond its own records.
 * Availability under a determined denial-of-service on the ingest listener is bounded by rate
   limits but not guaranteed; put ingest behind your normal network filtering.
-* Accounts have no second factor yet: keep the admin listener on a management network, behind
-  an SSH tunnel or a reverse proxy restricted to your workstations.
+* The TOTP secrets are stored in the hub database (0600, owned by the service user) so that the
+  hub can check codes: whoever reads that database can generate app codes for that account (but
+  still needs the password). E-mail codes are as safe as the mailbox. Keep the admin listener on
+  a management network, behind an SSH tunnel or a reverse proxy restricted to your workstations.
 * "Add a host" in the portal downloads the agent from the hub: an attacker who controls the hub
   at that moment could serve a modified agent with matching fingerprints. It is the same trust as
   running `vc-deploy` on the hub; for the strictest setup, deploy from your own checkout

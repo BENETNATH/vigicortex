@@ -6,7 +6,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE hosts(
@@ -148,6 +148,25 @@ CREATE INDEX sessions_user ON sessions(user_id);
 """
 
 
+_V4_MFA = """ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN mfa TEXT NOT NULL DEFAULT '';           -- '' | totp | email
+ALTER TABLE users ADD COLUMN totp_secret TEXT NOT NULL DEFAULT '';   -- base32
+ALTER TABLE users ADD COLUMN totp_last_step INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN recovery TEXT NOT NULL DEFAULT '[]';    -- SHA-256 of unused recovery codes
+ALTER TABLE sessions ADD COLUMN limited INTEGER NOT NULL DEFAULT 0;  -- 1: may only set up 2FA
+CREATE TABLE mfa_challenges(
+  id_hash TEXT PRIMARY KEY,                    -- SHA-256 of the cookie / setup handle
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  purpose TEXT NOT NULL,                       -- login | setup-totp | setup-email
+  created_at REAL NOT NULL, sent_at REAL NOT NULL DEFAULT 0,
+  code_hash TEXT NOT NULL DEFAULT '',          -- e-mailed code (SHA-256)
+  secret TEXT NOT NULL DEFAULT '',             -- pending TOTP secret or e-mail address
+  attempts INTEGER NOT NULL DEFAULT 0, ip TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX mfa_challenges_user ON mfa_challenges(user_id);
+"""
+
+
 def connect(path: Path | str) -> sqlite3.Connection:
     conn = sqlite3.connect(str(path), timeout=30, isolation_level=None)
     conn.row_factory = sqlite3.Row
@@ -185,6 +204,8 @@ CREATE TABLE sessions(
 );
 CREATE INDEX sessions_user ON sessions(user_id);
 """,
+    # 3 -> 4: two-factor authentication (authenticator app or e-mailed code)
+    3: _V4_MFA,
 }
 
 
@@ -201,7 +222,7 @@ def init(path: Path | str) -> None:
     try:
         ver = conn.execute("PRAGMA user_version").fetchone()[0]
         if ver == 0:
-            conn.executescript(SCHEMA)
+            conn.executescript(SCHEMA + _V4_MFA)
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         elif ver < SCHEMA_VERSION:
             _migrate(conn, ver)

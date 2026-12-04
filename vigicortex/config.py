@@ -115,6 +115,7 @@ class Settings:
     agent_grace_critical_min: int = 5
     agent_max_messages_per_hour: int = 30
     ingest_url: str = ""
+    require_2fa: bool = False
     dist_dir: Path = Path("/opt/vigicortex-hub/dist")
     max_body_bytes: int = 4 * 1024 * 1024
     extra: dict = field(default_factory=dict)
@@ -194,5 +195,6 @@ def load() -> Settings:
         agent_grace_critical_min=max(1, min(240, _int("AGENT_GRACE_CRITICAL_MIN", 5))),
         agent_max_messages_per_hour=max(1, min(1000, _int("AGENT_MAX_MESSAGES_PER_HOUR", 30))),
         ingest_url=_env("INGEST_URL").rstrip("/"),
+        require_2fa=_env("REQUIRE_2FA", "0").lower() in ("1", "true", "yes", "on"),
         dist_dir=Path(_env("DIST_DIR", "/opt/vigicortex-hub/dist")),
     )
