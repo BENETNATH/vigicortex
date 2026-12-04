@@ -162,3 +162,10 @@ def test_match_debian_counts_only_cves_newer_than_the_installed_version():
     st["openssl"]["CVE-2026-0001"] = rec("3.5.10-1~deb13u1")
     v = [x for x in match_debian(scan, st, "trixie") if x["classification"] == "update-available"]
     assert [x["id"] for x in v] == ["CVE-2026-0001"] and v[0]["fixed"] == "3.5.10-1~deb13u1"
+
+
+def test_old_cves_are_not_unfixable_when_the_archive_is_ahead_of_security():
+    """Regression: CVE-2002-0639 (openssh) reported 'unfixable-release' on a current host because
+    the archive version was newer than the security-repository version."""
+    from vigicortex.cve.match import classify_release as cls
+    assert cls("resolved", "1:10.0p1-7+deb13u1", "1:10.0p1-7+deb13u2", "1:10.0p1-7+deb13u2", "1:3.4p1-1") == "fixed"
