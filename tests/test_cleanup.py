@@ -142,3 +142,67 @@ def test_client_only_role_leaves_hub_alone(box):
     r = run(env, "--apply", "--yes", "--role", "client", "--no-backup")
     assert r.returncode == 0
     assert "docker" not in log.read_text()
+
+
+# ---------------------------------------------------------------- cases seen on real v1 machines
+
+REAL_CLIENT_FILES = ["agent.conf", "agent.conf.bak-20261125-214141", "alloy.hcl", "ca.crt", "client.fingerprint",
+                     "client-manifest.pub", "client-sync.state", "containers.fingerprint", "disk.fingerprint",
+                     "fix-loki-channel.20261125-214141.log", "install-alloy-shipper.20261125-220436.log",
+                     "log-sources.conf", "packages.fingerprint", "ports.fingerprint", "state.fingerprint"]
+
+
+@pytest.fixture()
+def real_client(tmp_path):
+    root = tmp_path / "real-client"
+    for d in ("opt/vigicortex/client", "etc/vigicortex", "etc/systemd/system", "usr/local/bin", "root"):
+        (root / d).mkdir(parents=True)
+    for f in REAL_CLIENT_FILES:
+        (root / "etc/vigicortex" / f).write_text("x")
+    (root / "etc/vigicortex/agent.conf").write_text("VIGICORTEX_HUB=https://x\n")
+    (root / "etc/vigicortex/log-sources.conf").write_text(
+        "journal\n/var/log/dpkg.log\nmyapp:/opt/myapp/logs/*.log\ndocker:web\n# comment\n")
+    for u in ("vigicortex-alloy.service", "vigicortex-collect.timer", "vigicortex-sync.timer"):
+        (root / "etc/systemd/system" / u).write_text("x")
+    (root / "usr/local/bin/alloy").write_text("x")
+    return root
+
+
+def test_real_client_leftovers_all_removed_and_archived(box, real_client):
+    _, env, log = box
+    env = dict(env, VC_CLEANUP_ROOT=str(real_client))
+    dry = run(env, "--role", "client")
+    assert "unknown file kept" not in dry.stdout                       # every v1 file is recognised
+    assert "--log dpkg-log:file:/var/log/dpkg.log" in dry.stdout
+    assert "--log myapp:file:/opt/myapp/logs/*.log" in dry.stdout
+    assert "collected by default" in dry.stdout and "scanned by default" in dry.stdout
+    r = run(env, "--role", "client", "--apply", "--yes")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not (real_client / "etc/vigicortex").exists()                 # emptied, then removed
+    arch = list((real_client / "root").glob("vigicortex-v1-client-config-*.tar.gz"))
+    assert len(arch) == 1 and oct(arch[0].stat().st_mode & 0o777) == "0o600"
+    with tarfile.open(arch[0]) as t:
+        names = t.getnames()
+    assert any(n.endswith("log-sources.conf") for n in names) and len(names) == len(REAL_CLIENT_FILES)
+
+
+def test_client_role_on_the_v1_hub_never_touches_the_hub(box):
+    """vc-deploy cleanup-v1 passes --role client; the hub VM was in hosts.txt."""
+    root, env, log = box
+    (root / "etc/systemd/system/vigicortex-alert.timer").write_text("x")
+    (root / "etc/systemd/system/vigicortex-sync.timer").write_text("x")
+    r = run(env, "--role", "client", "--apply", "--yes")
+    assert r.returncode == 0, r.stdout
+    assert "HUB is installed on this machine" in r.stdout
+    assert (root / "opt/vigicortex/hub/data/state.db").read_text() == "precious"
+    assert not (root / "opt/vigicortex/client").exists()
+    for kept in ("vigicortex-alert.timer", "vigicortex-enrollment.service", "vigicortex-gateway-reconcile.path"):
+        assert (root / "etc/systemd/system" / kept).exists(), kept
+    for gone in ("vigicortex-sync.timer", "vigicortex-collect.timer", "vigicortex-alloy.service"):
+        assert not (root / "etc/systemd/system" / gone).exists(), gone
+    calls = log.read_text()
+    assert "docker" not in calls and "userdel" not in calls
+    # the hub role, run locally afterwards, then does the rest
+    r = run(env, "--apply", "--yes")
+    assert r.returncode == 0 and not (root / "opt/vigicortex").exists()
+    assert list((root / "root").glob("vigicortex-v1-backup-*.tar.gz"))

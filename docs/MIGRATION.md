@@ -38,7 +38,13 @@ Removed on clients: the v1 systemd units (`vigicortex-collect`, `vigicortex-sync
 `vigicortex-alloy`, … any `vigicortex-*` unit that is not a v2 unit), `/opt/vigicortex`,
 `/usr/local/bin/alloy`, `/usr/local/bin/vc-genlogs`, `/var/lib/vigicortex-alloy`, v1 files in
 `/etc/vigicortex` (`ca.crt`, `alloy.hcl`, `log-sources.conf`, `client-manifest.pub`, the v1
-key=value `agent.conf`, …) and the v1 `vigicortex` user. Unknown files are listed, never deleted.
+key=value `agent.conf`, fingerprints, sync state, install logs…) and the v1 `vigicortex` user. The
+v1 client files are archived first in `/root/vigicortex-v1-client-config-<date>.tar.gz`, and your v1
+custom log sources (`log-sources.conf`) are printed with their v2 `--log` equivalent. Unknown files
+are listed, never deleted.
+
+If the hub VM is in `hosts.txt`, only its v1 *client* parts are cleaned at this step; its hub parts
+(Docker stack, data, hub timers) are protected and cleaned at step 2, after a backup.
 
 ## 2. Clean the hub
 

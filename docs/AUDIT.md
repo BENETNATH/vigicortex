@@ -5,8 +5,8 @@ For each: where it is implemented, which tests prove it, and the verdict. Limits
 are stated, not hidden.
 
 * Date: 2026-12-02 · Version 2.0.0
-* Test suite: 173 tests, all passing on Python 3.13 and 3.15 (hub + client; 3.15 tested with
-  3.15.0b4); client, deployment and cleanup tests (71) also passing on **Python 3.8** (oldest
+* Test suite: 175 tests, all passing on Python 3.13 and 3.15 (hub + client; 3.15 tested with
+  3.15.0b4); client, deployment and cleanup tests (73) also passing on **Python 3.8** (oldest
   supported client, Ubuntu 20.04). Shell scripts clean under `shellcheck -S warning`.
 * Continuous integration (`.github/workflows/tests.yml`) runs the suite on Python 3.10, 3.12,
   3.13 and 3.15, the client tests on 3.8, and shellcheck, on every push and pull request.
@@ -77,6 +77,8 @@ Verdicts: ✅ met · ⚠️ met with a stated limit.
 | Feeds were downloaded to `/tmp` | on a RAM-backed `/tmp` a large feed eats the hub's memory | downloads in the data directory, 512 MB guard, stale downloads cleaned |
 | A full disk during the daily backup left a `.tmp` file and aborted the digest | disk filled further, no digest | space check before the copy, cleanup on error, `hub:backup` finding, digest always produced |
 | Hub and agent shared `/etc/vigicortex`; `vc-agent install` re-owned it and `vc-agent uninstall` removed it whole | on a hub also monitored as a client: hub unable to read its TLS key, and an agent uninstall would have **deleted the hub configuration** | hub moved to `/etc/vigicortex-hub`; agent uninstall removes only its own files and keeps anything else (L `test_uninstall_removes_only_agent_files`) |
+| First real dry run (5 machines): with `vc-deploy cleanup-v1` (always `--role client`) on the v1 hub VM, the script would have deleted `/opt/vigicortex` — hub data included — and the hub's timers without stopping Docker or making a backup | loss of v1 hub data | in client role, a v1 hub on the same machine is protected (only `vigicortex-alloy/collect/sync` units and `/opt/vigicortex/client` are removed, user kept); the hub role run locally does the rest (K `test_client_role_on_the_v1_hub_never_touches_the_hub`) |
+| Same dry run: many v1 files listed as "unknown" (`*.fingerprint`, `client-sync.state`, `agent.conf.bak-*`, install/fix logs), and files about to be deleted also listed as "kept" | v1 junk left behind, confusing report | all recognised; client v1 config archived to `/root/vigicortex-v1-client-config-<date>.tar.gz` (0600) before deletion; `log-sources.conf` translated into v2 `--log` options; report lists only what really stays (K `test_real_client_leftovers_all_removed_and_archived`) |
 | `/healthz` ignored `VC_INGEST_ALLOW_CIDRS` | preflight passed, enrollment then refused | same filter on `/healthz`, preflight explains a 403 |
 | `vigicortex/cve/` had no `__init__.py` | the hub **installed as a package** would have crashed at start (worked only from the source tree) | added; smoke test of the installed package: both listeners up, auth enforced, `vcctl` against it |
 

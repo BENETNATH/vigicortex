@@ -45,9 +45,13 @@ V1_USER="vigicortex"
 UNIT_GLOBS=("vigicortex-*.service" "vigicortex-*.timer" "vigicortex-*.path")
 # v2 unit names must survive a cleanup run on a machine that already has v2:
 V2_UNITS=("vigicortex-agent.service" "vigicortex-agent.timer" "vigicortex-hub.service")
-# files v1 put in /etc/vigicortex (agent.conf is only v1's when it is not v2's INI)
-V1_ETC_FILES=(ca.crt alloy.hcl alloy.hcl.new log-sources.conf client-manifest.pub fingerprint fingerprints
-              enroll.env token agent.conf.v1)
+# files v1 put in /etc/vigicortex (agent.conf is only v1's when it is not v2's INI); globs allowed
+V1_ETC_FILES=(ca.crt alloy.hcl "alloy.hcl.*" log-sources.conf client-manifest.pub "*.fingerprint"
+              client-sync.state enroll.env agent.conf.v1 "agent.conf.bak-*" "fix-loki-channel.*.log"
+              "install-alloy-shipper.*.log")
+# units of the v1 CLIENT; every other vigicortex-* v1 unit belongs to the v1 hub
+CLIENT_UNITS=(vigicortex-alloy.service vigicortex-collect.service vigicortex-collect.timer
+              vigicortex-sync.service vigicortex-sync.timer)
 V1_BINS=("$ROOT/usr/local/bin/alloy" "$ROOT/usr/local/bin/vc-genlogs")
 V1_STATE=("$ROOT/var/lib/vigicortex-alloy")
 
@@ -58,6 +62,8 @@ run()  { act "$*"; if (( APPLY )); then "$@" || say "     (failed, continuing)";
 have() { command -v "$1" >/dev/null 2>&1; }
 
 is_v2_unit() { local u; for u in "${V2_UNITS[@]}"; do [[ "$1" == "$u" ]] && return 0; done; return 1; }
+is_client_unit() { local u; for u in "${CLIENT_UNITS[@]}"; do [[ "$1" == "$u" ]] && return 0; done; return 1; }
+PLANNED=()      # files this run deletes (or would delete): never reported as "kept"
 
 detect_roles() {
   local r=()
@@ -70,8 +76,19 @@ detect_roles() {
 
 if [[ "$ROLE" == auto ]]; then ROLES="$(detect_roles)"; else ROLES="$ROLE"; fi
 if [[ -z "$ROLES" ]]; then say "No VigiCortex v1 installation detected here. Nothing to do."; exit 0; fi
+# A v1 HUB on this machine while only the client role is requested (e.g. `vc-deploy cleanup-v1`,
+# which always passes --role client): the hub parts are left untouched, because they must be
+# stopped and backed up first, which only the hub role does.
+HUB_HERE=0
+if [[ -d "$OPT/hub" || -f "$UNITS/vigicortex-enrollment.service" ]]; then HUB_HERE=1; fi
+PROTECT_HUB=0
+if (( HUB_HERE )) && [[ " $ROLES " != *" hub "* ]]; then PROTECT_HUB=1; fi
 
 say "VigiCortex v1 cleanup — roles: $ROLES — mode: $( ((APPLY)) && echo APPLY || echo DRY-RUN )"
+if (( PROTECT_HUB )); then
+  say "!! a VigiCortex v1 HUB is installed on this machine: only its client parts are cleaned here."
+  say "!! For the hub, run on this machine:  sudo deploy/cleanup/cleanup-v1.sh   (stops Docker, backs up data)"
+fi
 say
 
 list_v1_units() {
@@ -89,7 +106,9 @@ step_units() {
   say "[systemd] v1 units"
   local u any=0
   while read -r u; do
-    [[ -n "$u" ]] || continue; any=1
+    [[ -n "$u" ]] || continue
+    if (( PROTECT_HUB )) && ! is_client_unit "$u"; then continue; fi
+    any=1
     run systemctl disable --now "$u"
     run rm -f "$UNITS/$u"
   done < <(list_v1_units)
@@ -136,6 +155,11 @@ step_hub() {
 
 step_opt() {
   say "[files] $OPT"
+  if (( PROTECT_HUB )); then
+    if [[ -d "$OPT/client" ]]; then run rm -rf "$OPT/client"; else say "  (no client part)"; fi
+    say "  hub part kept: $OPT/hub"
+    return 0
+  fi
   if [[ -d "$OPT" ]]; then
     if (( KEEP_DATA )) && [[ -d "$OPT/hub/data" ]]; then
       local d
@@ -158,20 +182,62 @@ step_opt() {
   return 0
 }
 
+v1_log_sources_hint() {
+  # v1 grammar: journal | /path(glob) | app:/path | docker:<container>  ->  v2 equivalents
+  local f="$ETC/log-sources.conf" line name path
+  [[ -f "$f" ]] || return 0
+  say "  v1 custom log sources found in ${f#"$ROOT"} (archived; to re-create them in v2):"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%%#*}"; line="$(printf '%s' "$line" | tr -d '[:space:]')"
+    [[ -n "$line" ]] || continue
+    case "$line" in
+      journal) say "    journal                 -> collected by default in v2" ;;
+      docker:*) say "    $line -> all containers are scanned by default in v2" ;;
+      /*) name="$(basename "${line%%\**}" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9_-' '-' | sed 's/^[-_]*//; s/-*$//' | cut -c1-32)"
+          [[ -n "$name" ]] || name=custom
+          say "    $line -> --log ${name}:file:$line" ;;
+      *:/*) name="${line%%:*}"; path="${line#*:}"
+          name="$(printf '%s' "$name" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9_-' '-' | cut -c1-32)"
+          say "    $line -> --log ${name}:file:$path" ;;
+      *) say "    $line -> (not understood, check by hand)" ;;
+    esac
+  done < "$f"
+}
+
 step_client_files() {
   say "[files] client leftovers"
-  local b s f
+  local b s f g
   for b in "${V1_BINS[@]}"; do if [[ -e "$b" ]]; then run rm -f "$b"; fi; done
   for s in "${V1_STATE[@]}"; do if [[ -e "$s" ]]; then run rm -rf "$s"; fi; done
+  local -a todo=()
   # agent.conf: v1 = shell-style KEY=VALUE; v2 = INI with a [hub] section (kept)
   if [[ -f "$ETC/agent.conf" ]] && ! grep -q '^\[hub\]' "$ETC/agent.conf" 2>/dev/null; then
-    run rm -f "$ETC/agent.conf"
+    todo+=("$ETC/agent.conf")
   fi
-  for f in "${V1_ETC_FILES[@]}"; do if [[ -e "$ETC/$f" ]]; then run rm -f "$ETC/$f"; fi; done
+  for g in "${V1_ETC_FILES[@]}"; do
+    for f in "$ETC"/$g; do if [[ -f "$f" ]]; then todo+=("$f"); fi; done
+  done
+  if (( ${#todo[@]} == 0 )); then say "  (no v1 files in ${ETC#"$ROOT"})"; return 0; fi
+  v1_log_sources_hint
+  if (( BACKUP )); then   # small, and lets you look up the v1 log sources and settings later
+    local arch rel=()
+    arch="$ROOT/root/vigicortex-v1-client-config-$(date +%F).tar.gz"
+    for f in "${todo[@]}"; do rel+=("${f#"$ROOT"/}"); done
+    act "archive the ${#todo[@]} v1 files of ${ETC#"$ROOT"} to $arch (mode 600)"
+    if (( APPLY )); then
+      mkdir -p "$(dirname "$arch")"
+      ( umask 077; tar czf "$arch" -C "${ROOT:-/}" "${rel[@]}" ) || { say "backup FAILED, aborting"; exit 1; }
+    fi
+  fi
+  for f in "${todo[@]}"; do PLANNED+=("$f"); run rm -f "$f"; done
+  # leave an empty /etc/vigicortex behind only if something else still lives there
+  if (( APPLY )) && [[ -d "$ETC" ]] && [[ -z "$(ls -A "$ETC")" ]]; then rmdir "$ETC"; fi
+  return 0
 }
 
 step_user() {
   if (( KEEP_USER )); then say "[user] kept (--keep-user)"; return 0; fi
+  if (( PROTECT_HUB )); then say "[user] '$V1_USER' kept for now (the v1 hub on this machine may use it)"; return 0; fi
   if [[ -x "$ROOT/usr/local/lib/vigicortex/vc-agent" ]]; then
     say "[user] '$V1_USER' kept: a v2 agent is installed and uses it"; return 0
   fi
@@ -190,6 +256,7 @@ step_report_remaining() {
   if [[ -d "$ETC" ]]; then
     while IFS= read -r f; do
       [[ "$f" == "$ETC/operator.env" ]] && continue
+      if [[ " ${PLANNED[*]:-} " == *" $f "* ]]; then continue; fi
       say "  unknown file kept: ${f#"$ROOT"}"; found=1
     done < <(find "$ETC" -maxdepth 1 -type f 2>/dev/null | sort)
   fi
