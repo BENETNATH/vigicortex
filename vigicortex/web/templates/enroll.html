@@ -29,7 +29,7 @@
 </div>
 
 <div id="cmd-box" class="hidden">
-<h2>Paste this on the machine <small>the code works once and expires <span id="cmd-expiry"></span></small></h2>
+<h2>Paste this in an SSH session ON that machine <small>(not on the hub) · the code works once and expires <span id="cmd-expiry"></span></small></h2>
 <pre class="cmd"><button data-copy="cmd">Copy</button><code id="cmd"></code></pre>
 </div>
 <pre class="hidden" id="cmd-template">{% if dist.ca_sha256 %}d=$(mktemp -d) && cd "$d" && curl -fsSk -o ca.pem {{ dist.ingest_url }}/dist/ca.pem && echo "{{ dist.ca_sha256 }}  ca.pem" | sha256sum -c --quiet && curl -fsS --cacert ca.pem -o vc-agent {{ dist.ingest_url }}/dist/vc-agent && echo "{{ dist.agent_sha256 }}  vc-agent" | sha256sum -c --quiet && sudo python3 vc-agent install --hub {{ dist.ingest_url }} --ca-file ca.pem --code @CODE@; cd / && rm -rf "$d"{% else %}d=$(mktemp -d) && cd "$d" && curl -fsS -o vc-agent {{ dist.ingest_url }}/dist/vc-agent && echo "{{ dist.agent_sha256 }}  vc-agent" | sha256sum -c --quiet && sudo python3 vc-agent install --hub {{ dist.ingest_url }} --code @CODE@; cd / && rm -rf "$d"{% endif %}</pre>

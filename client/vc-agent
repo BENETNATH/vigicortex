@@ -1106,7 +1106,7 @@ class Hub:
                     msg = json.loads(e.read(2048)).get("error", "")
                 except (ValueError, OSError, AttributeError):
                     pass
-                raise HubError(e.code, str(msg)[:120])
+                raise HubError(e.code, str(msg)[:400])
             except (urllib.error.URLError, OSError) as e:
                 last = e
                 time.sleep(2 * (attempt + 1))
@@ -1566,6 +1566,11 @@ def cmd_install(args) -> int:
         print("+ enroll with %s as %s, write %s" % (args.hub, hostname(), TOKEN_PATH))
         print("+ install systemd units, enable timer, run a first report and check it was accepted")
         return 0
+    if code and os.path.exists(TOKEN_PATH):
+        log("this machine (%s) is ALREADY enrolled: nothing was changed and the code was not used. "
+            "Run this command on the machine the code was made for; to update this one: vc-deploy upgrade; "
+            "to enroll it again: revoke it in the portal, `sudo vc-agent uninstall`, then install" % hostname())
+        return 3
     # 2. everything that can fail locally, BEFORE enrolling
     try:
         if subprocess.run(["id", SERVICE_USER], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:

@@ -714,3 +714,16 @@ def test_logs_add_spec_warns_when_the_agent_cannot_read(agent, tmp_path, capsys,
     monkeypatch.setattr(agent.subprocess, "run", lambda argv, **k: agent.subprocess.CompletedProcess(argv, 0))
     assert agent.main(["logs", "add", "--spec", "app2:file:%s" % f]) == 0
     assert "warning" not in capsys.readouterr().out
+
+
+def test_install_with_a_code_on_an_enrolled_machine_changes_nothing(agent, tmp_path, monkeypatch, capsys):
+    tok = tmp_path / "token"
+    tok.write_text("vct_x")
+    monkeypatch.setattr(agent, "TOKEN_PATH", str(tok))
+    monkeypatch.setattr(agent, "preflight", lambda args, need_root=True: [])
+    monkeypatch.setattr(agent, "print_preflight", lambda res: True)
+    touched = []
+    monkeypatch.setattr(agent, "_write_conf", lambda cp: touched.append(cp))
+    rc = agent.main(["install", "--hub", "https://192.0.2.10:8780", "--code", "VC-AAAA-BBBB-CCCC-DDDD"])
+    assert rc == 3 and not touched
+    assert "ALREADY enrolled" in capsys.readouterr().err

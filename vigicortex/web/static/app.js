@@ -128,7 +128,10 @@
       call("POST", "/api/v1/enroll-codes", { label: d.label, ttl_minutes: parseInt(d.ttl_minutes, 10) }).then(function (j) {
         var tpl = document.getElementById("cmd-template").textContent;
         var out = document.getElementById("cmd");
-        out.textContent = tpl.trim().split("@CODE@").join(j.code);
+        var host = String(j.label || "").split(".")[0].toLowerCase();
+        var guard = host ? 'h=$(hostname -s | tr A-Z a-z); [ "$h" = "' + host + '" ] || { echo "This command is for ' +
+          host + ', not $h: run it on ' + host + '."; false; } && ' : "";
+        out.textContent = guard + tpl.trim().split("@CODE@").join(j.code);
         document.getElementById("cmd-box").classList.remove("hidden");
         document.getElementById("cmd-expiry").textContent = new Date(j.expires_at * 1000).toLocaleString();
       }).catch(fail);
