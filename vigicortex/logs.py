@@ -148,19 +148,33 @@ def evaluate(conn, host_id: int, now: float | None = None) -> dict:
     # success after brute force from the same address = probable compromise
     fails_24h = _top_ips_all(conn, host_id, now - 86400, _FAIL_RULE)
     accepts = [r for r in conn.execute(
-        "SELECT template, ips FROM log_events WHERE host_id=? AND ts>=? AND source LIKE 'sshd%'",
+        "SELECT template, ips, sample, last_ts FROM log_events WHERE host_id=? AND ts>=? AND source LIKE 'sshd%'",
         (host_id, now - 86400)) if _ACCEPT.search(r["template"])]
     for r in accepts:
         for ip in json.loads(r["ips"] or "{}"):
             if fails_24h.get(ip, 0) >= 10:
                 key = f"log:ssh-compromise:{ip}"
                 active.add(key)
+                fail = _sample_for_ip(conn, host_id, now - 86400, _FAIL_RULE, ip)
                 fnd.upsert(conn, host_id, "log", key, "critical",
                            f"SSH login succeeded from {ip} after {fails_24h[ip]} failures",
-                           {"rule": "ssh-compromise", "ip": ip, "failures_24h": fails_24h[ip]}, now)
+                           {"rule": "ssh-compromise", "ip": ip, "failures_24h": fails_24h[ip],
+                            # one example line of each (accounts used, time): lets a human tell a
+                            # mistyped deployment password from a real compromise
+                            "untrusted_sample_success": r["sample"] if ip in (r["sample"] or "") else "",
+                            "untrusted_sample_failure": fail}, now)
     active |= _novelty_and_spikes(conn, host_id, now)
     resolved = fnd.resolve_absent(conn, host_id, "log", active, now)
     return {"active": sorted(active), "resolved": resolved}
+
+
+def _sample_for_ip(conn, host_id: int, since: float, rule: Rule, ip: str) -> str:
+    for r in conn.execute("SELECT source, template, ips, sample FROM log_events WHERE host_id=? AND ts>=? "
+                          "ORDER BY ts DESC", (host_id, since)):
+        if (rule.sources.search(r["source"]) and rule.pattern.search(r["template"])
+                and ip in json.loads(r["ips"] or "{}") and ip in (r["sample"] or "")):
+            return r["sample"]
+    return ""
 
 
 def _top_ips_all(conn, host_id: int, since: float, rule: Rule) -> dict[str, int]:

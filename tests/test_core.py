@@ -117,6 +117,18 @@ def test_ssh_success_after_bruteforce_is_critical(s):
     assert crit and crit[0]["key"] == "log:ssh-compromise:203.0.113.7"
 
 
+def test_ssh_compromise_shows_example_lines(s):
+    hid = add_host(s)
+    evaluate(s, hid, [
+        ev("sshd", "Failed password for <u> from <ip> port <n> ssh2", n=12, ips={"203.0.113.7": 12},
+           sample="Failed password for alice from 203.0.113.7 port 50000 ssh2"),
+        ev("sshd", "Accepted password for <u> from <ip> port <n> ssh2", n=1, ips={"203.0.113.7": 1},
+           sample="Accepted password for alice from 203.0.113.7 port 50001 ssh2")])
+    with dbm.reader(s.db_path) as c:
+        d = json.loads(c.execute("SELECT detail FROM findings WHERE key LIKE 'log:ssh-compromise:%'").fetchone()[0])
+    assert "alice" in d["untrusted_sample_failure"] and "Accepted password for alice" in d["untrusted_sample_success"]
+
+
 def test_no_false_compromise_for_other_ip(s):
     hid = add_host(s)
     f = evaluate(s, hid, [
