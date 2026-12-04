@@ -35,6 +35,24 @@ def channels(settings) -> list[str]:
     return out
 
 
+def config_problems(settings) -> list[str]:
+    """Half-configured channels: these are silently unused or fail, so `check` says why."""
+    out = []
+    if settings.ntfy_token and not settings.ntfy_url:
+        out.append("VC_NTFY_TOKEN is set but VC_NTFY_URL is empty: ntfy is OFF. Put the full topic URL in "
+                   "VC_NTFY_URL (e.g. https://ntfy.sh/<topic>); VC_NTFY_TOKEN is only for an account token")
+    if settings.ntfy_url:
+        path = urllib.parse.urlsplit(settings.ntfy_url).path.strip("/")
+        if not path:
+            out.append("VC_NTFY_URL has no topic: it must be https://<server>/<topic>")
+        if settings.ntfy_token and not settings.ntfy_token.startswith("tk_"):
+            out.append("VC_NTFY_TOKEN does not look like an ntfy access token (tk_...). For a public topic, "
+                       "leave it empty: a wrong token makes the server answer 401")
+    if settings.smtp_host and not settings.smtp_to:
+        out.append("VC_SMTP_HOST is set but VC_SMTP_TO is empty: e-mail is OFF")
+    return out
+
+
 def _check_url(url: str) -> None:
     if not url.startswith("https://") and not url.startswith("http://127.0.0.1"):
         raise ValueError("notification URL must be https")
@@ -92,8 +110,27 @@ def smtp_context(settings) -> ssl.SSLContext:
     return ctx
 
 
-def explain_error(e: Exception) -> str:
+_HTTP_HINTS = {
+    "ntfy": {401: "the server refused VC_NTFY_TOKEN. For a public topic on ntfy.sh, leave VC_NTFY_TOKEN empty: "
+                  "the topic is the end of VC_NTFY_URL. VC_NTFY_TOKEN is only for an ntfy account access token (tk_...)",
+             403: "this topic is reserved or needs an account: pick another topic name, or set VC_NTFY_TOKEN "
+                  "to an access token (tk_...) that may publish to it",
+             404: "VC_NTFY_URL must be the full topic URL, e.g. https://ntfy.sh/<topic>",
+             429: "rate limited by the ntfy server (too many messages); it will be retried"},
+    "webhook": {401: "the receiver refused the request (check VC_WEBHOOK_SECRET on both sides)",
+                403: "the receiver refused the request (check VC_WEBHOOK_SECRET on both sides)"},
+    "matrix": {401: "Matrix login refused (check VC_MATRIX_TOKEN or VC_MATRIX_USER / VC_MATRIX_PASSWORD)",
+               403: "the Matrix account may not post in VC_MATRIX_ROOM (invite it to the room)"},
+}
+
+
+def explain_error(e: Exception, channel: str = "") -> str:
     """A short reason an operator can act on (never includes credentials)."""
+    if isinstance(e, urllib.error.HTTPError):  # the server answered: not a network problem
+        hint = _HTTP_HINTS.get(channel, {}).get(e.code)
+        return f"the server answered HTTP {e.code} {e.reason}" + (f": {hint}" if hint else "")
+    if isinstance(e, urllib.error.URLError) and not isinstance(e.reason, ssl.SSLError):
+        return f"cannot reach the server ({e.reason})"
     if isinstance(e, ssl.SSLCertVerificationError):
         why = getattr(e, "verify_message", "") or str(e)
         return (f"server certificate not trusted ({why}). The mail server uses a self-signed or internal "
@@ -196,7 +233,7 @@ def deliver(settings, title: str, body: str, severity: str, payload: dict | None
                 send_webhook(settings, payload or {"title": title, "body": body, "severity": severity})
             ok.append(ch)
         except Exception as e:  # noqa: BLE001 — one broken channel must not block the others
-            reason = explain_error(e)
+            reason = explain_error(e, ch)
             log.warning("notification via %s failed: %s", ch, reason)
             if errors is not None:
                 errors[ch] = reason

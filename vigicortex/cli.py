@@ -115,19 +115,24 @@ def cmd_check(a) -> int:
         print("e-mail        : %s:%d, %s, to %s%s" % (s.smtp_host, s.smtp_port, mode, ", ".join(s.smtp_to),
                                                        " (+critical: %s)" % ", ".join(s.smtp_critical_to)
                                                        if s.smtp_critical_to else ""))
+    problems = notify.config_problems(s)
+    for msg in problems:
+        print("warning       :", msg)
     print("agent alerts  :", ("on (grace %d min critical, %d min other)" % (
         s.agent_grace_critical_min, s.agent_grace_min)) if s.agent_alerts else "off")
     print("suites        :", s.debian_suites, s.ubuntu_codenames)
     unknown = config.unknown_vars()
     for name, hint in unknown:
         print(f"warning       : {name} is ignored: {hint}")
-    return 1 if unknown else 0
+    return 1 if unknown or problems else 0
 
 
 def cmd_notify_test(args) -> int:
     from . import notify
     s = config.load()
     chans = notify.channels(s)
+    for msg in notify.config_problems(s):
+        print("warning:", msg)
     if not chans:
         print("no notification channel configured (see VC_SMTP_*, VC_NTFY_*, VC_MATRIX_*, VC_WEBHOOK_*)")
         return 1

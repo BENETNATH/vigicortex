@@ -342,3 +342,25 @@ def test_healthz_obeys_ingest_allowlist(tmp_path, monkeypatch):
     dbm.init(s.db_path)
     c = TestClient(app_ingest.create_app(s))                                  # TestClient source is "testclient"
     assert c.get("/healthz").status_code == 403                                # refused before any enrollment
+
+
+def test_ntfy_errors_are_explained(settings):
+    import urllib.error
+    from vigicortex import notify
+    e = urllib.error.HTTPError("https://ntfy.sh/x", 401, "Unauthorized", {}, None)
+    msg = notify.explain_error(e, "ntfy")
+    assert "HTTP 401" in msg and "leave VC_NTFY_TOKEN empty" in msg and "cannot reach" not in msg
+    assert "cannot reach" in notify.explain_error(urllib.error.URLError("Name or service not known"), "ntfy")
+
+
+def test_ntfy_half_configured_is_reported(settings):
+    from dataclasses import replace
+    from vigicortex import notify
+    s = replace(settings, ntfy_url="", ntfy_token="mytopic123")
+    assert "ntfy is OFF" in notify.config_problems(s)[0]
+    s = replace(settings, ntfy_url="https://ntfy.sh/mytopic123", ntfy_token="mytopic123")
+    assert any("tk_" in m for m in notify.config_problems(s))
+    s = replace(settings, ntfy_url="https://ntfy.sh/", ntfy_token="")
+    assert any("no topic" in m for m in notify.config_problems(s))
+    s = replace(settings, ntfy_url="https://ntfy.sh/mytopic123", ntfy_token="tk_abc")
+    assert not [m for m in notify.config_problems(s) if "NTFY" in m]
