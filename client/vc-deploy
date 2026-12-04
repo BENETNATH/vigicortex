@@ -429,9 +429,13 @@ def main(argv=None) -> int:
                   "         connected, root on the hub could use your keys. Prefer `ssh` without -A and --ask-pass.",
                   file=sys.stderr)
     if args.mode == "install" and not args.dry_run:
-        if not (args.hub_url and args.admin_url and args.admin_token):
-            raise SystemExit("install needs --hub-url (VC_INGEST_URL), --admin-url (VC_ADMIN_URL) and an admin "
-                             "token in VC_ADMIN_TOKEN")
+        missing = [m for ok, m in (
+            (args.hub_url, "--hub-url (or VC_INGEST_URL)"),
+            (args.admin_url, "--admin-url (or VC_ADMIN_URL)"),
+            (args.admin_token, "an admin token: run `sudo vigicortex-hub token --label deploy --scope admin`, "
+                               "then `export VC_ADMIN_TOKEN=<token>` in this same shell")) if not ok]
+        if missing:
+            raise SystemExit("install is missing: " + "; ".join(missing))
     if args.mode in ("install", "preflight") and not args.hub_url:
         raise SystemExit("--hub-url is required")
     if args.mode == "setup-key" and not args.dry_run:
