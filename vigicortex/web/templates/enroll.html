@@ -24,7 +24,7 @@
 <li>runs the agent's preflight (disk space on every partition, Python, systemd, hub reachable, clock): if anything is wrong, it stops and changes nothing;</li>
 <li>installs the agent as an unprivileged service, enrolls with the one-time code and checks that the hub accepted the first report.</li>
 </ol>
-<p class="faint">Needs <code>curl</code> and <code>python3</code> (3.8+). Many machines at once: <code>client/vc-deploy install --hosts-file hosts.txt --ask-pass</code> on the hub.</p>
+<p class="faint">Needs only <code>python3</code> (3.8+), already present on Debian and Ubuntu. Many machines at once: <code>client/vc-deploy install --hosts-file hosts.txt --ask-pass</code> on the hub.</p>
 </div>
 </div>
 
@@ -32,7 +32,17 @@
 <h2>Paste this in an SSH session ON that machine <small>(not on the hub) · the code works once and expires <span id="cmd-expiry"></span></small></h2>
 <pre class="cmd"><button data-copy="cmd">Copy</button><code id="cmd"></code></pre>
 </div>
-<pre class="hidden" id="cmd-template">{% if dist.ca_sha256 %}d=$(mktemp -d) && cd "$d" && curl -fsSk -o ca.pem {{ dist.ingest_url }}/dist/ca.pem && echo "{{ dist.ca_sha256 }}  ca.pem" | sha256sum -c --quiet && curl -fsS --cacert ca.pem -o vc-agent {{ dist.ingest_url }}/dist/vc-agent && echo "{{ dist.agent_sha256 }}  vc-agent" | sha256sum -c --quiet && sudo python3 vc-agent install --hub {{ dist.ingest_url }} --ca-file ca.pem --code @CODE@; cd / && rm -rf "$d"{% else %}d=$(mktemp -d) && cd "$d" && curl -fsS -o vc-agent {{ dist.ingest_url }}/dist/vc-agent && echo "{{ dist.agent_sha256 }}  vc-agent" | sha256sum -c --quiet && sudo python3 vc-agent install --hub {{ dist.ingest_url }} --code @CODE@; cd / && rm -rf "$d"{% endif %}</pre>
+<pre class="hidden" id="cmd-template">{% if dist.ca_sha256 %}d=$(mktemp -d) && cd "$d" && python3 -c 'import hashlib,ssl,sys,urllib.request as r
+U="{{ dist.ingest_url }}"; c=ssl.create_default_context(); c.check_hostname=False; c.verify_mode=ssl.CERT_NONE
+a=r.urlopen(U+"/dist/ca.pem",context=c,timeout=30).read()
+hashlib.sha256(a).hexdigest()=="{{ dist.ca_sha256 }}" or sys.exit("hub CA: wrong fingerprint, stopped")
+open("ca.pem","wb").write(a)
+b=r.urlopen(U+"/dist/vc-agent",context=ssl.create_default_context(cafile="ca.pem"),timeout=60).read()
+hashlib.sha256(b).hexdigest()=="{{ dist.agent_sha256 }}" or sys.exit("agent: wrong fingerprint, stopped")
+open("vc-agent","wb").write(b)' && sudo python3 vc-agent install --hub {{ dist.ingest_url }} --ca-file ca.pem --code @CODE@; cd / && rm -rf "$d"{% else %}d=$(mktemp -d) && cd "$d" && python3 -c 'import hashlib,ssl,sys,urllib.request as r
+b=r.urlopen("{{ dist.ingest_url }}/dist/vc-agent",context=ssl.create_default_context(),timeout=60).read()
+hashlib.sha256(b).hexdigest()=="{{ dist.agent_sha256 }}" or sys.exit("agent: wrong fingerprint, stopped")
+open("vc-agent","wb").write(b)' && sudo python3 vc-agent install --hub {{ dist.ingest_url }} --code @CODE@; cd / && rm -rf "$d"{% endif %}</pre>
 {% endif %}
 
 {% if recent %}

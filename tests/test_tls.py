@@ -113,3 +113,56 @@ def test_hub_flags_expiring_certificate(settings, tmp_path, monkeypatch):
         hygiene.self_checks(c, st)
         assert c.execute("SELECT severity FROM findings WHERE key='hub:tls'").fetchone()["severity"] == "high"
     assert hygiene.cert_expiry(str(d / "hub.pem")) > time.time()
+
+
+def test_portal_install_command_runs_without_curl(tls, settings, tmp_path):
+    """The 'Add a host' command needs only python3: it fetches the CA (fingerprint checked), then the
+    agent over TLS pinned to that CA (fingerprint checked), then installs."""
+    import dataclasses
+    import html
+    import re
+    import shutil
+    import uvicorn
+    from conftest import free_port
+    from fastapi.testclient import TestClient
+    from vigicortex import app_admin, app_ingest
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    shutil.copy(ROOT / "client" / "vc-agent", dist / "vc-agent")
+    shutil.copy(tls / "ca.pem", dist / "ca.pem")
+    port = free_port()
+    s = dataclasses.replace(settings, dist_dir=dist, ingest_url="https://127.0.0.1:%d" % port)
+    srv = uvicorn.Server(uvicorn.Config(app_ingest.create_app(s), host="127.0.0.1", port=port,
+                                        ssl_certfile=str(tls / "hub.pem"), ssl_keyfile=str(tls / "hub.key"),
+                                        log_level="error"))
+    t = threading.Thread(target=srv.run, daemon=True)
+    t.start()
+    for _ in range(100):
+        if srv.started:
+            break
+        time.sleep(0.05)
+    try:
+        import base64
+        from vigicortex import accounts, db as dbm
+        with dbm.session(s.db_path) as dc:
+            accounts.create_user(dc, "ops", "a long enough password", "operator")
+        c = TestClient(app_admin.create_app(s))
+        auth = {"Authorization": "Basic " + base64.b64encode(b"ops:a long enough password").decode()}
+        page = c.get("/enroll", headers=auth).text
+        cmd = html.unescape(re.search(r'id="cmd-template">(.*?)</pre>', page, re.S).group(1)).strip()
+        assert "curl" not in cmd
+        run = cmd.replace("@CODE@", "VC-AAAA-BBBB-CCCC-DDDD").replace(
+            "sudo python3 vc-agent install", "python3 vc-agent --help >/dev/null && echo FETCHED-OK && true")
+        r = subprocess.run(["bash", "-c", run], capture_output=True, text=True, cwd=tmp_path, timeout=60)
+        assert r.returncode == 0 and "FETCHED-OK" in r.stdout, r.stdout + r.stderr
+        bad = run.replace(hashlib_of(dist / "vc-agent"), "0" * 64)
+        r = subprocess.run(["bash", "-c", bad], capture_output=True, text=True, cwd=tmp_path, timeout=60)
+        assert "FETCHED-OK" not in r.stdout and "agent: wrong fingerprint, stopped" in r.stderr
+    finally:
+        srv.should_exit = True
+        t.join(timeout=5)
+
+
+def hashlib_of(p):
+    import hashlib
+    return hashlib.sha256(p.read_bytes()).hexdigest()

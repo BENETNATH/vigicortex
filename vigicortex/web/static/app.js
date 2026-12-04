@@ -131,7 +131,7 @@
         var host = String(j.label || "").split(".")[0].toLowerCase();
         var guard = host ? 'h=$(hostname -s | tr A-Z a-z); [ "$h" = "' + host + '" ] || { echo "This command is for ' +
           host + ', not $h: run it on ' + host + '."; false; } && ' : "";
-        out.textContent = guard + tpl.trim().split("@CODE@").join(j.code);
+        out.textContent = guard + tpl.replace(/^\s+|\s+$/g, "").split("@CODE@").join(j.code);
         document.getElementById("cmd-box").classList.remove("hidden");
         document.getElementById("cmd-expiry").textContent = new Date(j.expires_at * 1000).toLocaleString();
       }).catch(fail);

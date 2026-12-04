@@ -442,7 +442,7 @@ a resolved log finding comes back only if new events arrive. CVE, disk or servic
 when their cause is gone; acknowledge them (they return only if they get worse) or mute them.
 
 **Add a host from the portal.** Type the host name; the portal shows a command to paste in an SSH
-session on that machine. It downloads the hub CA and the agent from the ingest port, checks both
+session on that machine. It needs only python3 (no curl): it downloads the hub CA and the agent from the ingest port, checks both
 against SHA-256 fingerprints written in the command, runs the agent's preflight, installs,
 enrolls with a one-time code and checks the first report. The hub itself never connects to your
 machines (it holds no SSH or root access to them, by design). Trust: the files come from the hub,

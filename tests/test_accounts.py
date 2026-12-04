@@ -189,8 +189,8 @@ def test_enroll_page_gives_a_pinned_one_line_install(s):
     page = c.get("/enroll").text
     agent_sha = hashlib.sha256((s.dist_dir / "vc-agent").read_bytes()).hexdigest()
     ca_sha = hashlib.sha256((s.dist_dir / "ca.pem").read_bytes()).hexdigest()
-    assert agent_sha in page and ca_sha in page and "https://192.0.2.10:8780/dist/vc-agent" in page
-    assert "--cacert ca.pem" in page and "@CODE@" in page
+    assert agent_sha in page and ca_sha in page and 'U="https://192.0.2.10:8780"' in page
+    assert 'cafile="ca.pem"' in page and "curl" not in page.split("cmd-template")[1] and "@CODE@" in page
 
 
 def test_ingest_serves_only_the_two_public_files(s, monkeypatch):
