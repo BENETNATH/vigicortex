@@ -124,10 +124,14 @@ def test_journal_reader(agent, fake_journalctl):
     assert "--after-cursor=c5" in fake_journalctl.read_text() and "-u api.service" in fake_journalctl.read_text()
 
 
-def test_journal_line_cap(agent, fake_journalctl):
+def test_journal_line_cap_skips_to_the_newest_line(agent, fake_journalctl):
+    """More lines than max_lines: jump to the end (and say so) instead of lagging further behind
+    each run, which made old kernel OOM lines arrive as fresh events on a busy host."""
     r = agent.Reducer()
     cur = agent.JournalSource().read(None, r, 2, {})
-    assert cur == "c2"
+    assert cur == "c5"
+    assert "-n 1" in fake_journalctl.read_text()
+    assert any(e["src"] == "vigicortex-agent" and "lines skipped" in e["tpl"] for e in r.events())
 
 
 # ---------------------------------------------------------------- classic files

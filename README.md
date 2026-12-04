@@ -388,7 +388,7 @@ Collector settings (`[collect]` section):
 | `syslog_files` | `auto` | `on` to read `/var/log/*` files even with a journal, `off` never |
 | `docker` | `auto` | `off`, a socket path, or `http://127.0.0.1:PORT` (loopback socket proxy only) |
 | `exclude_containers` | | comma-separated name globs |
-| `max_lines` | `20000` | lines read per run per source family |
+| `max_lines` | `100000` | lines read per run per source family; beyond, the agent skips to the newest lines (and says so) rather than falling behind |
 | `ports` | `on` | report listening ports |
 
 ## Daily use: portal, CLI, API

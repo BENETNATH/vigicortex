@@ -124,6 +124,14 @@ def _severity_for(rule: Rule, total: int) -> str | None:
     return sev
 
 
+# Rule windows ("N in the last hour") count events that HAPPENED in the window (time given by the
+# client, `last_ts`), not events RECEIVED in it: an agent that sends old lines again (lost
+# cursor, restored state, first run on a full journal) must not turn yesterday's events into an
+# alert every 15 minutes. CLOCK_MARGIN absorbs a small clock difference between client and hub.
+CLOCK_MARGIN = 600
+_RECENT = "COALESCE(last_ts, ts)>=?"
+
+
 def evaluate(conn, host_id: int, now: float | None = None) -> dict:
     """Recompute every log finding of a host from the stored window."""
     now = now if now is not None else time.time()
@@ -132,7 +140,7 @@ def evaluate(conn, host_id: int, now: float | None = None) -> dict:
         since = now - rule.window
         rows = [r for r in conn.execute(
             "SELECT source, template, count, ips, sample, ts FROM log_events "
-            "WHERE host_id=? AND ts>=?", (host_id, since))
+            "WHERE host_id=? AND ts>=? AND " + _RECENT, (host_id, since, since - CLOCK_MARGIN))
             if (rule.sources is None or rule.sources.search(r["source"]))
             and rule.pattern.search(r["template"] if rule.id != "web-probe"
                                     else r["template"] + " " + r["sample"])]
@@ -149,8 +157,8 @@ def evaluate(conn, host_id: int, now: float | None = None) -> dict:
     # success after brute force from the same address = probable compromise
     fails_24h = _top_ips_all(conn, host_id, now - 86400, _FAIL_RULE)
     accepts = [r for r in conn.execute(
-        "SELECT template, ips, sample, ts FROM log_events WHERE host_id=? AND ts>=? AND source LIKE 'sshd%'",
-        (host_id, now - 86400)) if _ACCEPT.search(r["template"])]
+        "SELECT template, ips, sample, ts FROM log_events WHERE host_id=? AND ts>=? AND source LIKE 'sshd%' AND "
+        + _RECENT, (host_id, now - 86400, now - 86400 - CLOCK_MARGIN)) if _ACCEPT.search(r["template"])]
     for r in accepts:
         for ip in json.loads(r["ips"] or "{}"):
             if fails_24h.get(ip, 0) >= 10:
@@ -170,8 +178,8 @@ def evaluate(conn, host_id: int, now: float | None = None) -> dict:
 
 
 def _sample_for_ip(conn, host_id: int, since: float, rule: Rule, ip: str) -> str:
-    for r in conn.execute("SELECT source, template, ips, sample FROM log_events WHERE host_id=? AND ts>=? "
-                          "ORDER BY ts DESC", (host_id, since)):
+    for r in conn.execute("SELECT source, template, ips, sample FROM log_events WHERE host_id=? AND ts>=? AND "
+                          + _RECENT + " ORDER BY ts DESC", (host_id, since, since - CLOCK_MARGIN)):
         if (rule.sources.search(r["source"]) and rule.pattern.search(r["template"])
                 and ip in json.loads(r["ips"] or "{}") and ip in (r["sample"] or "")):
             return r["sample"]
@@ -180,7 +188,8 @@ def _sample_for_ip(conn, host_id: int, since: float, rule: Rule, ip: str) -> str
 
 def _top_ips_all(conn, host_id: int, since: float, rule: Rule) -> dict[str, int]:
     rows = [r for r in conn.execute(
-        "SELECT source, template, ips FROM log_events WHERE host_id=? AND ts>=?", (host_id, since))
+        "SELECT source, template, ips FROM log_events WHERE host_id=? AND ts>=? AND " + _RECENT,
+        (host_id, since, since - CLOCK_MARGIN))
         if rule.sources.search(r["source"]) and rule.pattern.search(r["template"])]
     return _top_ips(rows, n=1000)
 

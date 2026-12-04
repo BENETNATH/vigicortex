@@ -733,3 +733,19 @@ def test_kernel_cve_finding_says_reboot_when_the_fixed_kernel_is_installed(s):
         analysis.sync_cve_findings(c, host, "ok", time.time())
         t, d = c.execute("SELECT title, detail FROM findings WHERE key LIKE 'cve:linux-image%'").fetchone()
     assert "fixed by rebooting" in t and "6.12.118-1 is installed" in t and json.loads(d)["action"] == "reboot"
+
+
+def test_old_events_sent_again_do_not_raise_alerts(s):
+    """Seen on a real host: the same old kernel OOM lines arriving with every report became
+    'Out-of-memory kills: 4 in the last hour' although no OOM had happened for hours."""
+    hid = add_host(s)
+    now = time.time()
+    old = LogEvent(src="kernel", tpl="Out of memory: Killed process <n> (java)", n=1, sev="err",
+                   first=now - 6 * 3600, last=now - 6 * 3600)
+    for k in range(4):
+        f = evaluate(s, hid, [old], now=now - 3000 + k * 900)
+    assert not [x for x in f if x["key"] == "log:oom-kill"]
+    new = LogEvent(src="kernel", tpl="Out of memory: Killed process <n> (java)", n=1, sev="err",
+                   first=now - 60, last=now - 60)
+    f = evaluate(s, hid, [new], now=now)
+    assert [x for x in f if x["key"] == "log:oom-kill"]

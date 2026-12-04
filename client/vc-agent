@@ -594,11 +594,12 @@ class JournalSource:
             p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         except OSError:
             return cursor
-        last, n = cursor, 0
+        last, n, truncated = cursor, 0, False
         try:
             for raw in p.stdout:
                 n += 1
                 if n > max_lines:
+                    truncated = True
                     break
                 try:
                     e = json.loads(raw)
@@ -628,7 +629,29 @@ class JournalSource:
             except OSError:
                 pass
             p.wait()
+        if truncated:
+            # More new lines than one run may read: jump to the end instead of falling further
+            # behind every run (a lagging agent reports hours-old events as if they were new).
+            tail = self.tail_cursor(opts)
+            if tail:
+                reducer.add("vigicortex-agent", "warn",
+                            "journal too busy: <n> lines skipped to stay current (raise max_lines)",
+                            now(), force=True)
+                last = tail
         return last
+
+    @staticmethod
+    def tail_cursor(opts: dict) -> str:
+        argv = ["journalctl", "-o", "json", "--no-pager", "-q", "-n", "1"]
+        if opts.get("unit"):
+            argv += ["-u", opts["unit"]]
+        if opts.get("identifier"):
+            argv += ["-t", opts["identifier"]]
+        try:
+            out = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30).stdout
+            return json.loads(out.decode("utf-8", "replace").strip().splitlines()[-1]).get("__CURSOR", "")
+        except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+            return ""
 
 
 class FileSource:
@@ -870,7 +893,7 @@ def read_docker(api: DockerAPI, state: dict, reducer: Reducer, excludes: list, c
 def collect_logs(cp, state: dict, journal_works: bool, dry: bool = False) -> tuple:
     """Run every log source. Returns (events, containers, new_cursors)."""
     sec = cp["collect"]
-    max_lines = max(100, min(200000, int(sec.get("max_lines", "20000") or 20000)))
+    max_lines = max(100, min(500000, int(sec.get("max_lines", "100000") or 100000)))
     red = Reducer()
     cur = {"journal": dict(state.get("journal", {})), "files": dict(state.get("files", {})),
            "docker": dict(state.get("docker", {}))}
