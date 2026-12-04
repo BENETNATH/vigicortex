@@ -71,7 +71,10 @@ def cmd_enroll_code(a) -> int:
 
 def cmd_serve(a) -> int:
     from . import server
-    server.serve(_settings())
+    s = _settings()
+    for name, hint in config.unknown_vars():
+        print(f"warning: {name} is ignored: {hint}", file=sys.stderr)
+    server.serve(s)
     return 0
 
 
@@ -101,8 +104,18 @@ def cmd_check(a) -> int:
     print("public url    :", s.public_url or "(unset: alert links and enrollment hints disabled)")
     print("operator      :", "set" if (s.operator_password_hash or s.operator_file.exists()) else "NOT SET")
     print("notifications :", ", ".join(notify.channels(s)) or "none")
+    if "email" in notify.channels(s):
+        mode = "implicit TLS" if s.smtp_port == 465 else ("STARTTLS" if s.smtp_starttls else "NO TLS (VC_SMTP_STARTTLS=0)")
+        print("e-mail        : %s:%d, %s, to %s%s" % (s.smtp_host, s.smtp_port, mode, ", ".join(s.smtp_to),
+                                                       " (+critical: %s)" % ", ".join(s.smtp_critical_to)
+                                                       if s.smtp_critical_to else ""))
+    print("agent alerts  :", ("on (grace %d min critical, %d min other)" % (
+        s.agent_grace_critical_min, s.agent_grace_min)) if s.agent_alerts else "off")
     print("suites        :", s.debian_suites, s.ubuntu_codenames)
-    return 0
+    unknown = config.unknown_vars()
+    for name, hint in unknown:
+        print(f"warning       : {name} is ignored: {hint}")
+    return 1 if unknown else 0
 
 
 def cmd_notify_test(args) -> int:

@@ -10,8 +10,35 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 
+_SEEN: set[str] = set()      # every VC_* name the hub reads (to spot typos and foreign settings)
+# read by other tools (agent, vc-deploy, vcctl, tests), never by the hub itself
+_OTHER_TOOLS = {"CA", "URL", "TOKEN", "ADMIN_URL", "INGEST_URL", "ADMIN_TOKEN", "DEPLOY_ENV", "ENROLL_CODE",
+                "CA_PEM", "AGENT_ETC", "AGENT_STATE", "TLS_TEST", "CLEANUP_ROOT"}
+
+
 def _env(name: str, default: str = "") -> str:
+    _SEEN.add(name)
     return os.environ.get(f"VC_{name}", default).strip()
+
+
+def unknown_vars() -> list[tuple[str, str]]:
+    """VC_* variables in the environment that the hub does not use: (name, hint).
+    Call after load(). A misspelt or foreign setting is otherwise silently ignored."""
+    import difflib
+    known = sorted(_SEEN)
+    out = []
+    for k in sorted(os.environ):
+        if not k.startswith("VC_") or k[3:] in _SEEN or k[3:] in _OTHER_TOOLS:
+            continue
+        name = k[3:]
+        if "SMTP" in name and ("TLS" in name or "SSL" in name):
+            hint = ("not needed: e-mail always uses TLS, STARTTLS by default (VC_SMTP_STARTTLS=1, port 587) "
+                    "or implicit TLS when VC_SMTP_PORT=465")
+        else:
+            close = difflib.get_close_matches(name, known, n=1, cutoff=0.6)
+            hint = f"did you mean VC_{close[0]}?" if close else "not a VigiCortex hub setting"
+        out.append((k, hint))
+    return out
 
 
 def _int(name: str, default: int) -> int:

@@ -522,3 +522,18 @@ def test_notify_test_command(matrix_server, monkeypatch, tmp_path, capsys):
     assert rc == 1 and "matrix   OK" in out and "webhook  FAILED" in out
     settings_with(monkeypatch, DATA_DIR=str(tmp_path))
     assert cli.main(["notify-test"]) == 1 and "no notification channel" in capsys.readouterr().out
+
+
+def test_unknown_settings_are_reported(monkeypatch, tmp_path, capsys):
+    from vigicortex import cli
+    settings_with(monkeypatch, DATA_DIR=str(tmp_path), SMTP_HOST="smtp.example.org", SMTP_TO="me@example.org",
+                  SMTP_USER="bot@example.org", SMTP_MAIL_USE_TLS="True", NTFY_UR="https://x", CA="/x.pem")
+    names = dict(config.unknown_vars())
+    assert "STARTTLS by default" in names["VC_SMTP_MAIL_USE_TLS"]
+    assert names["VC_NTFY_UR"] == "did you mean VC_NTFY_URL?"
+    assert "VC_CA" not in names                                     # used by other tools, not a typo
+    (tmp_path).mkdir(exist_ok=True)
+    assert cli.main(["check"]) == 1
+    out = capsys.readouterr().out
+    assert "e-mail        : smtp.example.org:587, STARTTLS" in out
+    assert "VC_SMTP_MAIL_USE_TLS is ignored" in out and "did you mean VC_NTFY_URL?" in out

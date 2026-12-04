@@ -18,7 +18,8 @@ Nothing is required: the scheduler syncs feeds, runs the 15-minute cycle and the
 Useful commands:
 
 ```bash
-sudo vigicortex-hub check          # configuration sanity (TLS policy, operator, channels)
+sudo vigicortex-hub check          # configuration sanity (TLS policy, operator, channels, e-mail TLS mode,
+                                   # agent mode) and a warning for every unknown or misspelt VC_* variable
 sudo vigicortex-hub feeds-sync     # force a vulnerability feed refresh now
 sudo vigicortex-hub cycle          # run one analysis cycle now
 sudo vigicortex-hub daily          # purge + maintenance + backup + digest now

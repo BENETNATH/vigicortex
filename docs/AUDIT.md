@@ -5,7 +5,7 @@ For each: where it is implemented, which tests prove it, and the verdict. Limits
 are stated, not hidden.
 
 * Date: 2026-12-02 · Version 2.0.0
-* Test suite: 198 tests, all passing on Python 3.13 and 3.15 (hub + client; 3.15 tested with
+* Test suite: 199 tests, all passing on Python 3.13 and 3.15 (hub + client; 3.15 tested with
   3.15.0b4); client, deployment and cleanup tests (74) also passing on **Python 3.8** (oldest
   supported client, Ubuntu 20.04). Shell scripts clean under `shellcheck -S warning`.
 * Continuous integration (`.github/workflows/tests.yml`) runs the suite on Python 3.10, 3.12,
@@ -83,6 +83,7 @@ Verdicts: ✅ met · ⚠️ met with a stated limit.
 | v1 hub notification settings live in `/opt/vigicortex/hub/alert.env`, which the hub cleanup deleted without backup; v2 also lacked two v1 features: Matrix and SMTP on port 465 (and critical-only recipients) | lost e-mail/Matrix settings; alerts silently not delivered after migration | `alert.env` and other `hub/*.env` archived; dry run maps every set v1 key to its v2 name (names only); v2 gains Matrix (token or password login, room alias), implicit TLS on 465, `VC_SMTP_CRITICAL_TO`, and `vigicortex-hub notify-test` (C `test_email_465_…`, `test_matrix_*`, `test_notify_test_command`; K `test_hub_notification_settings_are_mapped_and_archived`) |
 | Alerts were dispatched only at the 15-minute cycle, failed deliveries retried at every attempt, ntfy titles lost accents (ASCII-only) and long bodies became attachments | late alerts, hammering a failing channel, unreadable French titles | dispatch every scheduler tick (~20 s) with a 5-minute retry backoff; RFC 2047 UTF-8 titles, Markdown, 3.9 KB body cap |
 | Hub preflight on the real hub: `/var` (data) had 893 MB while `/data` had 42 GB, and a host name was given to `--tls-ip` | install blocked with no way to choose the data partition; a name would have failed later in certificate creation | `--data-dir DIR` (hub.env + systemd `ReadWritePaths` drop-in, forbidden locations refused), the preflight names the best partition, `--tls-ip` checks it is an IP and points to `--tls-name` and the machine's addresses (`tests/test_install_hub.py`, fake `df` reproducing that machine) |
+| A setting copied from another tool (`VC_SMTP_MAIL_USE_TLS=True`) was silently ignored | false sense of configuration; typos (e.g. `VC_NTFY_UR`) would disable a channel without notice | `vigicortex-hub check` (exit 1) and the service start log every unknown `VC_*` variable with a hint ("did you mean …", or how TLS is handled); `check` shows the e-mail TLS mode and the agent mode (C `test_unknown_settings_are_reported`) |
 | `/healthz` ignored `VC_INGEST_ALLOW_CIDRS` | preflight passed, enrollment then refused | same filter on `/healthz`, preflight explains a 403 |
 | `vigicortex/cve/` had no `__init__.py` | the hub **installed as a package** would have crashed at start (worked only from the source tree) | added; smoke test of the installed package: both listeners up, auth enforced, `vcctl` against it |
 
