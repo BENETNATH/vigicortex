@@ -460,3 +460,26 @@ def test_upgrade_without_hosts_uses_the_enrolled_list(monkeypatch, capsys):
         d.main(["install", "--enrolled"])
     with pytest.raises(SystemExit, match="no hosts given"):
         d.main(["uninstall"])                                    # never "everything" by default
+
+
+def test_logs_mode_adds_sources_on_the_client(monkeypatch, capsys):
+    d = load_deploy()
+    sent = []
+
+    class FakeRemote:
+        def __init__(self, h, creds, args, key=""):
+            self.label = h["spec"]
+
+        def sudo(self, cmd):
+            sent.append(cmd)
+            import subprocess
+            return subprocess.CompletedProcess([], 0, b"added log source 'app' (takes effect at the next run)\n"
+                                                      b"--- sources now:\napp  type=file  /var/log/app/*.log\n", b"")
+    monkeypatch.setattr(d, "Remote", FakeRemote)
+    monkeypatch.setattr(d, "load_deploy_env", lambda: None)
+    monkeypatch.setattr(d, "on_hub", lambda: False)
+    assert d.main(["logs", "web-01", "--log", "app:file:/var/log/app/*.log:ERROR|CRIT", "--remove-log", "old"]) == 0
+    assert "logs add --spec 'app:file:/var/log/app/*.log:ERROR|CRIT'" in sent[0] and "logs remove old" in sent[0]
+    assert "added log source 'app'" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="restricted"):
+        d.main(["logs", "web-01", "--restricted", "--log", "a:file:/x"])

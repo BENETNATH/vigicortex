@@ -41,6 +41,9 @@ client/vc-deploy install   --hosts-file hosts.txt --ask-pass</pre>
 client/vc-deploy upgrade --ask-pass             # agents: every host enrolled in the hub (from the checkout on the hub)</pre>
 <p>With no host given, <code>vc-deploy upgrade|check|status|run</code> target every enrolled host. A hosts file is only needed to install new machines.</p>
 
+<h3>Add a log source</h3>
+<p>Portal → a host page → <em>Add a log source</em> writes the commands. On the machine: <code>sudo vc-agent logs add --spec 'myapp:file:/var/log/myapp/*.log'</code> then <code>sudo vc-agent logs test myapp</code>. From the hub, on one or many machines: <code>client/vc-deploy logs HOST… --ask-pass --log 'myapp:file:/var/log/myapp/*.log[:regex]'</code> (<code>--remove-log NAME</code>; no option: list). Types: <code>file</code> (path, wildcards allowed), <code>journal</code> (<code>unit=x.service</code> or <code>identifier=x</code>), <code>docker</code> (container name pattern). The agent warns if it cannot read the files. The hub never changes what an agent reads.</p>
+
 <h3>Remove a machine</h3>
 <ol>
   <li><code>client/vc-deploy uninstall HOST --ask-pass</code> (or <code>sudo vc-agent uninstall</code> on it) removes the agent completely.</li>
@@ -112,6 +115,7 @@ sudo systemctl start vigicortex-hub</pre>
 <tr><td><code>install</code></td><td>preflight, install, enroll, wait for the first report</td></tr>
 <tr><td><code>upgrade</code></td><td>new agent version, checked on the host's Python, atomic swap, previous kept</td></tr>
 <tr><td><code>check</code>, <code>status</code>, <code>run</code></td><td>agent self-diagnosis, state, one report now</td></tr>
+<tr><td><code>logs --log SPEC | --remove-log NAME</code></td><td>add, remove or list custom log sources</td></tr>
 <tr><td><code>uninstall</code></td><td>remove the agent completely</td></tr>
 <tr><td><code>setup-key</code></td><td>restricted, signed deploy key (from your computer, never on the hub)</td></tr>
 <tr><td><code>cleanup-v1</code></td><td>remove VigiCortex v1 leftovers (lists only without <code>--apply</code>)</td></tr>
@@ -122,7 +126,7 @@ sudo systemctl start vigicortex-hub</pre>
 <div class="tablewrap"><table><tbody>
 <tr><td><code>status</code>, <code>check</code></td><td>last report, errors, clock; self-diagnosis</td></tr>
 <tr><td><code>run [--dry-run]</code></td><td>collect and send one report now (or only show it)</td></tr>
-<tr><td><code>logs add NAME --type file|journal|docker …</code>, <code>logs list|remove|test NAME</code></td><td>custom log sources, configured on the machine only</td></tr>
+<tr><td><code>logs add --spec name:type:value[:regex]</code> (or <code>NAME --type … --path|--unit|--container</code>), <code>logs list|remove|test NAME</code></td><td>custom log sources, configured on the machine only</td></tr>
 <tr><td><code>preflight</code>, <code>install</code>, <code>uninstall</code></td><td>what vc-deploy and the portal command use</td></tr>
 </tbody></table></div>
 

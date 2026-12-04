@@ -134,6 +134,17 @@
       }).catch(fail);
       return;
     }
+    if (f.hasAttribute("data-logsrc")) {
+      ev.preventDefault();
+      var l = formData(f), q = function (s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; };
+      var spec = l.name + ":" + l.type + ":" + l.value + (l.match ? ":" + l.match : "");
+      document.getElementById("logsrc-local").textContent =
+        "sudo vc-agent logs add --spec " + q(spec) + " && sudo vc-agent logs test " + q(l.name);
+      document.getElementById("logsrc-hub").textContent =
+        "client/vc-deploy logs " + f.getAttribute("data-host") + " --ask-pass --log " + q(spec);
+      show("logsrc-out");
+      return;
+    }
     if (f.hasAttribute("data-mfa-email")) {
       ev.preventDefault();
       call("POST", "/api/v1/me/2fa/email", { password: mfaPw, email: formData(f).email }).then(function (j) {

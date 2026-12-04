@@ -144,13 +144,24 @@ sudo vc-agent logs add boutique --type docker --container 'shop-*'
 sudo vc-agent logs test monappli      # montre ce qui serait envoyé, n'envoie rien
 ```
 
-ou à l'installation : `vc-deploy install … --log monappli:file:/var/log/monappli/*.log`.
-Ces sources sont configurées sur le client uniquement : le hub ne peut pas les modifier.
+Depuis le hub, sur une ou plusieurs machines déjà installées (format `nom:type:valeur[:regex]`) :
+
+```bash
+client/vc-deploy logs web-01 web-02 --ask-pass --log 'monappli:file:/var/log/monappli/*.log:ERROR|CRIT'
+client/vc-deploy logs web-01 --ask-pass --remove-log monappli
+client/vc-deploy logs web-01 --ask-pass          # liste les sources
+```
+
+ou à l'installation : `vc-deploy install … --log …`. Le portail aide aussi : page d'une machine,
+*Add a log source*, qui affiche les deux commandes prêtes à copier. L'agent prévient s'il ne peut
+pas lire les fichiers (il tourne sans privilège : donner l'accès avec `setfacl -m u:vigicortex:r`).
+Ces sources restent configurées sur le client, par vous : le hub ne peut pas les modifier (sinon
+un hub piraté pourrait faire lire n'importe quel fichier aux agents).
 
 ## Mettre à jour les agents
 
 ```bash
-cd /opt/vigicortex-v2 && client/vc-deploy upgrade --ask-pass
+cd <dossier du dépôt sur le hub> && client/vc-deploy upgrade --ask-pass
 ```
 
 Sans liste de machines, `upgrade`, `check`, `status` et `run` visent **toutes les machines

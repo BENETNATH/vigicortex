@@ -399,6 +399,19 @@ def simple_one(h: dict, creds: Credentials, args) -> bool:
             p = r.sudo("bash %s/cleanup-v1.sh --role client %s" % (shlex.quote(d), flags))
         finally:
             r.run("rm -rf %s" % shlex.quote(d))
+    elif args.mode == "logs":  # custom log sources, configured on the client by you (never by the hub)
+        A = "/usr/bin/python3 /usr/local/lib/vigicortex/vc-agent"
+        steps = ["%s logs add --spec %s" % (A, shlex.quote(spec)) for spec in args.log or []]
+        steps += ["%s logs remove %s" % (A, shlex.quote(n)) for n in args.remove_log or []]
+        steps += ["echo '--- sources now:'", A + " logs list"]
+        p = r.sudo(" && ".join(steps))
+        out = (p.stdout + p.stderr).decode(errors="replace").strip().splitlines()
+        warn = [ln for ln in out if ln.startswith("warning:")]
+        say(r.label, ("OK  " if p.returncode == 0 else "FAILED ") + ("; ".join(
+            ln for ln in out if ln.startswith(("added", "vc-agent:"))) or ("updated" if p.returncode == 0 else explain(p))))
+        for ln in warn + (out[out.index("--- sources now:"):] if "--- sources now:" in out else []):
+            say("", "  " + ln)
+        return p.returncode == 0
     elif args.mode == "run":   # inside the agent's systemd sandbox, like the timer
         p = r.sudo("systemctl start --wait vigicortex-agent.service && "
                    "runuser -u vigicortex -- /usr/bin/python3 /usr/local/lib/vigicortex/vc-agent status")
@@ -474,7 +487,7 @@ def ensure_keys() -> None:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="vc-deploy", description=__doc__.split("\n\n")[0])
     ap.add_argument("mode", choices=["preflight", "install", "upgrade", "uninstall", "check", "status", "run",
-                                        "setup-key", "cleanup-v1"])
+                                        "logs", "setup-key", "cleanup-v1"])
     ap.add_argument("hosts", nargs="*", help="[user@]host[:port] ...")
     ap.add_argument("--hosts-file")
     ap.add_argument("--enrolled", action="store_true",
@@ -496,7 +509,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--admin-url", default=os.environ.get("VC_ADMIN_URL", ""))
     ap.add_argument("--docker", action="store_true", help="add the agent user to the docker group (root-equivalent)")
     ap.add_argument("--docker-endpoint")
-    ap.add_argument("--log", action="append", help="custom log source name:type:value[:match]")
+    ap.add_argument("--log", action="append", help="custom log source name:type:value[:match] (install, logs)")
+    ap.add_argument("--remove-log", action="append", metavar="NAME", help="logs: remove this custom source")
     return ap
 
 
@@ -535,6 +549,10 @@ def main(argv=None) -> int:
         raise SystemExit("--hub-url is required")
     if args.mode == "setup-key" and not args.dry_run:
         ensure_keys()
+    if args.mode == "logs" and args.restricted:
+        raise SystemExit("logs changes the agent configuration: use --ask-pass, not the restricted key")
+    if args.mode == "logs" and not (args.log or args.remove_log):
+        args.remove_log = []   # nothing to change: just list the sources
     if args.mode == "upgrade" and args.restricted and not os.path.exists(SIGN_KEY):
         raise SystemExit("no signing key: run `vc-deploy setup-key` first")
     creds = Credentials(args.ask_pass and not args.restricted)

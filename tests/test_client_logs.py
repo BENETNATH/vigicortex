@@ -696,3 +696,21 @@ def test_uninstall_removes_only_agent_files(agent, monkeypatch, tmp_path, capsys
     with open(os.path.join(agent.ETC, "token"), "w") as fh:
         fh.write("x")
     assert agent.main(["uninstall"]) == 0 and not os.path.exists(agent.ETC)
+
+
+def test_logs_add_spec_warns_when_the_agent_cannot_read(agent, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(agent.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(agent.shutil, "chown", lambda *a, **k: None)
+    f = tmp_path / "app.log"
+    f.write_text("ERROR boom\n")
+    monkeypatch.setattr(agent, "_user_exists", lambda n: True)
+    monkeypatch.setattr(agent.subprocess, "run",
+                        lambda argv, **k: agent.subprocess.CompletedProcess(argv, 1 if argv[-1] == str(f) else 0))
+    assert agent.main(["logs", "add", "--spec", "app:file:%s:ERROR" % f]) == 0
+    out = capsys.readouterr().out
+    assert "added log source 'app'" in out and "cannot read: %s" % f in out and "setfacl" in out
+    assert agent.main(["logs", "add", "--spec", "broken"]) == 2
+    assert agent.main(["logs", "add"]) == 2
+    monkeypatch.setattr(agent.subprocess, "run", lambda argv, **k: agent.subprocess.CompletedProcess(argv, 0))
+    assert agent.main(["logs", "add", "--spec", "app2:file:%s" % f]) == 0
+    assert "warning" not in capsys.readouterr().out

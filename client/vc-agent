@@ -1195,21 +1195,33 @@ def cmd_logs(args) -> int:
         log("this command needs root")
         return 1
     if args.action == "add":
-        src = {"name": args.name, "type": args.type, "path": args.path or "", "unit": args.unit or "",
-               "identifier": args.identifier or "", "container": args.container or "",
-               "match": args.match or "", "all": args.all, "label": args.label or args.name, "max_lines": 5000}
-        err = validate_source(src)
-        if err:
-            log(err)
-            return 2
-        sec = "log:" + args.name
-        cp[sec] = {k: str(v).lower() if isinstance(v, bool) else str(v)
-                   for k, v in src.items() if k not in ("name", "error") and v not in ("", None, False)}
+        if args.spec:
+            try:
+                name = _apply_log_spec(cp, args.spec)
+            except SystemExit as e:
+                log(str(e))
+                return 2
+        else:
+            if not (args.name and args.type):
+                log("give NAME --type ..., or --spec name:type:value[:match]")
+                return 2
+            name = args.name
+            src = {"name": name, "type": args.type, "path": args.path or "", "unit": args.unit or "",
+                   "identifier": args.identifier or "", "container": args.container or "",
+                   "match": args.match or "", "all": args.all, "label": args.label or name, "max_lines": 5000}
+            err = validate_source(src)
+            if err:
+                log(err)
+                return 2
+            cp["log:" + name] = {k: str(v).lower() if isinstance(v, bool) else str(v)
+                                 for k, v in src.items() if k not in ("name", "error") and v not in ("", None, False)}
         _write_conf(cp)
-        print("added log source '%s' (takes effect at the next run)" % args.name)
+        print("added log source '%s' (takes effect at the next run)" % name)
+        for w in source_readability(cp["log:" + name]):
+            print("warning: " + w)
         return 0
     if args.action == "remove":
-        if not cp.remove_section("log:" + args.name):
+        if not cp.remove_section("log:" + (args.name or "")):
             log("no such source")
             return 1
         _write_conf(cp)
@@ -1228,6 +1240,8 @@ def cmd_logs(args) -> int:
         sub["log:" + args.name] = cp["log:" + args.name]
         ev, _, _ = collect_logs_single(sub, found[0])
         print(json.dumps(ev, indent=2))
+        for w in source_readability(cp["log:" + args.name]):
+            print("warning: " + w)
         print("%d event templates (nothing was sent, no cursor was saved)" % len(ev))
         return 0
     return 2
@@ -1580,6 +1594,40 @@ def _apply_log_spec(cp, spec: str) -> None:
         raise SystemExit("--log %s: %s" % (name, err))
     cp["log:" + name] = {k: str(v).lower() if isinstance(v, bool) else str(v)
                          for k, v in src.items() if k not in ("name", "error") and v not in ("", None, False)}
+    return name
+
+
+def source_readability(sec) -> list:
+    """For a file source: files the AGENT (unprivileged user) cannot read, checked as that user
+    when run as root. `logs test` run with sudo would otherwise read them fine and look OK."""
+    if sec.get("type") != "file":
+        return []
+    paths = sorted(glob.glob(sec.get("path", "")))[:50]
+    if not paths:
+        return ["no file matches %s yet (it will be read when it appears)" % sec.get("path", "")]
+    bad = []
+    for p in paths:
+        if os.geteuid() == 0 and _user_exists(SERVICE_USER):
+            ok = subprocess.run(["runuser", "-u", SERVICE_USER, "--", "test", "-r", p],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        else:
+            ok = os.access(p, os.R_OK)
+        if not ok:
+            bad.append(p)
+    if not bad:
+        return []
+    return ["the agent (user %s) cannot read: %s. Give it read access, e.g. `setfacl -m u:%s:r FILE` "
+            "(and `setfacl -m u:%s:rx` on the folders), or add %s to the file's group"
+            % (SERVICE_USER, ", ".join(bad[:5]) + (" ..." if len(bad) > 5 else ""), SERVICE_USER, SERVICE_USER,
+               SERVICE_USER)]
+
+
+def _user_exists(name: str) -> bool:
+    try:
+        pwd.getpwnam(name)
+        return True
+    except KeyError:
+        return False
 
 
 def _group_exists(name: str) -> bool:
@@ -1668,8 +1716,10 @@ def main(argv=None) -> int:
     p = sub.add_parser("logs", help="manage custom log sources")
     ls = p.add_subparsers(dest="action", required=True)
     a = ls.add_parser("add")
-    a.add_argument("name")
-    a.add_argument("--type", required=True, choices=["file", "journal", "docker"])
+    a.add_argument("name", nargs="?")
+    a.add_argument("--spec", help="name:type:value[:match], e.g. myapp:file:/var/log/myapp/*.log "
+                                  "(what vc-deploy --log and the portal use)")
+    a.add_argument("--type", choices=["file", "journal", "docker"])
     a.add_argument("--path")
     a.add_argument("--unit")
     a.add_argument("--identifier")

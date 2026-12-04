@@ -374,8 +374,13 @@ sudo vc-agent logs test myapp     # shows the templates it would ship; sends not
 sudo vc-agent logs remove myapp
 ```
 
+From the hub, on installed machines (same `name:type:value[:regex]` format as `--log`):
+`client/vc-deploy logs HOST… --ask-pass --log SPEC [--remove-log NAME]` (no SPEC: lists them).
+The portal's host page has an *Add a log source* form that writes both commands for you. The agent
+warns when its unprivileged user cannot read a file (`setfacl -m u:vigicortex:r FILE`).
+
 Custom sources are local configuration: the hub cannot add or change them (it has no channel to
-the client). The agent's sandbox hides `/home`; keep application logs elsewhere (e.g. `/var/log`).
+the client; otherwise a compromised hub could make agents read any file). The agent's sandbox hides `/home`; keep application logs elsewhere (e.g. `/var/log`).
 Web access logs (nginx/apache combined format) are recognised: normal lines are counted as
 `HTTP <METHOD> status=<code>` so floods of 4xx/5xx become single counters, while suspicious
 requests keep their path for the web-probe rule.
