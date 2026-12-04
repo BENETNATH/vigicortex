@@ -56,6 +56,8 @@ sudo deploy/cleanup/cleanup-v1.sh --apply    # taper « yes »
 ```bash
 sudo ./deploy/install-hub.sh --preflight --tls-ip 192.0.2.10   # vérifications seules
 sudo ./deploy/install-hub.sh --tls-ip 192.0.2.10               # installe, demande le mot de passe du portail
+# /var trop petit ? la vérification propose une partition : ajouter par ex.  --data-dir /data/vigicortex
+# --tls-ip attend une adresse IP ; un nom de machine s'ajoute avec --tls-name
 sudo tar xOzf /root/vigicortex-v1-backup-*.tar.gz opt/vigicortex/hub/alert.env   # vos réglages v1
 sudoedit /etc/vigicortex-hub/hub.env    # notifications, avec les noms v2 affichés par le nettoyage du hub
 sudo systemctl restart vigicortex-hub

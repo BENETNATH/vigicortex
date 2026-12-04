@@ -9,6 +9,8 @@
 #        (deploy/make-tls.sh), serves TLS directly on the ingest port for clients, keeps the
 #        portal on 127.0.0.1 (reach it with an SSH tunnel), and writes /etc/vigicortex-hub/deploy.env
 #        so vc-deploy run on this machine needs no other setting. --tls-name NAME adds a DNS name.
+#   --data-dir DIR   put the database, feeds and backups on another partition (default
+#                    /var/lib/vigicortex); the preflight suggests one when /var is too small.
 # Re-runnable: configuration (/etc/vigicortex-hub/hub.env) and data are never overwritten.
 set -euo pipefail
 
@@ -16,12 +18,14 @@ DRY=0
 PREFLIGHT_ONLY=0
 TLS_IPS=()
 TLS_NAMES=()
+DATA_DIR_OPT=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) DRY=1 ;;
     --preflight) PREFLIGHT_ONLY=1 ;;
     --tls-ip) TLS_IPS+=("${2:?--tls-ip needs an address}"); shift ;;
     --tls-name) TLS_NAMES+=("${2:?--tls-name needs a name}"); shift ;;
+    --data-dir) DATA_DIR_OPT="${2:?--data-dir needs a directory}"; shift ;;
     -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
@@ -48,10 +52,33 @@ python3 -c "import venv, ensurepip" 2>/dev/null && chk ok "python3-venv" || chk 
 [[ -d /run/systemd/system ]] && chk ok "systemd is the running init" || chk fail "systemd is required"
 DATA_DIR="${VC_DATA_DIR:-/var/lib/vigicortex}"
 [[ -r "$ETC/hub.env" ]] && DATA_DIR="$( (set -a; . "$ETC/hub.env"; echo "${VC_DATA_DIR:-/var/lib/vigicortex}") )"
+ENV_DATA_DIR="$DATA_DIR"
+[[ -n "$DATA_DIR_OPT" ]] && DATA_DIR="${DATA_DIR_OPT%/}"
+case "$DATA_DIR" in
+  /home|/home/*|/root|/root/*|/tmp|/tmp/*|/var/tmp|/var/tmp/*|/run|/run/*|/dev/*|/proc/*|/sys/*)
+    chk fail "data directory $DATA_DIR: not allowed (hidden or temporary for the hardened service); use e.g. /srv/vigicortex or /data/vigicortex" ;;
+  /*[[:space:]]*) chk fail "data directory '$DATA_DIR': no spaces allowed" ;;
+  /?*) ;;
+  *) chk fail "data directory '$DATA_DIR' must be an absolute path" ;;
+esac
+if [[ -e "$DATA_DIR" && ! -d "$DATA_DIR" ]]; then chk fail "$DATA_DIR exists and is not a directory"; fi
+[[ "$DATA_DIR" == /* ]] || DATA_DIR=/var/lib/vigicortex   # (already refused above) keep the space checks meaningful
+if [[ -n "$DATA_DIR_OPT" && -r "$ETC/hub.env" && "$ENV_DATA_DIR" != "$DATA_DIR" ]]; then
+  chk fail "$ETC/hub.env already uses VC_DATA_DIR=$ENV_DATA_DIR; move the data and edit hub.env yourself"
+fi
 m=$(free_mb "$APP"); (( ${m:-0} >= 300 )) && chk ok "$APP: ${m} MB free (300 MB needed for the virtualenv)"   || chk fail "$APP: ${m:-?} MB free, 300 MB needed"
 m=$(free_mb "$DATA_DIR"); if (( ${m:-0} >= 2048 )); then chk ok "$DATA_DIR: ${m} MB free"
 elif (( ${m:-0} >= 1024 )); then chk warn "$DATA_DIR: ${m} MB free (2 GB recommended: feeds, database, 7 backups)"
 else chk fail "$DATA_DIR: ${m:-?} MB free, at least 1 GB needed (feeds, database, backups)"; fi
+if (( ${m:-0} < 2048 )); then   # suggest the partition with the most room (never /home, /tmp, /boot)
+  best="$(df -Pm -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2>/dev/null \
+          | awk 'NR>1 && $6 !~ /^\/(home|tmp|boot|var\/tmp|run|snap)(\/|$)/ {print $4, $6}' | sort -rn | head -1)"
+  bmb="${best%% *}"; bmnt="${best#* }"
+  if [[ -n "$best" ]] && (( ${bmb:-0} >= 2048 )) && [[ "$bmnt" != "$(mnt_of "$DATA_DIR")" ]]; then
+    if [[ "$bmnt" == / ]]; then sug=/srv/vigicortex; else sug="$bmnt/vigicortex"; fi
+    echo "[hint] $bmnt has $bmb MB free: add  --data-dir $sug  to keep the database, feeds and backups there"
+  fi
+fi
 # every real partition, so a full /, /var or /boot is seen before installing (the hub VM is
 # often a single-partition machine where program, data and backups all land on /)
 while read -r mnt avail pct; do
@@ -76,9 +103,13 @@ import urllib.request; urllib.request.urlopen("https://security-tracker.debian.o
 PY
 if (( ${#TLS_IPS[@]} )); then
   command -v openssl >/dev/null && chk ok "openssl (private TLS certificate)" || chk fail "openssl is missing (apt install openssl)"
+  mine="$( (ip -o addr show 2>/dev/null || true) | awk '$3 ~ /^inet/ {split($4, x, "/"); if (x[1] !~ /^(127\.|::1|fe80)/) printf "%s ", x[1]}')"
   for a in "${TLS_IPS[@]}"; do
-    if command -v ip >/dev/null && ip -o addr show | grep -qw "inet6\? $a/[0-9]*"; then chk ok "$a is an address of this machine"
-    else chk warn "$a is not configured on this machine (fine behind NAT; clients must reach it)"; fi
+    if ! python3 -c 'import ipaddress,sys; ipaddress.ip_address(sys.argv[1])' "$a" 2>/dev/null; then
+      res="$( (getent ahostsv4 "$a" 2>/dev/null || true) | awk 'NR==1 {print $1}')"
+      chk fail "--tls-ip '$a' is not an IP address: give the address clients use${res:+ ($a resolves to $res)}${mine:+; this machine: $mine}; a name can be added with --tls-name $a"
+    elif [[ " $mine " == *" $a "* ]]; then chk ok "$a is an address of this machine"
+    else chk warn "$a is not configured on this machine (fine behind NAT; clients must reach it)${mine:+; this machine: $mine}"; fi
   done
 fi
 if (( FAILS )); then echo "preflight: FAILED ($FAILS blocking problem(s)); nothing was changed." >&2; exit 3; fi
@@ -111,6 +142,16 @@ NEW_ENV=0
 if [[ ! -e "$ETC/hub.env" ]]; then
   run install -o root -g "$USER_NAME" -m 0640 "$SRC/deploy/hub.env.example" "$ETC/hub.env"
   NEW_ENV=1
+fi
+if [[ "$DATA_DIR" != /var/lib/vigicortex ]]; then
+  [[ "$ENV_DATA_DIR" != "$DATA_DIR" ]] && set_env VC_DATA_DIR "$DATA_DIR"
+  # the hardened unit only lets the hub write its StateDirectory: allow this one too
+  echo "+ /etc/systemd/system/vigicortex-hub.service.d/data-dir.conf: ReadWritePaths=$DATA_DIR"
+  if (( ! DRY )); then
+    install -d -m 0755 /etc/systemd/system/vigicortex-hub.service.d
+    printf '[Service]\nReadWritePaths=%s\n' "$DATA_DIR" > /etc/systemd/system/vigicortex-hub.service.d/data-dir.conf
+    chmod 0644 /etc/systemd/system/vigicortex-hub.service.d/data-dir.conf
+  fi
 fi
 if (( ${#TLS_IPS[@]} )); then
   TLS_DIR="$ETC/tls"

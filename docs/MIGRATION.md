@@ -69,6 +69,7 @@ If the hub was also a v1 client, both roles are cleaned.
 ```bash
 sudo ./deploy/install-hub.sh --preflight --tls-ip 192.0.2.10   # checks only, changes nothing
 sudo ./deploy/install-hub.sh --tls-ip 192.0.2.10               # asks for the portal password
+# /var too small? the preflight suggests a partition: add e.g.  --data-dir /data/vigicortex
 sudo tar xOzf /root/vigicortex-v1-backup-*.tar.gz opt/vigicortex/hub/alert.env   # your v1 settings
 sudoedit /etc/vigicortex-hub/hub.env      # notifications, with the v2 names shown by the dry run
 sudo systemctl restart vigicortex-hub

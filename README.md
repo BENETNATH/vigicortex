@@ -162,7 +162,10 @@ clients, one for you, restricted by source address) and set `VC_TRUSTED_PROXIES=
 The installer first runs a **preflight** that changes nothing and stops on any blocking problem:
 Python ≥ 3.10 and venv, systemd, every partition listed with its free space (300 MB for the program,
 at least 1 GB — 2 GB recommended — for the data), memory, ports 8780/8781 free, no v1 leftovers,
-outbound HTTPS to the feeds, openssl and the address for `--tls-ip`.
+outbound HTTPS to the feeds, openssl and the address for `--tls-ip` (an IP address; a name can be
+added with `--tls-name`). When the data partition is too small, it names the partition with the most
+room: `--data-dir /data/vigicortex` then keeps the database, feeds and backups there (the hardened
+service is given write access to that directory only).
 
 It then creates the `vc-hub` user, a virtualenv in `/opt/vigicortex-hub`, the configuration
 `/etc/vigicortex-hub/hub.env` (from [deploy/hub.env.example](deploy/hub.env.example), never
