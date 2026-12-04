@@ -199,6 +199,9 @@ réinstaller quand même).
   logs résolue ne revient que si de nouveaux événements arrivent. Une alerte CVE, disque ou service
   se ferme seule quand la cause disparaît : acquittez-la (elle ne revient que si elle s'aggrave) ou
   mettez-la en sourdine.
+* **Documentation** (menu) : les procédures, toutes les commandes, l'emplacement des fichiers et
+  les principaux réglages ; pour les admins, les valeurs réelles de ce hub (chemins, ports,
+  listes d'accès, canaux).
 * **Flotte** : adresse de chaque machine (celle d'où le hub a reçu le dernier rapport), état,
   système, alertes, mises à jour de sécurité, disque, mémoire, charge.
 

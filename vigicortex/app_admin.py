@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import time
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
@@ -1041,6 +1042,33 @@ def create_app(settings: Settings) -> FastAPI:
         feeds, audit, last = await rd(run)
         return page(request, "status.html", me, feeds=feeds, audit=audit, last_cycle=last,
                     channels=notify.channels(settings), agent_alerts=settings.agent_alerts, nav="status")
+
+    @app.get("/help", response_class=HTMLResponse)
+    async def docs_page(request: Request):
+        me = await authenticate(request, "read")
+        this_hub = None
+        if me.can("admin"):
+            from . import server
+            this_hub = [
+                ("version", __version__),
+                ("configuration", os.environ.get("VC_ENV_FILE") or "/etc/vigicortex-hub/hub.env"),
+                ("data directory", str(settings.data_dir)),
+                ("database", str(settings.db_path)),
+                ("backups", f"{settings.backup_dir} (last {settings.backup_keep})"),
+                ("agents reach the hub at", settings.ingest_url or "(VC_INGEST_URL not set)"),
+                ("ingest listener", f"{'https' if settings.tls_cert else 'http'}://{settings.ingest_bind}:{settings.ingest_port}"),
+                ("portal listener", f"{'https' if server.admin_tls(settings) else 'http'}://{settings.admin_bind}:{settings.admin_port}"),
+                ("portal address (alert links)", settings.public_url or "(VC_PUBLIC_URL not set)"),
+                ("portal allowed from", ", ".join(settings.admin_allow_cidrs) or "anywhere that reaches the listener"),
+                ("agents allowed from", ", ".join(settings.ingest_allow_cidrs) or "anywhere that reaches the listener"),
+                ("published agent and CA", str(settings.dist_dir)),
+                ("two-factor authentication", "required" if settings.require_2fa else "optional"),
+                ("notification channels", ", ".join(notify.channels(settings)) or "none"),
+                ("AI agent alerts", "on" if settings.agent_alerts else "off"),
+                ("log rules switched off", ", ".join(settings.log_rules_off) or "none"),
+                ("covered releases", ", ".join(list(settings.debian_suites) + list(settings.ubuntu_codenames))),
+            ]
+        return page(request, "docs.html", me, this_hub=this_hub, nav="docs")
 
     @app.get("/account", response_class=HTMLResponse)
     async def account_page(request: Request, setup: str = ""):

@@ -152,3 +152,10 @@ body:not(.login){background:linear-gradient(to right,var(--side) 220px,var(--bg)
 button.linkish{background:none;border:0;color:var(--accent);padding:.4rem 0;margin:.4rem auto 0;width:auto}
 button.linkish:hover{text-decoration:underline}
 .login-box p{margin-top:1rem}
+.toc{display:flex;flex-wrap:wrap;gap:.3rem 1.2rem;margin-bottom:1rem}
+section.doc{margin-bottom:2rem;scroll-margin-top:1rem}
+section.doc h2{font-size:18px;margin:1.6rem 0 .6rem;border-bottom:1px solid var(--line);padding-bottom:.3rem}
+section.doc h3{font-size:14.5px;margin:1.2rem 0 .4rem}
+section.doc p,section.doc li{max-width:900px}
+section.doc pre{margin:.4rem 0 .8rem}
+section.doc td:first-child{white-space:nowrap;width:1%}

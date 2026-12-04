@@ -429,6 +429,7 @@ Scripts use API tokens: basic auth is refused for accounts with 2FA.
 | Add a host | a one-time code and **one command to paste on the machine** (see below) |
 | Digests | daily and agent digests |
 | Hub status | feeds, last cycle, notification channels, audit trail |
+| Documentation | processes, every command, where files are, main settings; for admins, this hub's effective values (paths, listeners, allow-lists, channels) |
 | Accounts, API tokens | admins: accounts and roles; create and revoke tokens (shown once) |
 
 **Resolve** is offered only for findings that do not close by themselves (logs, security events):

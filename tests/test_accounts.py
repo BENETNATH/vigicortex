@@ -212,7 +212,7 @@ def test_every_page_renders_for_every_role(s):
         c = TestClient(app_admin.create_app(s))
         login(c, user)
         for path in ("/", "/findings", f"/findings/{fid}", "/cve", "/cve?q=openssl", "/digests", "/status",
-                     "/account", "/enroll", "/admin/users", "/admin/tokens", "/hosts/nope"):
+                     "/account", "/enroll", "/admin/users", "/admin/tokens", "/hosts/nope", "/help"):
             r = c.get(path)
             assert r.status_code in (200, 403, 404), (user, path, r.status_code)
             assert "style=" not in r.text and "<script>" not in r.text, (user, path)
@@ -367,3 +367,15 @@ def test_cli_hosts_lists_enrolled_hosts(s, capsys):
     assert cli.main(["hosts", "--json"]) == 0
     import json
     assert json.loads(capsys.readouterr().out) == [{"name": "web-01", "ip": "192.0.2.7", "last_seen": 2}]
+
+
+def test_help_page_shows_this_hub_to_admins_only(s):
+    add_user(s, "vera", "viewer")
+    v = TestClient(app_admin.create_app(s))
+    login(v, "vera")
+    page = v.get("/help").text
+    assert "Where things are" in page and "vigicortex-update" in page and "This hub" not in page
+    a = TestClient(app_admin.create_app(s))
+    login(a)
+    page = a.get("/help").text
+    assert "This hub" in page and str(s.data_dir) in page and "https://192.0.2.10:8780" in page
