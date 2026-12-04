@@ -142,3 +142,9 @@ Retention, thresholds and channels are environment variables (see
 [deploy/hub.env.example](../deploy/hub.env.example)); restart the service after a change.
 Client collection settings live in `/etc/vigicortex/agent.conf` on each client and take effect at
 the next run.
+
+## API tokens
+
+`sudo vigicortex-hub tokens` lists them (label, scope, last use; never the value).
+`sudo vigicortex-hub token-revoke <label>` revokes them. Revoke a token as soon as it is no longer
+used (e.g. an old `deploy` token: deployments from the hub need none).

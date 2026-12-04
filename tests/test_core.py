@@ -637,3 +637,16 @@ def test_notify_test_prints_the_reason(monkeypatch, tmp_path, capsys):
     assert cli.main(["notify-test"]) == 1
     out = capsys.readouterr().out
     assert "email    FAILED: server certificate not trusted (Hostname mismatch" in out
+
+
+def test_cli_tokens_list_and_revoke(monkeypatch, tmp_path, capsys):
+    from vigicortex import cli
+    settings_with(monkeypatch, DATA_DIR=str(tmp_path))
+    assert cli.main(["token", "--label", "deploy", "--scope", "admin"]) == 0
+    tok = capsys.readouterr().out.strip()
+    assert cli.main(["tokens"]) == 0
+    out = capsys.readouterr().out
+    assert "deploy" in out and "admin" in out and tok not in out
+    assert cli.main(["token-revoke", "deploy"]) == 0
+    assert cli.main(["tokens"]) == 0 and "REVOKED" in capsys.readouterr().out
+    assert cli.main(["token-revoke", "deploy"]) == 1

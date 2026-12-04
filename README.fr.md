@@ -95,6 +95,11 @@ ssh -L 8781:127.0.0.1:8781 vous@192.0.2.10
 # puis ouvrir https://127.0.0.1:8781 (accepter une fois le certificat privé), utilisateur admin
 ```
 
+Sans tunnel, depuis le réseau interne : derrière votre HAProxy, avec un nom réservé aux adresses
+internes, la liaison HAProxy → hub chiffrée et le certificat du hub vérifié. Le hub applique la même
+restriction de son côté (`VC_TRUSTED_PROXIES` + `VC_ADMIN_ALLOW_CIDRS`). Exemple complet :
+[deploy/haproxy.cfg.example](deploy/haproxy.cfg.example).
+
 Toutes les machines vues il y a moins de 15 min, flux CVE Debian/Ubuntu à `ok` sur la page Status,
 une trentaine d'échecs `ssh inconnu@<client>` doivent ouvrir une alerte SSH,
 `client/vc-deploy check --hosts-file hosts.txt --ask-pass` tout à `ok`.

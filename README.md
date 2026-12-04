@@ -157,6 +157,11 @@ ssh -L 8781:127.0.0.1:8781 you@192.0.2.10
 reverse proxy in front ([deploy/Caddyfile.example](deploy/Caddyfile.example): one name for the
 clients, one for you, restricted by source address) and set `VC_TRUSTED_PROXIES=127.0.0.1`.
 
+**Portal without an SSH tunnel (layout A)**: put it behind your HAProxy under a name allowed from
+the internal network only; HAProxy → hub stays TLS with the hub certificate verified, and the hub
+enforces the same restriction itself (`VC_TRUSTED_PROXIES`, `VC_ADMIN_ALLOW_CIDRS`). See
+[deploy/haproxy.cfg.example](deploy/haproxy.cfg.example).
+
 ### In both cases
 
 The installer first runs a **preflight** that changes nothing and stops on any blocking problem:

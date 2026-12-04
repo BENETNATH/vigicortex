@@ -59,6 +59,32 @@ def cmd_token(a) -> int:
     return 0
 
 
+def cmd_tokens(a) -> int:
+    s = _settings()
+    dbm.init(s.db_path)
+    with dbm.session(s.db_path) as c:
+        rows = c.execute("SELECT label, scope, created_at, last_used, revoked FROM api_tokens "
+                         "ORDER BY created_at").fetchall()
+    day = lambda t: time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t else "never"
+    for r in rows:
+        print("%-20s %-6s created %s  last used %s%s" % (r["label"], r["scope"], day(r["created_at"]),
+                                                         day(r["last_used"]), "  REVOKED" if r["revoked"] else ""))
+    if not rows:
+        print("no API token")
+    return 0
+
+
+def cmd_token_revoke(a) -> int:
+    s = _settings()
+    dbm.init(s.db_path)
+    with dbm.session(s.db_path) as c:
+        n = c.execute("UPDATE api_tokens SET revoked=1 WHERE label=? AND revoked=0", (a.label,)).rowcount
+        if n:
+            dbm.audit(c, "cli", "api-token-revoked", a.label)
+    print(f"revoked {n} token(s) labelled {a.label!r}")
+    return 0 if n else 1
+
+
 def cmd_enroll_code(a) -> int:
     s = _settings()
     dbm.init(s.db_path)
@@ -171,6 +197,10 @@ def main(argv=None) -> int:
     st.add_argument("--label", required=True)
     st.add_argument("--scope", choices=("read", "agent", "admin"), required=True)
     st.set_defaults(fn=cmd_token)
+    sub.add_parser("tokens", help="list API tokens (never their value)").set_defaults(fn=cmd_tokens)
+    sr = sub.add_parser("token-revoke", help="revoke the API token(s) with this label")
+    sr.add_argument("label")
+    sr.set_defaults(fn=cmd_token_revoke)
     se = sub.add_parser("enroll-code")
     se.add_argument("--label", default="")
     se.add_argument("--ttl", type=int, default=15, help="minutes")
