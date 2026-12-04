@@ -118,6 +118,7 @@ class Settings:
     require_2fa: bool = False
     admin_tls: bool = True
     log_rules_off: tuple = ()
+    eol_dates: dict = field(default_factory=dict)
     dist_dir: Path = Path("/opt/vigicortex-hub/dist")
     max_body_bytes: int = 4 * 1024 * 1024
     extra: dict = field(default_factory=dict)
@@ -133,6 +134,17 @@ class Settings:
     @property
     def backup_dir(self) -> Path:
         return self.data_dir / "backups"
+
+
+def _eol_dates(raw: str) -> dict:
+    """VC_EOL_DATES=bullseye=2029-06-30,jammy=2032-05-31 (e.g. with paid extended support)."""
+    import re as _re
+    out = {}
+    for part in raw.split(","):
+        k, _, v = part.strip().partition("=")
+        if _re.fullmatch(r"[a-z]{3,20}", k.strip()) and _re.fullmatch(r"\d{4}-\d{2}-\d{2}", v.strip()):
+            out[k.strip()] = v.strip()
+    return out
 
 
 def load() -> Settings:
@@ -200,5 +212,6 @@ def load() -> Settings:
         require_2fa=_env("REQUIRE_2FA", "0").lower() in ("1", "true", "yes", "on"),
         admin_tls=_env("ADMIN_TLS", "1").lower() not in ("0", "false", "no", "off"),
         log_rules_off=tuple(x.strip() for x in _env("LOG_RULES_OFF").split(",") if x.strip()),
+        eol_dates=_eol_dates(_env("EOL_DATES")),
         dist_dir=Path(_env("DIST_DIR", "/opt/vigicortex-hub/dist")),
     )

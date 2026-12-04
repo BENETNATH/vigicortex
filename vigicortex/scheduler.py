@@ -40,7 +40,7 @@ def run_cycle(settings, now: float | None = None) -> dict:
             if h is None:
                 continue
             status = store.rematch_host(c, h, settings.debian_suites, settings.ubuntu_codenames)["status"]
-            analysis.sync_cve_findings(c, h, status, now)
+            analysis.sync_cve_findings(c, h, status, now, settings.eol_dates)
             _kv_set(c, f"matched:{hid}", epoch)
     out["rematched"] = len(todo)
     with dbm.session(settings.db_path) as c:

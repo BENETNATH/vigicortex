@@ -91,7 +91,7 @@ sudo systemctl start vigicortex-hub</pre>
 <tr><td>security</td><td>a host token used from another machine (stolen token?)</td><td>by hand</td></tr>
 <tr><td>watch</td><td>a standing query matched</td><td>by itself</td></tr>
 <tr><td>collection</td><td>logs NOT collected: Docker not usable by the agent (or rootless), journal not readable, a custom source unreadable</td><td>by itself, once fixed</td></tr>
-<tr><td>coverage</td><td>unsupported OS or feed not loaded: CVEs are <em>not assessed</em>, not “clean”</td><td>by itself</td></tr>
+<tr><td>coverage</td><td>unsupported OS or feed not loaded: CVEs are <em>not assessed</em>, not “clean”; release past (or within 180 days of) the end of its security support</td><td>by itself (after the release upgrade)</td></tr>
 <tr><td>hub</td><td>the hub's own problems (disk, feeds, backups, TLS expiry, no channel, silent AI agent)</td><td>by itself, or by hand</td></tr>
 </tbody></table></div>
 <p><strong>Acknowledge</strong>: you saw it; it comes back only if it gets worse. <strong>Mute</strong>: silent for 7 days. <strong>Resolve</strong>: only for findings that do not close by themselves; a log finding comes back only if new events arrive. Log rules that do not fit your fleet can be switched off with <code>VC_LOG_RULES_OFF</code>.</p>
@@ -172,6 +172,7 @@ sudo systemctl start vigicortex-hub</pre>
 <tr><td><code>VC_LOG_RULES_OFF</code></td><td>log rules to switch off (ids listed by <code>check</code>)</td></tr>
 <tr><td><code>VC_DEBIAN_SUITES</code>, <code>VC_UBUNTU_CODENAMES</code>, <code>VC_FEED_REFRESH_HOURS</code></td><td>which releases are covered, feed refresh</td></tr>
 <tr><td><code>VC_BACKUP_KEEP</code></td><td>daily backups kept</td></tr>
+<tr><td><code>VC_EOL_DATES</code></td><td>end of security support per release, if you pay for extended support (<code>bullseye=2031-06-30</code>)</td></tr>
 </tbody></table></div>
 <p>The full list with defaults and explanations is <code>deploy/hub.env.example</code> in the repository. <code>check</code> warns about any unknown or misspelt <code>VC_*</code> name.</p>
 </section>

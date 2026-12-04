@@ -97,9 +97,10 @@ def handle_report(conn, host, report: Report, ip: str, settings, now: float | No
     logs.evaluate(conn, hid, now, settings.log_rules_off)
     analysis.health_findings(conn, fresh, report, previous_ports, now)
     analysis.collection_findings(conn, hid, report.collection, now)
+    analysis._eol_finding(conn, fresh, now, settings.eol_dates)
     if inventory_changed:
         status = store.rematch_host(conn, fresh, settings.debian_suites, settings.ubuntu_codenames)["status"]
-        analysis.sync_cve_findings(conn, fresh, status, now)
+        analysis.sync_cve_findings(conn, fresh, status, now, settings.eol_dates)
         conn.execute("INSERT INTO kv(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                      (f"matched:{hid}", feeds_epoch(conn)))
     want = (not inventory_changed) and (

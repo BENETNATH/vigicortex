@@ -25,7 +25,42 @@ def _newer_kernel_installed(conn, hid: int, pkg: str, fixed: str | None) -> str 
     return best
 
 
-def sync_cve_findings(conn, host, status: str, now: float) -> None:
+# End of free security support (Debian: end of LTS; Ubuntu: end of standard support, ESM aside).
+# Public facts, overridable with VC_EOL_DATES=codename=YYYY-MM-DD,... (e.g. Extended LTS, Ubuntu Pro).
+EOL_DATES = {
+    "buster": "2024-06-30", "bullseye": "2026-08-31", "bookworm": "2028-06-30", "trixie": "2030-06-30",
+    "focal": "2025-05-31", "jammy": "2027-05-31", "noble": "2029-05-31", "resolute": "2031-05-31",
+}
+EOL_WARN_DAYS = 180
+
+
+def eol_date(codename: str, overrides: dict | None = None) -> str:
+    return (overrides or {}).get(codename) or EOL_DATES.get(codename, "")
+
+
+def _eol_finding(conn, host, now: float, overrides: dict | None) -> str | None:
+    code = (host["os_codename"] or "").lower()
+    end = eol_date(code, overrides)
+    if not end:
+        return None
+    try:
+        end_ts = time.mktime(time.strptime(end + " 23:59:59", "%Y-%m-%d %H:%M:%S"))
+    except ValueError:
+        return None
+    name = host["os_pretty"] or code
+    if now > end_ts:
+        sev, title = "medium", f"{name}: no more security updates since {end}"
+    elif now > end_ts - EOL_WARN_DAYS * 86400:
+        sev, title = "low", f"{name}: security updates end on {end}"
+    else:
+        return None
+    fnd.upsert(conn, host["id"], "coverage", "coverage:eol", sev, title,
+               {"codename": code, "end_of_security_support": end,
+                "action": "upgrade to the next release (or extended paid support)"}, now)
+    return "coverage:eol"
+
+
+def sync_cve_findings(conn, host, status: str, now: float, eol_overrides: dict | None = None) -> None:
     """One finding per package with apt-fixable CVEs, plus one aggregate for
     medium/high CVEs that currently have no fix, plus a coverage notice when
     the host cannot be matched (never silently "clean")."""
@@ -76,6 +111,9 @@ def sync_cve_findings(conn, host, status: str, now: float) -> None:
         cov.add("coverage:no-feed")
         fnd.upsert(conn, hid, "coverage", "coverage:no-feed", "low",
                    "CVE coverage unavailable: vulnerability feed not loaded yet for this release", {}, now)
+    eol = _eol_finding(conn, host, now, eol_overrides)
+    if eol:
+        cov.add(eol)
     fnd.resolve_absent(conn, hid, "coverage", cov, now)
 
 

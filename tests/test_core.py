@@ -784,3 +784,26 @@ def test_log_rules_can_be_switched_off(s):
         open_keys = {r[0] for r in c.execute("SELECT key FROM findings WHERE status='open'")}
     assert "log:ssh-auth-fail" in open_keys and "log:oom-kill" not in open_keys
     assert set(logs.RULE_IDS) >= {"oom-kill", "ssh-compromise", "novel-errors", "spike"}
+
+
+def test_end_of_life_release_is_flagged(s, monkeypatch):
+    from vigicortex import analysis
+    hid = add_host(s)
+    with dbm.session(s.db_path) as c:
+        c.execute("UPDATE hosts SET os_codename='bullseye', os_pretty='Debian GNU/Linux 11 (bullseye)' WHERE id=?", (hid,))
+        host = c.execute("SELECT * FROM hosts WHERE id=?", (hid,)).fetchone()
+        after = time.mktime(time.strptime("2026-12-04", "%Y-%m-%d"))
+        analysis.sync_cve_findings(c, host, "ok", after)
+        sev, title = c.execute("SELECT severity, title FROM findings WHERE key='coverage:eol'").fetchone()
+        assert sev == "medium" and "no more security updates since 2026-08-31" in title
+        # paid extended support declared: no longer flagged
+        analysis.sync_cve_findings(c, host, "ok", after, {"bullseye": "2029-06-30"})
+        assert c.execute("SELECT status FROM findings WHERE key='coverage:eol'").fetchone()[0] == "resolved"
+        before = time.mktime(time.strptime("2026-05-01", "%Y-%m-%d"))
+        analysis.sync_cve_findings(c, host, "ok", before)
+        assert "end on 2026-08-31" in c.execute("SELECT title FROM findings WHERE key='coverage:eol'").fetchone()[0]
+
+
+def test_eol_dates_setting(monkeypatch, tmp_path):
+    s = settings_with(monkeypatch, DATA_DIR=str(tmp_path), EOL_DATES="bullseye=2029-06-30, bad=x, jammy=2032-05-31")
+    assert s.eol_dates == {"bullseye": "2029-06-30", "jammy": "2032-05-31"}
