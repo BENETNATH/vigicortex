@@ -28,6 +28,7 @@ import re
 import shlex
 import ssl
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -197,6 +198,55 @@ def local_sudo_ready(password: str) -> None:
     print("sudo on the hub (to create the one-time enrollment codes):", file=sys.stderr)
     if subprocess.run(["sudo", "-v"]).returncode != 0:
         raise SystemExit("sudo on the hub failed: cannot create enrollment codes")
+
+
+def enrolled_hosts(args) -> list:
+    """Hosts enrolled in the hub (name + address the hub received reports from): from the local
+    hub on the hub itself (sudo), else from the admin API (VC_ADMIN_TOKEN, any scope)."""
+    if on_hub() and os.path.exists(HUB_CLI) and not args.admin_token:
+        p = subprocess.run(["sudo", "-n", HUB_CLI, "hosts", "--json"], stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, timeout=60)
+        if p.returncode != 0:
+            raise SystemExit("cannot list the enrolled hosts (sudo %s hosts): %s"
+                             % (HUB_CLI, p.stderr.decode(errors="replace").strip()[:200]))
+        rows = json.loads(p.stdout.decode() or "[]")
+    else:
+        if not (args.admin_url and args.admin_token):
+            raise SystemExit("--enrolled needs VC_ADMIN_URL and VC_ADMIN_TOKEN (or run it on the hub)")
+        from urllib.parse import urlparse
+        u = urlparse(args.admin_url)
+        ctx = (ssl.create_default_context(cafile=args.ca) if args.ca else ssl.create_default_context()) \
+            if u.scheme == "https" else None
+        req = urllib.request.Request(args.admin_url.rstrip("/") + "/api/v1/hosts",
+                                     headers={"Authorization": "Bearer " + args.admin_token})
+        with urllib.request.urlopen(req, timeout=30, context=ctx) as r:
+            rows = json.loads(r.read(4 * 1024 * 1024).decode()).get("hosts", [])
+    return [{"name": str(r.get("name") or ""), "ip": str(r.get("ip") or "")} for r in rows]
+
+
+def enrolled_targets(rows: list, user: str = "") -> list:
+    """SSH target per enrolled host: its name when the name resolves here to the address the hub
+    sees (same host keys as a hosts file written with names), else that address."""
+    out, skipped = [], []
+    for r in rows:
+        name, ip = r["name"], r["ip"]
+        if not name or not HOST_RE.match(name):
+            continue
+        target = ip
+        try:
+            if ip and ip in {a[4][0] for a in socket.getaddrinfo(name, 22, proto=socket.IPPROTO_TCP)}:
+                target = name
+        except (OSError, UnicodeError):
+            pass
+        if not target:
+            skipped.append(name)
+            continue
+        if ":" in target and not target.startswith("["):
+            target = "[%s]" % target
+        out.append({"spec": name, "user": user, "host": target.strip("[]"), "port": ""})
+    for n in skipped:
+        print("%-28s SKIPPED never reported (no address known)" % n, file=sys.stderr)
+    return out
 
 
 def admin_check(url: str, token: str, ca: str) -> None:
@@ -427,6 +477,10 @@ def build_parser() -> argparse.ArgumentParser:
                                         "setup-key", "cleanup-v1"])
     ap.add_argument("hosts", nargs="*", help="[user@]host[:port] ...")
     ap.add_argument("--hosts-file")
+    ap.add_argument("--enrolled", action="store_true",
+                    help="target every host enrolled in the hub (default for upgrade/check/status/run "
+                         "when no host is given)")
+    ap.add_argument("--user", default="", help="SSH user for --enrolled hosts (default: yours)")
     ap.add_argument("--ask-pass", action="store_true", help="prompt once for the SSH/sudo password")
     ap.add_argument("--accept-new-host-keys", action="store_true",
                     help="trust host keys of machines never seen before (default: refuse)")
@@ -450,7 +504,11 @@ def main(argv=None) -> int:
     load_deploy_env()
     args = build_parser().parse_args(argv)
     args.admin_token = os.environ.get("VC_ADMIN_TOKEN", "")
-    hosts = parse_hosts(args.hosts, args.hosts_file or "")
+    auto = args.mode in ("upgrade", "check", "status", "run") and not args.hosts and not args.hosts_file
+    use_enrolled = args.enrolled or auto
+    if use_enrolled and args.mode in ("install", "preflight"):
+        raise SystemExit("--enrolled lists hosts that are already installed: give the new hosts instead")
+    hosts = parse_hosts(args.hosts, args.hosts_file or "") if not use_enrolled or args.hosts or args.hosts_file else []
     if args.jump and not HOST_RE.match(args.jump):
         raise SystemExit("invalid --jump host: %r" % args.jump)
     if on_hub():
@@ -480,6 +538,15 @@ def main(argv=None) -> int:
     if args.mode == "upgrade" and args.restricted and not os.path.exists(SIGN_KEY):
         raise SystemExit("no signing key: run `vc-deploy setup-key` first")
     creds = Credentials(args.ask_pass and not args.restricted)
+    if use_enrolled:
+        if on_hub() and os.path.exists(HUB_CLI) and not args.admin_token:
+            local_sudo_ready(creds.password)
+        known = {h["spec"] for h in hosts}
+        hosts += [h for h in enrolled_targets(enrolled_hosts(args), args.user) if h["spec"] not in known]
+        if not hosts:
+            raise SystemExit("no enrolled host")
+        print("%d enrolled host(s) from the hub%s" % (len(hosts), "" if args.enrolled else
+                                                       " (no host given: all of them)"))
     if args.local_codes:
         local_sudo_ready(creds.password)
     elif args.mode == "install" and not args.dry_run:

@@ -147,6 +147,17 @@ sudo vc-agent logs test monappli      # montre ce qui serait envoyé, n'envoie r
 ou à l'installation : `vc-deploy install … --log monappli:file:/var/log/monappli/*.log`.
 Ces sources sont configurées sur le client uniquement : le hub ne peut pas les modifier.
 
+## Mettre à jour les agents
+
+```bash
+cd /opt/vigicortex-v2 && client/vc-deploy upgrade --ask-pass
+```
+
+Sans liste de machines, `upgrade`, `check`, `status` et `run` visent **toutes les machines
+enrôlées dans le hub** (y compris celles ajoutées depuis le portail) : plus besoin de tenir
+`hosts.txt` à jour, il ne sert qu'à installer de nouvelles machines. `sudo vigicortex-hub hosts`
+affiche cette liste. `--user NOM` pour un autre compte SSH.
+
 ## Mettre à jour le hub
 
 ```bash

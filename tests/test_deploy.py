@@ -433,3 +433,30 @@ def test_on_the_hub_codes_come_from_the_local_cli(monkeypatch):
                         lambda argv, **kw: subprocess.CompletedProcess(argv, 1, b"", b"sudo: a password is required"))
     with pytest.raises(RuntimeError, match="local hub"):
         d.local_enroll_code("web1", 15)
+
+
+def test_enrolled_hosts_become_targets():
+    d = load_deploy()
+    t = d.enrolled_targets([{"name": "localhost", "ip": "127.0.0.1"},        # name resolves to it: by name
+                            {"name": "web-01", "ip": "192.0.2.7"},           # no such name here: by address
+                            {"name": "never", "ip": ""},                     # never reported: skipped
+                            {"name": "bad name;rm", "ip": "192.0.2.8"}], user="admin")
+    assert [(h["spec"], h["host"], h["user"]) for h in t] == [("localhost", "localhost", "admin"),
+                                                              ("web-01", "192.0.2.7", "admin")]
+
+
+def test_upgrade_without_hosts_uses_the_enrolled_list(monkeypatch, capsys):
+    d = load_deploy()
+    seen = []
+    monkeypatch.setattr(d, "load_deploy_env", lambda: None)
+    monkeypatch.setattr(d, "on_hub", lambda: False)
+    monkeypatch.setattr(d, "enrolled_hosts", lambda args: [{"name": "web-01", "ip": "192.0.2.7"},
+                                                           {"name": "db-01", "ip": "192.0.2.8"}])
+    monkeypatch.setattr(d, "simple_one", lambda h, c, a: seen.append(h["host"]) or True)
+    assert d.main(["status"]) == 0
+    assert sorted(seen) == ["192.0.2.7", "192.0.2.8"]
+    assert "2 enrolled host(s) from the hub (no host given: all of them)" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="new hosts"):
+        d.main(["install", "--enrolled"])
+    with pytest.raises(SystemExit, match="no hosts given"):
+        d.main(["uninstall"])                                    # never "everything" by default

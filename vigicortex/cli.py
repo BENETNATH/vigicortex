@@ -36,6 +36,25 @@ def _has_admin(s) -> bool:
         return bool(c.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND disabled=0").fetchone()[0])
 
 
+def cmd_hosts(a) -> int:
+    """Enrolled hosts (not revoked): name, address seen by the hub, last report. --json for tools
+    (vc-deploy --enrolled)."""
+    s = _settings()
+    dbm.init(s.db_path)
+    with dbm.reader(s.db_path) as c:
+        rows = [dict(r) for r in c.execute(
+            "SELECT name, last_ip AS ip, last_seen FROM hosts WHERE status='active' ORDER BY name")]
+    if a.json:
+        print(json.dumps(rows))
+        return 0
+    for r in rows:
+        seen = time.strftime("%Y-%m-%d %H:%M", time.localtime(r["last_seen"])) if r["last_seen"] else "never"
+        print("%-32s %-40s last report %s" % (r["name"], r["ip"] or "-", seen))
+    if not rows:
+        print("no enrolled host")
+    return 0
+
+
 def cmd_has_admin(a) -> int:
     """Exit 0 when an enabled admin account exists (install-hub.sh asks for a password otherwise)."""
     return 0 if _has_admin(_settings()) else 1
@@ -310,6 +329,9 @@ def main(argv=None) -> int:
     se.add_argument("--ttl", type=int, default=15, help="minutes")
     se.set_defaults(fn=cmd_enroll_code)
     sub.add_parser("has-admin", help="exit 0 if an enabled admin account exists").set_defaults(fn=cmd_has_admin)
+    sh = sub.add_parser("hosts", help="enrolled hosts with the address the hub sees")
+    sh.add_argument("--json", action="store_true")
+    sh.set_defaults(fn=cmd_hosts)
     sub.add_parser("serve").set_defaults(fn=cmd_serve)
     sub.add_parser("feeds-sync").set_defaults(fn=cmd_feeds)
     sub.add_parser("cycle").set_defaults(fn=cmd_cycle)

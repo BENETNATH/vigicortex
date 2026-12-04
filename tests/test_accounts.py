@@ -357,3 +357,13 @@ def test_admin_resets_2fa(s):
     assert a.patch("/api/v1/users/otto", json={"reset_2fa": True}, headers=CSRF).json() == {"ok": True}
     assert o.get("/api/v1/me").status_code == 401                         # signed out
     assert login(TestClient(app_admin.create_app(s)), "otto").headers["location"] == "/"
+
+
+def test_cli_hosts_lists_enrolled_hosts(s, capsys):
+    from vigicortex import cli
+    with dbm.session(s.db_path) as c:
+        c.execute("INSERT INTO hosts(name, machine_hash, token_hash, created_at, status, last_ip, last_seen) "
+                  "VALUES('web-01','m1','h1',1,'active','192.0.2.7',2), ('old','m2','h2',1,'revoked','192.0.2.9',2)")
+    assert cli.main(["hosts", "--json"]) == 0
+    import json
+    assert json.loads(capsys.readouterr().out) == [{"name": "web-01", "ip": "192.0.2.7", "last_seen": 2}]

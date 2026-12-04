@@ -70,7 +70,11 @@ hub asks for them).
   for the TLS address and name, `hub.env` for the data directory); configuration and data are
   kept, the database schema is migrated, the service restarted and checked. Nothing new: it says
   so and stops (`--force` re-installs anyway). Other options pass through (`--dry-run`).
-* Clients: `client/vc-deploy upgrade --hosts-file hosts.txt --ask-pass`, or with the restricted
+* Clients: `client/vc-deploy upgrade --ask-pass` on the hub: with no host given, `upgrade`,
+  `check`, `status` and `run` target every host enrolled in the hub (`--enrolled`; name if it
+  resolves to the address the hub sees, else that address; `--user` for the SSH user). Off the
+  hub it reads the same list from the API (`VC_ADMIN_URL`, `VC_ADMIN_TOKEN`). A hosts file is only
+  needed to install new machines. Or with the restricted
   key `client/vc-deploy upgrade --hosts-file hosts.txt --restricted` (signed).
 
 ## E-mail notifications
