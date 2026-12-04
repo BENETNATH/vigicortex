@@ -14,7 +14,7 @@
 <tbody>
 {% for h in hosts %}
 <tr>
-  <td><a href="/hosts/{{ h.name }}"><strong>{{ h.name }}</strong></a></td>
+  <td><a href="/hosts/{{ h.name }}"><strong>{{ h.name }}</strong></a><br><small title="address the hub received the last report from">{{ h.ip or '-' }}</small></td>
   <td><span class="dot {{ h.state }}"></span> {{ h.state }}{% if h.reboot %} <span class="tag">reboot</span>{% endif %}</td>
   <td>{{ h.os }}<br><small>{{ h.kernel }}</small></td>
   <td>{% for s in ['critical','high','medium','low'] %}{% if h.findings.get(s) %}<span class="pill sev-{{ s }}">{{ h.findings[s] }}</span> {% endif %}{% endfor %}{% if not h.findings %}<small>none</small>{% endif %}</td>

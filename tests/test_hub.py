@@ -364,3 +364,12 @@ def test_ntfy_half_configured_is_reported(settings):
     assert any("no topic" in m for m in notify.config_problems(s))
     s = replace(settings, ntfy_url="https://ntfy.sh/mytopic123", ntfy_token="tk_abc")
     assert not [m for m in notify.config_problems(s) if "NTFY" in m]
+
+
+def test_fleet_shows_the_address_seen_by_the_hub(hub):
+    enroll(hub, "vm1", bash("4.2-1"))
+    with dbm.session(hub.db_path) as c:
+        c.execute("UPDATE hosts SET last_ip='192.0.2.33' WHERE name='vm1'")
+    c = TestClient(app_admin.create_app(hub))
+    assert c.get("/api/v1/hosts", headers=basic()).json()["hosts"][0]["ip"] == "192.0.2.33"
+    assert "192.0.2.33" in c.get("/", headers=basic()).text

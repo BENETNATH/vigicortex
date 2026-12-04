@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import time
+import urllib.parse
 
 from . import config, db as dbm, security
 from .security import hash_secret, new_enroll_code, new_token, normalize_code
@@ -130,6 +131,9 @@ def cmd_check(a) -> int:
     server.check_transport(s)
     print("data dir      :", s.data_dir)
     print("public url    :", s.public_url or "(unset: alert links and enrollment hints disabled)")
+    if urllib.parse.urlsplit(s.public_url).hostname in ("127.0.0.1", "::1", "localhost"):
+        print("note          : alert links point to %s: they open only through the SSH tunnel. Set "
+              "VC_PUBLIC_URL to the portal address you use (e.g. your HAProxy name)" % s.public_url)
     print("operator      :", "set" if (s.operator_password_hash or s.operator_file.exists()) else "NOT SET")
     print("notifications :", ", ".join(notify.channels(s)) or "none")
     if "email" in notify.channels(s):

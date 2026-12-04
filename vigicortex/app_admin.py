@@ -665,7 +665,7 @@ def _fleet(c, settings) -> list[dict]:
         s = st.get(h["id"])
         disks = json.loads(s["disks"]) if s else []
         metrics = json.loads(s["metrics"]) if s else {}
-        out.append({"name": h["name"], "state": state, "last_seen": h["last_seen"],
+        out.append({"name": h["name"], "ip": h["last_ip"], "state": state, "last_seen": h["last_seen"],
                     "os": h["os_pretty"] or f"{h['os_id']} {h['os_version']}".strip(), "kernel": h["kernel"],
                     "reboot": bool(h["reboot_required"]), "findings": sev.get(h["id"], {}),
                     "pending_updates": pend.get(h["id"], 0), "disk_max": max((d["used_pct"] for d in disks), default=None),
