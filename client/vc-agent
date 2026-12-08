@@ -1070,8 +1070,9 @@ class Hub:
                                                                  os.environ.get("VC_ALLOW_INSECURE_HTTP") == "1")):
             raise ValueError("hub URL must be https:// (plain http only for loopback)")
         self.url = url.rstrip("/")
-        self.ctx = ssl.create_default_context(cafile=ca) if ca and os.path.exists(ca) \
-            else ssl.create_default_context()
+        if ca and not os.path.exists(ca):
+            raise ValueError("pinned CA file %s is missing (no fall-back to system CAs)" % ca)
+        self.ctx = ssl.create_default_context(cafile=ca) if ca else ssl.create_default_context()
 
     def get(self, path: str, timeout: int = 15) -> dict:
         req = urllib.request.Request(self.url + path, headers={"User-Agent": "vc-agent/" + VERSION})

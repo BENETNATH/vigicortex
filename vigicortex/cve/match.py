@@ -274,6 +274,5 @@ def match_ubuntu(scan: dict, oval, codename: str) -> list[dict]:
     return vulns
 
 
-ACTIONABLE = ("update-available",)
 # Buckets that mean "vulnerable and no apt fix available right now".
 OPEN_NO_FIX = ("unfixed", "debian-wont-fix", "unfixable-release", "undetermined")

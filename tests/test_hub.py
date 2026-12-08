@@ -96,6 +96,17 @@ def test_token_scopes(hub):
     assert c.get("/api/v1/status", headers={"Authorization": "Bearer vca_bogus"}).status_code == 401
 
 
+def test_digest_posting_is_rate_limited(hub):
+    """Same hourly cap as /api/v1/agent/notify: a compromised agent token cannot flood the channels."""
+    c = TestClient(app_admin.create_app(hub))
+    agent = mk_token(hub, "agent")
+    body = {"title": "t", "body": "b"}
+    for _ in range(hub.agent_max_messages_per_hour):
+        assert c.post("/api/v1/digests", json=body, headers=agent).status_code == 200
+    r = c.post("/api/v1/digests", json=body, headers=agent)
+    assert r.status_code == 429 and "last hour" in r.text
+
+
 def test_agent_scope_cannot_change_findings(hub):
     """'LLM adds, never gates': an agent token may annotate a finding but never ack/mute/resolve it."""
     enroll(hub, "vm1", bash("4.2-1"))

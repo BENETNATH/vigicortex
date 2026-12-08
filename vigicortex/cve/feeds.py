@@ -198,10 +198,6 @@ def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
-def _kids(el, name: str):
-    return [c for c in el if _local(c.tag) == name]
-
-
 def parse_oval(open_stream: Callable[[], object], codename: str) -> Iterator[tuple]:
     """Two streaming passes over an OVAL file -> (pkg, cve, codename, sec, sev).
 
@@ -363,17 +359,16 @@ def _set_etag(db_path, name: str, etag: str | None) -> None:
                   "SET value=excluded.value", (f"etag:{name}", etag))
 
 
-def sync_debian(db_path, url: str, suites: tuple[str, ...], fetch=download, tmp_root: str | None = None) -> dict:
-    name = "debian-st"
+def _sync_feed(db_path, name: str, url: str, filename: str, max_bytes: int, load, fetch=download,
+               tmp_root: str | None = None) -> dict:
     tmpdir = tempfile.mkdtemp(prefix="vc-feed-", dir=tmp_root)
     try:
-        dest = os.path.join(tmpdir, "st.json")
-        r = fetch(url, dest, MAX_ST_BYTES, _etag(db_path, name))
+        dest = os.path.join(tmpdir, filename)
+        r = fetch(url, dest, max_bytes, _etag(db_path, name))
         if r.get("status") == "not-modified":
             _meta(db_path, name, True, "not modified")
             return {"feed": name, "status": "not-modified"}
-        with open(dest, "r", encoding="utf-8") as fp:
-            rows = load_debian_st(db_path, fp, suites)
+        rows = load(db_path, dest)
         _set_etag(db_path, name, r.get("etag"))
         _meta(db_path, name, True, f"{rows} rows")
         return {"feed": name, "status": "refreshed", "rows": rows}
@@ -384,25 +379,19 @@ def sync_debian(db_path, url: str, suites: tuple[str, ...], fetch=download, tmp_
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def sync_debian(db_path, url: str, suites: tuple[str, ...], fetch=download, tmp_root: str | None = None) -> dict:
+    def load(db, dest):
+        with open(dest, "r", encoding="utf-8") as fp:
+            return load_debian_st(db, fp, suites)
+    return _sync_feed(db_path, "debian-st", url, "st.json", MAX_ST_BYTES, load, fetch, tmp_root)
+
+
 def sync_ubuntu(db_path, base: str, codename: str, fetch=download, tmp_root: str | None = None) -> dict:
-    name = f"ubuntu-{codename}"
-    url = f"{base.rstrip('/')}/com.ubuntu.{codename}.usn.oval.xml.bz2"
-    tmpdir = tempfile.mkdtemp(prefix="vc-feed-", dir=tmp_root)
-    try:
-        dest = os.path.join(tmpdir, "oval.xml.bz2")
-        r = fetch(url, dest, MAX_OVAL_BYTES, _etag(db_path, name))
-        if r.get("status") == "not-modified":
-            _meta(db_path, name, True, "not modified")
-            return {"feed": name, "status": "not-modified"}
-        rows = load_oval(db_path, lambda: bz2.open(dest, "rb"), codename)
-        _set_etag(db_path, name, r.get("etag"))
-        _meta(db_path, name, True, f"{rows} rows")
-        return {"feed": name, "status": "refreshed", "rows": rows}
-    except Exception as e:  # noqa: BLE001
-        _meta(db_path, name, False, str(e))
-        return {"feed": name, "status": "error", "error": str(e)}
-    finally:
-        shutil.rmtree(tmpdir, ignore_errors=True)
+    def load(db, dest):
+        return load_oval(db, lambda: bz2.open(dest, "rb"), codename)
+    return _sync_feed(db_path, f"ubuntu-{codename}",
+                      f"{base.rstrip('/')}/com.ubuntu.{codename}.usn.oval.xml.bz2",
+                      "oval.xml.bz2", MAX_OVAL_BYTES, load, fetch, tmp_root)
 
 
 MIN_FEED_FREE_BYTES = 512 * 1024 * 1024   # download + staging tables + swap need room; refuse early otherwise

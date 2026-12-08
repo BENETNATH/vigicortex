@@ -7,10 +7,8 @@ pushed (<= 15 min old) and the vulnerability feeds.
 from __future__ import annotations
 
 import re
-import sqlite3
-import time
 
-from .match import (OPEN_NO_FIX, DictSt, _major_minor, _vuln, build_scan,
+from .match import (OPEN_NO_FIX, _major_minor, build_scan,
                     classify_release, match_debian, match_ubuntu)
 from .versions import vercmp
 

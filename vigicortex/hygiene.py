@@ -9,7 +9,6 @@ import shutil
 import sqlite3
 import time
 from datetime import datetime, timezone
-from pathlib import Path
 
 from . import db as dbm, findings as fnd, notify
 

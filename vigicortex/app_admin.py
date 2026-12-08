@@ -23,11 +23,11 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from . import __version__, accounts, agent_alerts, db as dbm, digest as digestm, findings as fnd, notify, analysis
+from . import __version__, accounts, agent_alerts, db as dbm, findings as fnd, notify, analysis
 from .cve import store
 from .config import Settings
 from .security import (ip_allowed, Lockout, clean_text, hash_secret, new_enroll_code, new_token,
-                       normalize_code, parse_basic, parse_bearer, verify_password, eq)
+                       normalize_code, parse_basic, parse_bearer)
 from .web_common import BodyTooLarge, add_security_headers, client_ip, json_error, read_body
 
 log = logging.getLogger("vigicortex.admin")
@@ -487,12 +487,17 @@ def create_app(settings: Settings) -> FastAPI:
         b = await body(request, DigestIn)
 
         def run(c):
+            recent = c.execute("SELECT COUNT(*) FROM digests WHERE ts>?", (time.time() - 3600,)).fetchone()[0]
+            if recent >= settings.agent_max_messages_per_hour:
+                return None                                    # same hourly cap as /api/v1/agent/notify
             did = c.execute("INSERT INTO digests(ts, kind, title, body, author) VALUES(?,?,?,?,?)",
                             (time.time(), b.kind, clean_text(b.title, 200), clean_text(b.body, 20000, True),
                              p.actor)).lastrowid
             dbm.audit(c, p.actor, "digest-posted", str(did))
             return did
         did = await wr(run)
+        if did is None:
+            return json_error(429, "too many digests in the last hour")
         sent = []
         if b.notify:
             sent = await run_in_threadpool(notify.deliver, settings, clean_text(b.title, 120),

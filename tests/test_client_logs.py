@@ -497,6 +497,33 @@ def test_run_survives_unwritable_state(agent, monkeypatch, tmp_path):
     assert agent.cmd_run(argparse.Namespace(dry_run=False, full=False)) == 1     # no traceback
 
 
+def test_run_fails_explicitly_when_the_pinned_ca_file_is_missing(agent, tmp_path, monkeypatch, capsys):
+    """A configured CA absent at runtime is fatal: never a silent fall-back to the system store."""
+    seen = []
+    monkeypatch.setattr(agent.ssl, "create_default_context",
+                        lambda *a, **k: seen.append(k.get("cafile")) or "ctx")
+    conf = "[hub]\nurl=https://hub.example.org\nca=%s\n[collect]\njournal=off\ndocker=off\nsyslog_files=off\n"
+    monkeypatch.setattr(agent, "collect_packages", lambda: [])
+    posted = []
+    monkeypatch.setattr(agent.Hub, "post", lambda *a, **k: posted.append(a) or {"ok": True})
+    import argparse
+    with open(agent.TOKEN_PATH, "w") as f:
+        f.write("vct_" + "A" * 30)
+    missing = tmp_path / "gone.pem"
+    with open(agent.CONF_PATH, "w") as f:
+        f.write(conf % missing)
+    assert agent.cmd_run(argparse.Namespace(dry_run=False, full=False)) == 1
+    assert posted == [] and seen == []                        # fatal before any context or connection
+    err = capsys.readouterr().err
+    assert str(missing) in err and "missing" in err           # the command names the absent file
+    ca = tmp_path / "ca.pem"                                  # present -> works, pin honoured
+    ca.write_text("x")
+    with open(agent.CONF_PATH, "w") as f:
+        f.write(conf % ca)
+    assert agent.cmd_run(argparse.Namespace(dry_run=False, full=False)) == 0
+    assert posted and seen == [str(ca)]
+
+
 # ---------------------------------------------------------------- preflight and transactional install
 
 def pf_args(**kw):
@@ -717,6 +744,7 @@ def test_logs_add_spec_warns_when_the_agent_cannot_read(agent, tmp_path, capsys,
 
 
 def test_install_with_a_code_on_an_enrolled_machine_changes_nothing(agent, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(agent.os, "geteuid", lambda: 0)
     tok = tmp_path / "token"
     tok.write_text("vct_x")
     monkeypatch.setattr(agent, "TOKEN_PATH", str(tok))
