@@ -271,7 +271,9 @@ lists them all.
 * `--parallel N` (default 4), `--dry-run`, `--verbose`.
 * Docker: the agent scans containers when it can read the Docker socket. Either
   `--docker` (adds the agent user to the `docker` group: **root-equivalent**, flagged on the hub)
-  or, better, a read-only socket proxy and `--docker-endpoint http://127.0.0.1:2375`.
+  or, better, a read-only socket proxy and `--docker-endpoint http://127.0.0.1:2375`. The
+  repository also ships a ready-made one: `vc-agent install --docker-proxy` on the machine
+  itself (see below).
 * Custom log sources at install time: `--log name:type:value[:regex]` (see below).
 
 Other modes, same host list:
@@ -310,7 +312,7 @@ need adjusting.
 ```bash
 sudo python3 vc-agent preflight --hub https://hub.example.org [--ca-file ca.pem]   # optional, changes nothing
 sudo python3 vc-agent install --hub https://hub.example.org --code VC-XXXX-XXXX-XXXX-XXXX \
-     [--ca-file ca.pem] [--docker | --docker-endpoint http://127.0.0.1:2375] [--log ...]
+     [--ca-file ca.pem] [--docker | --docker-endpoint http://127.0.0.1:2375 | --docker-proxy] [--log ...]
 ```
 
 `install` always runs the same preflight first. Exit codes: `0` installed and first report
@@ -330,6 +332,7 @@ What gets installed on a client:
 | `/var/lib/vigicortex-agent/state.json` | cursors and last status (0600) |
 | `vigicortex-agent.service` / `.timer` | every 15 min ± 2 min, hardened sandbox, 64 MB / 25 % CPU caps |
 | user `vigicortex` | no shell, groups `adm` + `systemd-journal` (+ `docker` only if asked) |
+| `vigicortex-docker-proxy.service`, user `vc-docker-proxy` | only with `--docker-proxy`: the read-only collect proxy (`/usr/local/lib/vigicortex/vc-docker-proxy`, loopback :23755), the sole member of the `docker` group |
 
 ## Log sources
 
@@ -341,7 +344,13 @@ Each client collects, with no configuration:
 2. **All Docker containers.** Every container the daemon knows (running or stopped) is listed;
    its state, health and restart count are reported, and its new log lines since the last run are
    read. Containers using the `journald` log driver are read through the journal and labelled
-   `docker:<name>`. Exclude noisy ones with `exclude_containers = name-glob, ...`.
+   `docker:<name>`. Exclude noisy ones with `exclude_containers = name-glob, ...`. The agent
+   never joins the `docker` group (root-equivalent): it reads containers through a read-only
+   HTTP proxy on loopback — `sudo vc-agent install --docker-proxy` installs the built-in one
+   (its own system user `vc-docker-proxy`, the group's sole member, GET only on a fixed
+   allow-list, listens on `127.0.0.1:23755`), or `--docker-endpoint http://127.0.0.1:PORT`
+   points at any other read-only socket proxy. Docker running rootless has no standard socket
+   to relay: use the journald log driver for containers instead.
 3. **Custom sources** for applications running as services or writing their own files, declared
    on the client in `/etc/vigicortex/agent.conf`:
 
@@ -391,7 +400,7 @@ Collector settings (`[collect]` section):
 |---|---|---|
 | `journal` | `auto` | `off` to ignore the journal |
 | `syslog_files` | `auto` | `on` to read `/var/log/*` files even with a journal, `off` never |
-| `docker` | `auto` | `off`, a socket path, or `http://127.0.0.1:PORT` (loopback socket proxy only) |
+| `docker` | `auto` | `off`, a socket path, or `http://127.0.0.1:PORT` (loopback read-only proxy only; `--docker-proxy` installs the built-in one on 23755) |
 | `exclude_containers` | | comma-separated name globs |
 | `max_lines` | `100000` | lines read per run per source family; beyond, the agent skips to the newest lines (and says so) rather than falling behind |
 | `ports` | `on` | report listening ports |

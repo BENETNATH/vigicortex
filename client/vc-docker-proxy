@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""VigiCortex Docker collect proxy: one file, Python standard library only (>= 3.8).
+
+The VigiCortex agent runs unprivileged and deliberately never joins the docker group
+(root-equivalent), so it cannot read /var/run/docker.sock. This proxy is the alternative: it
+listens on 127.0.0.1 only (default port 23755) and relays GET requests on a fixed allow-list —
+the exact paths the agent issues — to the daemon socket, passing the daemon's answers through
+untouched (same 8 MiB bound, same 20 s timeout). Read-only by construction: any other method
+is refused with 405, any other path with 403.
+
+No authentication, by design: loopback only. It runs as its own system user (vc-docker-proxy),
+the sole member of the docker group — that user carries the risk, never the agent. Installed
+by `vc-agent install --docker-proxy` as vigicortex-docker-proxy.service; removed by
+`vc-agent uninstall`.
+
+Usage: python3 vc-docker-proxy [--port PORT] [--socket PATH]
+"""
+import argparse
+import functools
+import http.client
+import http.server
+import json
+import re
+import socket
+import sys
+
+VERSION = "1.0.0"
+
+DEFAULT_PORT = 23755
+DEFAULT_SOCKET = "/var/run/docker.sock"
+MAX_BODY = 8 * 1024 * 1024     # the same bound the agent's DockerAPI.get applies
+TIMEOUT = 20                   # the same timeout the agent's docker client uses
+
+# Copy of vc-agent's DOCKER_ALLOWED (tests/test_docker_proxy.py asserts the two are equal):
+# the exact paths the agent issues and nothing else. /_ping is in the agent's allow-list;
+# /info is not (the agent never asks for it).
+DOCKER_ALLOWED = re.compile(r"^/(v[0-9.]+/)?(_ping|containers/json|containers/[0-9a-f]{12,64}/(json|logs))$")
+
+
+def log(msg):
+    sys.stderr.write("vc-docker-proxy: %s\n" % msg)
+
+
+class _UnixConn(http.client.HTTPConnection):
+    """An http.client connection over a unix socket (the agent uses the same trick)."""
+
+    def __init__(self, path, timeout):
+        super().__init__("localhost", timeout=timeout)
+        self._path = path
+
+    def connect(self):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(self.timeout)
+        s.connect(self._path)
+        self.sock = s
+
+
+class ProxyHandler(http.server.BaseHTTPRequestHandler):
+    """Relays GET on the allow-list to the daemon socket; refuses everything else."""
+
+    server_version = "vc-docker-proxy/" + VERSION
+    timeout = TIMEOUT              # an idle or slow client is dropped after 20 s
+
+    def __init__(self, *args, **kwargs):
+        self.socket_path = kwargs.pop("socket_path", DEFAULT_SOCKET)
+        super().__init__(*args, **kwargs)
+
+    def __getattr__(self, name):
+        # Any method that is not GET (POST, DELETE, PATCH, HEAD, ...) is refused with 405;
+        # BaseHTTPRequestHandler would answer 501 for the methods it does not know.
+        if name.startswith("do_"):
+            return self._not_allowed
+        raise AttributeError(name)
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if not DOCKER_ALLOWED.match(path):
+            self._refuse(403, "path not allowed (read-only allow-list): %s" % path[:120])
+            return
+        conn = _UnixConn(self.socket_path, TIMEOUT)
+        try:
+            conn.request("GET", self.path, headers={"Host": "docker"})
+            r = conn.getresponse()
+            body, headers, status = r.read(MAX_BODY + 1), r.getheaders(), r.status
+        except (OSError, http.client.HTTPException) as e:
+            self._refuse(502, "docker daemon unreachable at %s: %s" % (self.socket_path, e))
+            return
+        finally:
+            conn.close()
+        # Passed through as-is: the daemon's status and headers (hop-by-hop ones, the date and
+        # the length — recomputed — are dropped). A chunked logs stream is de-chunked here and
+        # re-sent with Content-Length; the body bytes are untouched. Beyond MAX_BODY the answer
+        # is truncated exactly where the agent itself would truncate it.
+        if len(body) > MAX_BODY:
+            body = body[:MAX_BODY]
+        self.send_response(status)
+        for k, v in headers:
+            if k.lower() not in ("transfer-encoding", "connection", "keep-alive", "content-length",
+                                 "date", "server", "upgrade"):
+                self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except OSError:
+            pass                  # the client went away mid-answer
+
+    def _not_allowed(self):
+        self._refuse(405, "read-only proxy: GET only")
+
+    def _refuse(self, code, message):
+        body = json.dumps({"message": message}).encode()      # the daemon's own error shape
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        if code == 405:
+            self.send_header("Allow", "GET")
+        self.end_headers()
+        if self.command == "HEAD":                       # a HEAD answer carries headers only (RFC 9110)
+            return
+        try:
+            self.wfile.write(body)
+        except OSError:
+            pass
+
+    def log_message(self, fmt, *args):
+        # Minimal syslog-like line (journalctl -u vigicortex-docker-proxy), truncated:
+        # the request line is client-controlled text.
+        log((fmt % args)[:200])
+
+
+class ProxyServer(http.server.ThreadingHTTPServer):
+    daemon_threads = True         # a stuck client must never block a restart
+
+
+def make_server(port: int, socket_path: str) -> ProxyServer:
+    handler = functools.partial(ProxyHandler, socket_path=socket_path)
+    return ProxyServer(("127.0.0.1", port), handler)          # loopback only, by design
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="vc-docker-proxy", description=__doc__.split("\n")[0])
+    ap.add_argument("--port", type=int, default=DEFAULT_PORT,
+                    help="listen port on 127.0.0.1 (default %(default)s)")
+    ap.add_argument("--socket", default=DEFAULT_SOCKET, help="daemon socket to relay to (default %(default)s)")
+    args = ap.parse_args(argv)
+    try:
+        srv = make_server(args.port, args.socket)
+    except OSError as e:
+        log("cannot listen on 127.0.0.1:%d: %s" % (args.port, e))
+        log("is another service already using that port?")
+        return 2                      # fail-safe: systemd shows this in the journal, nothing half-runs
+    log("listening on 127.0.0.1:%d, relaying GET to %s" % (args.port, args.socket))
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -44,6 +44,10 @@ INSTALL_DIR = "/usr/local/lib/vigicortex"
 INSTALL_PATH = INSTALL_DIR + "/vc-agent"
 BIN_LINK = "/usr/local/bin/vc-agent"
 SERVICE_USER = "vigicortex"
+PROXY_USER = "vc-docker-proxy"           # the collect proxy's own user: the ONLY docker-group member
+PROXY_PORT = 23755                       # where the collect proxy listens (loopback only)
+PROXY_UNIT_NAME = "vigicortex-docker-proxy.service"
+DOCKER_SOCKET = "/var/run/docker.sock"   # the standard rootful daemon socket
 UNIT_DIR = "/etc/systemd/system"
 CONF_PATH = os.path.join(ETC, "agent.conf")
 TOKEN_PATH = os.path.join(ETC, "token")
@@ -797,7 +801,7 @@ def docker_target(setting: str) -> str:
     if setting == "off":
         return ""
     if setting == "auto":
-        return "/var/run/docker.sock" if os.path.exists("/var/run/docker.sock") else ""
+        return DOCKER_SOCKET if os.path.exists(DOCKER_SOCKET) else ""
     return setting
 
 
@@ -1391,6 +1395,47 @@ Persistent=true
 WantedBy=timers.target
 """
 
+# The read-only Docker collect proxy (client/vc-docker-proxy), hardened like the agent's unit.
+# It runs as PROXY_USER — the sole member of the docker group — so the root-equivalent risk of
+# that group stays on the proxy and never reaches the agent.
+PROXY_SERVICE_UNIT = """[Unit]
+Description=VigiCortex Docker collect proxy (loopback-only, read-only GET allow-list)
+After=docker.service docker.socket
+
+[Service]
+User={user}
+ExecStart=/usr/bin/python3 {path} --port {port}
+Restart=always
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+MemoryMax=32M
+CPUQuota=10%
+TasksMax=32
+TimeoutStartSec=60
+"""
+
 
 def sh(argv: list, dry: bool, check: bool = True) -> int:
     print("+ " + " ".join(argv))
@@ -1498,6 +1543,22 @@ def preflight(args, need_root: bool = True) -> list:
             add("fail", "docker endpoint: %s" % e)
     if getattr(args, "docker", False):
         add("warn", "--docker: the agent user joins the 'docker' group, which is root-equivalent")
+    if getattr(args, "docker_proxy", False):
+        # the proxy relays the standard daemon socket; checked here so a refusal never wastes
+        # an enrollment code (rootless first: on a rootless host the socket is absent by design)
+        kind = _dockerd_running()
+        if kind == "rootless":
+            add("fail", "--docker-proxy: Docker runs rootless; there is no standard socket to relay — "
+                        "collect container logs with the journald log driver instead")
+        elif not os.path.exists(DOCKER_SOCKET):
+            add("fail", "--docker-proxy: no standard Docker daemon detected (%s is missing)" % DOCKER_SOCKET)
+        elif not _port_free(PROXY_PORT) and not _unit_active(PROXY_UNIT_NAME):
+            add("fail", "--docker-proxy: 127.0.0.1:%d is already in use by another service" % PROXY_PORT)
+        else:
+            add("ok", "--docker-proxy: standard daemon at %s; the read-only collect proxy will serve "
+                      "127.0.0.1:%d" % (DOCKER_SOCKET, PROXY_PORT))
+        if ep:
+            add("warn", "--docker-endpoint wins over --docker-proxy: the agent will use the endpoint you gave")
     # the hub, exactly as the agent will reach it
     url, ca = getattr(args, "hub", None) or "", getattr(args, "ca_file", None) or ""
     if not url:
@@ -1562,6 +1623,10 @@ def cmd_install(args) -> int:
             return 3
     if dry:
         print("+ create user %s, groups adm,systemd-journal%s" % (SERVICE_USER, ",docker" if args.docker else ""))
+        if args.docker_proxy:
+            print("+ install the collect proxy: user %s (group docker), program %s, unit %s on 127.0.0.1:%d%s"
+                  % (PROXY_USER, os.path.join(INSTALL_DIR, "vc-docker-proxy"), PROXY_UNIT_NAME, PROXY_PORT,
+                     "" if args.docker_endpoint else ", [collect] docker = http://127.0.0.1:%d" % PROXY_PORT))
         print("+ install %s -> %s (root:root 0755), symlink %s" % (os.path.abspath(sys.argv[0]), INSTALL_PATH, BIN_LINK))
         print("+ write %s (0640 root:%s)%s" % (CONF_PATH, SERVICE_USER, ", " + CA_PATH if args.ca_file else ""))
         print("+ enroll with %s as %s, write %s" % (args.hub, hostname(), TOKEN_PATH))
@@ -1607,6 +1672,8 @@ def cmd_install(args) -> int:
             cp["hub"]["ca"] = CA_PATH
         if args.docker_endpoint:
             cp["collect"]["docker"] = args.docker_endpoint
+        elif args.docker_proxy:
+            cp["collect"]["docker"] = "http://127.0.0.1:%d" % PROXY_PORT
         for spec in args.log or []:
             _apply_log_spec(cp, spec)
         _write_conf(cp)
@@ -1616,6 +1683,8 @@ def cmd_install(args) -> int:
         for name, text in (("vigicortex-agent.service", SERVICE_UNIT.format(user=SERVICE_USER, path=INSTALL_PATH)),
                            ("vigicortex-agent.timer", TIMER_UNIT)):
             _write_secret(os.path.join(UNIT_DIR, name), text, 0o644, 0, 0)
+        if args.docker_proxy:
+            _install_docker_proxy()      # before enrollment: a failure here leaves the code unused
     except (OSError, KeyError, SystemExit) as e:
         log("local installation failed before enrollment: %s" % e)
         log("the enrollment code was NOT used; fix the problem, run `vc-agent uninstall`, then install again")
@@ -1717,6 +1786,47 @@ def _group_exists(name: str) -> bool:
         return False
 
 
+def _port_free(port: int) -> bool:
+    """True when nothing listens on 127.0.0.1:port (the collect proxy's port test)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(2)
+        return s.connect_ex(("127.0.0.1", port)) != 0
+
+
+def _unit_active(unit: str) -> bool:
+    try:
+        return subprocess.run(["systemctl", "is-active", "--quiet", unit],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _install_docker_proxy() -> None:
+    """The read-only collect proxy: its own system user — the sole member of the docker group,
+    so that risk stays on the proxy and never on the agent — program file, hardened unit,
+    enabled and started. Idempotent: every step is a no-op when already done."""
+    src = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "vc-docker-proxy")
+    if not os.path.isfile(src):
+        raise SystemExit("--docker-proxy: %s not found next to the agent; run the install from a "
+                         "checkout that carries client/vc-docker-proxy" % src)
+    if not _group_exists("docker"):
+        raise SystemExit("--docker-proxy: the 'docker' group does not exist on this host")
+    if not _user_exists(PROXY_USER):
+        sh(["useradd", "--system", "--no-create-home", "--home-dir", "/nonexistent",
+            "--shell", "/usr/sbin/nologin", PROXY_USER], False)
+    sh(["usermod", "-aG", "docker", PROXY_USER], False)
+    dst = os.path.join(INSTALL_DIR, "vc-docker-proxy")
+    os.makedirs(INSTALL_DIR, mode=0o755, exist_ok=True)
+    shutil.copyfile(src, dst + ".new")
+    os.chmod(dst + ".new", 0o755)
+    os.chown(dst + ".new", 0, 0)
+    os.replace(dst + ".new", dst)
+    _write_secret(os.path.join(UNIT_DIR, PROXY_UNIT_NAME),
+                  PROXY_SERVICE_UNIT.format(user=PROXY_USER, path=dst, port=PROXY_PORT), 0o644, 0, 0)
+    sh(["systemctl", "daemon-reload"], False)
+    sh(["systemctl", "enable", "--now", PROXY_UNIT_NAME], False)
+
+
 def grp_gid(user: str) -> int:
     return pwd.getpwnam(user).pw_gid
 
@@ -1738,8 +1848,9 @@ def cmd_uninstall(args) -> int:
         return 1
     sh(["systemctl", "disable", "--now", "vigicortex-agent.timer"], dry, check=False)
     sh(["systemctl", "stop", "vigicortex-agent.service"], dry, check=False)
-    for p in (UNIT_DIR + "/vigicortex-agent.service", UNIT_DIR + "/vigicortex-agent.timer", BIN_LINK,
-              "/etc/sudoers.d/vigicortex-deploy"):
+    sh(["systemctl", "disable", "--now", PROXY_UNIT_NAME], dry, check=False)
+    for p in (UNIT_DIR + "/vigicortex-agent.service", UNIT_DIR + "/vigicortex-agent.timer",
+              UNIT_DIR + "/" + PROXY_UNIT_NAME, BIN_LINK, "/etc/sudoers.d/vigicortex-deploy"):
         print("+ rm %s" % p)
         if not dry and os.path.lexists(p):
             os.unlink(p)
@@ -1763,6 +1874,7 @@ def cmd_uninstall(args) -> int:
         sh(["systemctl", "daemon-reload"], False, check=False)
     if args.purge_user:
         sh(["userdel", SERVICE_USER], dry, check=False)
+        sh(["userdel", PROXY_USER], dry, check=False)     # only exists when --docker-proxy was used
     print("Done. Remember to revoke this host in the hub (portal > host > revoke).")
     print("If you used `vc-deploy setup-key`, also delete the 'vc-deploy-helper' line from that user's "
           "~/.ssh/authorized_keys (it no longer works, but it is cleaner gone).")
@@ -1779,6 +1891,9 @@ def main(argv=None) -> int:
         p.add_argument("--ca-file", help="PEM CA to pin for the hub certificate")
         p.add_argument("--docker", action="store_true", help="add the agent user to the docker group (root-equivalent!)")
         p.add_argument("--docker-endpoint", help="e.g. http://127.0.0.1:2375 (read-only socket proxy)")
+        p.add_argument("--docker-proxy", action="store_true",
+                       help="install the read-only Docker collect proxy (loopback, GET allow-list) "
+                            "as its own user vc-docker-proxy")
         p.add_argument("--log", action="append", help="custom log source name:type:value[:match]")
         if name == "install":
             p.add_argument("--code", help="one-time enrollment code (or env VC_ENROLL_CODE)")

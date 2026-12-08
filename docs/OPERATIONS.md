@@ -144,7 +144,7 @@ sudo vc-agent logs test <source>        # what a custom log source produces
 | `HTTP 429` | rate limited (more than 30 reports/hour) |
 | `certificate verify failed` | pin the CA: `--ca-file` at install, or `[hub] ca = /etc/vigicortex/ca.pem` |
 | no system logs | agent user not in `adm` / `systemd-journal` (re-run install) |
-| Docker listed but no logs | `docker = off`, socket not readable, or container log driver `none` |
+| Docker listed but no logs | `docker = off`, no usable socket or proxy (with `--docker-proxy`: `systemctl status vigicortex-docker-proxy`), or container log driver `none` |
 | custom file not read | path under `/home` (hidden by the sandbox) or not readable by `vigicortex` |
 
 ## Tuning

@@ -158,6 +158,14 @@ pas lire les fichiers (il tourne sans privilège : donner l'accès avec `setfacl
 Ces sources restent configurées sur le client, par vous : le hub ne peut pas les modifier (sinon
 un hub piraté pourrait faire lire n'importe quel fichier aux agents).
 
+**Conteneurs Docker.** L'agent ne rejoint jamais le groupe `docker` (équivalent root). Il lit les
+conteneurs à travers un proxy HTTP en lecture seule sur 127.0.0.1 : `sudo vc-agent install
+--docker-proxy` (sur une machine déjà enrôlée : la même commande, sans `--code`) installe celui du
+dépôt — utilisateur dédié `vc-docker-proxy`, seul membre du groupe `docker`, GET uniquement sur une
+liste fixe de chemins, écoute sur `127.0.0.1:23755` — ; sinon `--docker-endpoint
+http://127.0.0.1:PORT` vers n'importe quel proxy existant. `vc-agent uninstall` le retire. Docker
+rootless : pas de socket standard à relayer, utilisez le driver journald pour les conteneurs.
+
 ## Mettre à jour les agents
 
 ```bash

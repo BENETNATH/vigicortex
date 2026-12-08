@@ -477,3 +477,10 @@ def test_enrollment_name_check_is_clear_and_tolerant(hub):
     # typed with capitals or as a full name: same machine
     assert ing.post("/api/v1/enroll", json={"code": code_for("DB-01.example.org"), "hostname": "db-01",
                                             "machine": "c" * 64}).status_code == 200
+
+
+def test_docs_page_has_the_collect_section(hub):
+    """Lot D: the Fleet banner of degraded hosts links to /help#collect; the section must exist."""
+    page = TestClient(app_admin.create_app(hub)).get("/help", headers=basic()).text
+    assert '<section class="doc" id="collect"' in page
+    assert "--docker-proxy" in page

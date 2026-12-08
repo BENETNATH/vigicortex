@@ -98,7 +98,11 @@ period (5 min critical, 15 min otherwise) is sent raw by the hub; agent messages
   filter, address families limited to UNIX/IPv4/IPv6, 64 MB memory and 25 % CPU caps.
 * It reads logs through the `adm` and `systemd-journal` groups. Docker access is opt-in: the
   `docker` group is root-equivalent and is reported as a hygiene finding; prefer a read-only
-  docker-socket-proxy on loopback. The agent itself only issues `GET` requests on an allow-list of
+  docker-socket-proxy on loopback — one ships with the agent: `vc-agent install --docker-proxy`
+  installs `vigicortex-docker-proxy.service`, loopback-only, GET only on a fixed allow-list,
+  running as its own system user `vc-docker-proxy`, the sole member of the `docker` group (that
+  user carries the risk, never the agent; the proxy has no authentication, by design). The agent
+  itself only issues `GET` requests on an allow-list of
   Docker API paths (`/containers/json`, `/containers/<id>/json`, `/containers/<id>/logs`).
 * The program file is root-owned and not writable by the agent; the agent checks this.
 

@@ -32,7 +32,7 @@ jobs:
         with:
           python-version: "3.8"
       - run: pip install pytest "pydantic>=2.6"
-      - run: pytest -q tests/test_client_logs.py tests/test_deploy.py tests/test_cleanup.py
+      - run: pytest -q tests/test_client_logs.py tests/test_deploy.py tests/test_cleanup.py tests/test_docker_proxy.py
 
   shell:
     runs-on: ubuntu-latest
