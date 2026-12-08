@@ -90,7 +90,7 @@ def cert_expiry(path: str) -> float | None:
     """notAfter of a PEM certificate as a UNIX time (stdlib only), None if unreadable."""
     import ssl
     try:
-        info = ssl._ssl._test_decode_cert(path)       # noqa: SLF001 — stable since Python 3.2
+        info = vars(ssl)["_ssl"]._test_decode_cert(path)   # API C privée, absente de typeshed
         return ssl.cert_time_to_seconds(info["notAfter"])
     except (OSError, ValueError, KeyError, AttributeError):
         return None

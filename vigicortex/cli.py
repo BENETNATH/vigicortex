@@ -121,11 +121,12 @@ def cmd_user(a) -> int:
     if a.action == "role" and not a.role:
         print("--role viewer|operator|admin is required", file=sys.stderr)
         return 2
-    pw = None
     if a.action in ("add", "passwd"):
         pw = _ask_password()
         if pw is None:
             return 2
+    else:
+        pw = ""  # jamais lu hors des branches add/passwd ci-dessous
     with dbm.session(s.db_path) as c:
         try:
             if a.action == "add":

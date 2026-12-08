@@ -107,7 +107,6 @@ def serve(s: Settings) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     dbm.init(s.db_path)
     ingest_srv = uvicorn.Server(_config(app_ingest.create_app(s), s.ingest_bind, s.ingest_port, s))
-    ingest_srv.install_signal_handlers = lambda: None   # the admin server owns SIGTERM/SIGINT
     admin_srv = uvicorn.Server(_config(app_admin.create_app(s), s.admin_bind, s.admin_port, s, admin_tls(s)))
     t = threading.Thread(target=lambda: asyncio.run(ingest_srv.serve()), daemon=True, name="ingest")
     t.start()

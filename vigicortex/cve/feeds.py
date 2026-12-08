@@ -20,7 +20,7 @@ import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
-from typing import Callable, Iterator
+from typing import IO, Callable, Iterator
 
 from .. import db as dbm
 
@@ -148,7 +148,7 @@ def iter_json_object_items(fp, chunk_size: int = 1 << 20) -> Iterator[tuple[str,
 
 
 # ------------------------------------------------------------ Debian tracker --
-def _st_rows(source: str, cves: dict, suites: tuple[str, ...]):
+def _st_rows(source: str, cves: object, suites: tuple[str, ...]):
     if not isinstance(cves, dict):
         return
     for cid, entry in cves.items():
@@ -198,7 +198,7 @@ def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
-def parse_oval(open_stream: Callable[[], object], codename: str) -> Iterator[tuple]:
+def parse_oval(open_stream: Callable[[], IO[bytes]], codename: str) -> Iterator[tuple]:
     """Two streaming passes over an OVAL file -> (pkg, cve, codename, sec, sev).
 
     Pass 1 collects the (small) lookup tables: tests, objects, states and
@@ -256,8 +256,9 @@ def parse_oval(open_stream: Callable[[], object], codename: str) -> Iterator[tup
         if not kind:
             return []
         if kind[0] == "names":
-            return [n for n in kind[1] if n]
-        return list(variables.get(kind[1], [])) if kind[1] else []
+            names = kind[1]
+            return [n for n in names if n] if isinstance(names, list) else []
+        return list(variables.get(kind[1], [])) if isinstance(kind[1], str) else []
 
     seen: set = set()
     with open_stream() as fh:
@@ -311,7 +312,7 @@ def parse_oval(open_stream: Callable[[], object], codename: str) -> Iterator[tup
             d.clear()
 
 
-def load_oval(db_path, open_stream: Callable[[], object], codename: str) -> int:
+def load_oval(db_path, open_stream: Callable[[], IO[bytes]], codename: str) -> int:
     conn = dbm.connect(db_path)
     try:
         conn.execute("CREATE TEMP TABLE stage_oval AS SELECT * FROM oval_entries WHERE 0")
