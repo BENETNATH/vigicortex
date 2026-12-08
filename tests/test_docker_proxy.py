@@ -1,13 +1,11 @@
-"""Lot D 2026-12-08: the read-only Docker collect proxy (client/vc-docker-proxy) and
-`vc-agent install --docker-proxy`. The proxy listens on loopback only and relays GET on the
-agent's exact allow-list to /var/run/docker.sock, as its own system user (the sole docker-group
-member); the agent itself never touches the socket."""
+"""The read-only Docker collect proxy (`vc-agent docker-proxy`) and `vc-agent install
+--docker-proxy`. The proxy listens on loopback only and relays GET on the agent's exact
+allow-list to /var/run/docker.sock, as its own system user (the sole docker-group member); the
+agent itself never touches the socket."""
 import argparse
 import contextlib
 import http.client
 import http.server
-import importlib.machinery
-import importlib.util
 import json
 import os
 import shutil
@@ -17,19 +15,8 @@ import struct
 import subprocess
 import tempfile
 import threading
-from pathlib import Path
 
 import pytest
-
-ROOT = Path(__file__).resolve().parent.parent
-
-
-def load_proxy():
-    loader = importlib.machinery.SourceFileLoader("vc_docker_proxy", str(ROOT / "client" / "vc-docker-proxy"))
-    spec = importlib.util.spec_from_loader("vc_docker_proxy", loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
 
 
 def frame(stream, text):
@@ -90,14 +77,14 @@ def short_dir():
 
 
 @pytest.fixture()
-def docker_proxy():
-    """The real proxy module, serving on an ephemeral loopback port in front of a fake docker.sock."""
-    mod = load_proxy()
+def docker_proxy(agent):
+    """The real proxy, serving on an ephemeral loopback port in front of a fake docker.sock."""
+    mod = agent
     with short_dir() as d:
         sock = os.path.join(d, "docker.sock")
         bodies, requests = {}, []
         daemon = start_fake_docker(sock, bodies, requests)
-        proxy = mod.make_server(0, sock)
+        proxy = mod.make_proxy_server(0, sock)
         threading.Thread(target=lambda: proxy.serve_forever(0.05), daemon=True).start()
 
         class Stack:
@@ -167,9 +154,8 @@ def test_responses_are_bounded_like_the_agent(docker_proxy, monkeypatch):
     assert status == 200 and body == b"x" * 64                           # truncated where the agent truncates
 
 
-def test_missing_daemon_socket_answers_clean_502(tmp_path):
-    mod = load_proxy()
-    proxy = mod.make_server(0, str(tmp_path / "gone.sock"))
+def test_missing_daemon_socket_answers_clean_502(agent, tmp_path):
+    proxy = agent.make_proxy_server(0, str(tmp_path / "gone.sock"))
     threading.Thread(target=lambda: proxy.serve_forever(0.05), daemon=True).start()
     try:
         url = "http://127.0.0.1:%d" % proxy.server_address[1]
@@ -181,29 +167,22 @@ def test_missing_daemon_socket_answers_clean_502(tmp_path):
         proxy.server_close()
 
 
-def test_busy_port_fails_clearly(capsys):
-    mod = load_proxy()
+def test_busy_port_fails_clearly(agent, capsys):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         s.listen(1)
         port = s.getsockname()[1]
-        assert mod.main(["--port", str(port)]) == 2
+        assert agent.main(["docker-proxy", "--port", str(port)]) == 2
         err = capsys.readouterr().err
         assert "127.0.0.1:%d" % port in err and "port" in err.lower()
 
 
-def test_allow_list_is_the_agents_allow_list(agent, docker_proxy):
-    assert docker_proxy.mod.DOCKER_ALLOWED.pattern == agent.DOCKER_ALLOWED.pattern
-
-
 def test_proxy_unit_is_hardened(agent):
-    u = agent.PROXY_SERVICE_UNIT.format(user=agent.PROXY_USER,
-                                        path="/usr/local/lib/vigicortex/vc-docker-proxy",
-                                        port=agent.PROXY_PORT)
+    u = agent.PROXY_SERVICE_UNIT.format(user=agent.PROXY_USER, path=agent.INSTALL_PATH, port=agent.PROXY_PORT)
     for d in ("User=vc-docker-proxy", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes",
               "CapabilityBoundingSet=\n", "MemoryMax=", "CPUQuota=", "Restart=always",
               "RestrictAddressFamilies=AF_UNIX AF_INET", "SystemCallFilter=@system-service",
-              "--port %d" % agent.PROXY_PORT):
+              "%s docker-proxy --port %d" % (agent.INSTALL_PATH, agent.PROXY_PORT)):
         assert d in u, d
 
 
@@ -287,7 +266,7 @@ def test_preflight_warns_when_an_explicit_endpoint_wins_over_the_proxy(agent, tm
 @pytest.fixture()
 def sandbox(agent, tmp_path, monkeypatch):
     """cmd_install with every system path redirected to tmp and system calls recorded,
-    running from a fake checkout that carries both program files."""
+    running from a fake download directory that holds only the agent, like the portal command."""
     for name, rel in (("INSTALL_DIR", "lib"), ("UNIT_DIR", "units")):
         monkeypatch.setattr(agent, name, str(tmp_path / rel))
     monkeypatch.setattr(agent, "INSTALL_PATH", str(tmp_path / "lib" / "vc-agent"))
@@ -316,7 +295,6 @@ def sandbox(agent, tmp_path, monkeypatch):
     checkout = tmp_path / "checkout"
     checkout.mkdir()
     (checkout / "vc-agent").write_text("#!/usr/bin/env python3\n")
-    (checkout / "vc-docker-proxy").write_text("#!/usr/bin/env python3\n# fake proxy\n")
     monkeypatch.setattr(agent.sys, "argv", [str(checkout / "vc-agent")])
     return agent, events, tmp_path
 
@@ -332,8 +310,8 @@ def test_install_docker_proxy_sets_everything_up(sandbox):
     assert any(c == "usermod -aG docker vc-docker-proxy" for c in cmds)
     assert any("enable --now vigicortex-docker-proxy.service" in c for c in cmds)
     unit = open(os.path.join(agent.UNIT_DIR, agent.PROXY_UNIT_NAME)).read()
-    assert "User=vc-docker-proxy" in unit and "--port %d" % agent.PROXY_PORT in unit
-    assert open(os.path.join(agent.INSTALL_DIR, "vc-docker-proxy")).read().endswith("# fake proxy\n")
+    assert "User=vc-docker-proxy" in unit
+    assert "ExecStart=/usr/bin/python3 %s docker-proxy" % agent.INSTALL_PATH in unit   # the installed agent itself
     conf = open(agent.CONF_PATH).read()
     assert "docker = http://127.0.0.1:%d" % agent.PROXY_PORT in conf             # [collect] points at it
     assert not any("docker" in c and c.endswith("vigicortex") for c in cmds)     # the agent user never joins
@@ -368,12 +346,10 @@ def test_uninstall_removes_the_proxy_too(sandbox):
     assert agent.main(["install", "--hub", "https://hub.example.org", "--code", "VC-AAAA-BBBB-CCCC-DDDD",
                        "--docker-proxy"]) == 0
     unit = os.path.join(agent.UNIT_DIR, agent.PROXY_UNIT_NAME)
-    prog = os.path.join(agent.INSTALL_DIR, "vc-docker-proxy")
-    assert os.path.exists(unit) and os.path.exists(prog)
+    assert os.path.exists(unit)
     events.clear()
     assert agent.main(["uninstall", "--purge-user"]) == 0
     assert not os.path.exists(unit)
-    assert not os.path.exists(prog)                                               # goes with INSTALL_DIR
     cmds = [c for _, c in events]
     assert any("disable --now vigicortex-docker-proxy.service" in c for c in cmds)
     assert any(c == "userdel vc-docker-proxy" for c in cmds)

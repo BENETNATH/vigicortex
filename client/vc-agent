@@ -8,15 +8,20 @@ inventory, metrics, listening ports, containers, and *reduced* log events
 never executes anything it receives, and only parses a tiny whitelisted JSON
 answer. It runs as an unprivileged user under a hardened systemd unit.
 
-Commands:  install | uninstall | run | status | check | logs add|list|remove|test
+`docker-proxy` is the exception, and a separate service: the optional read-only
+Docker collect proxy, run by its own unit as its own user (install --docker-proxy).
+
+Commands:  install | uninstall | run | status | check | logs add|list|remove|test | docker-proxy
 """
 import argparse
 import configparser
 import fnmatch
+import functools
 import glob
 import gzip
 import hashlib
 import http.client
+import http.server
 import io
 import ipaddress
 import json
@@ -1343,6 +1348,103 @@ def collect_logs_single(cp, src) -> tuple:
     return red.events(), [], {}
 
 
+# ---- docker-proxy: the optional read-only collect proxy, run by its own service and user
+
+class _ProxyHandler(http.server.BaseHTTPRequestHandler):
+    """Relays GET on DOCKER_ALLOWED to the daemon socket; refuses everything else. The daemon's
+    answers pass through untouched, under the bound and timeout the agent's own client uses."""
+
+    server_version = "vc-docker-proxy/" + VERSION
+    timeout = 20                   # an idle or slow client is dropped
+
+    def __init__(self, *args, **kwargs):
+        self.socket_path = kwargs.pop("socket_path", DOCKER_SOCKET)
+        super().__init__(*args, **kwargs)
+
+    def __getattr__(self, name):
+        # every other method (POST, DELETE, HEAD, ...) gets 405, not the 501 of unknown ones
+        if name.startswith("do_"):
+            return self._not_allowed
+        raise AttributeError(name)
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if not DOCKER_ALLOWED.match(path):
+            self._refuse(403, "path not allowed (read-only allow-list): %s" % path[:120])
+            return
+        conn = _UnixConn(self.socket_path)
+        try:
+            conn.request("GET", self.path, headers={"Host": "docker"})
+            r = conn.getresponse()
+            body, headers, status = r.read(MAX_BODY + 1), r.getheaders(), r.status
+        except (OSError, http.client.HTTPException) as e:
+            self._refuse(502, "docker daemon unreachable at %s: %s" % (self.socket_path, e))
+            return
+        finally:
+            conn.close()
+        # a chunked logs stream is de-chunked and re-sent with its length; the body is truncated
+        # where the agent itself would truncate it
+        body = body[:MAX_BODY]
+        self.send_response(status)
+        for k, v in headers:
+            if k.lower() not in ("transfer-encoding", "connection", "keep-alive", "content-length",
+                                 "date", "server", "upgrade"):
+                self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except OSError:
+            pass                  # the client went away mid-answer
+
+    def _not_allowed(self):
+        self._refuse(405, "read-only proxy: GET only")
+
+    def _refuse(self, code, message):
+        body = json.dumps({"message": message}).encode()      # the daemon's own error shape
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        if code == 405:
+            self.send_header("Allow", "GET")
+        self.end_headers()
+        if self.command == "HEAD":                       # a HEAD answer carries headers only (RFC 9110)
+            return
+        try:
+            self.wfile.write(body)
+        except OSError:
+            pass
+
+    def log_message(self, fmt, *args):
+        log((fmt % args)[:200])                          # the request line is client-controlled text
+
+
+class _ProxyServer(http.server.ThreadingHTTPServer):
+    daemon_threads = True         # a stuck client must never block a restart
+
+
+def make_proxy_server(port: int, socket_path: str) -> _ProxyServer:
+    handler = functools.partial(_ProxyHandler, socket_path=socket_path)
+    return _ProxyServer(("127.0.0.1", port), handler)
+
+
+def cmd_docker_proxy(args) -> int:
+    try:
+        srv = make_proxy_server(args.port, args.socket)
+    except OSError as e:
+        log("docker-proxy: cannot listen on 127.0.0.1:%d: %s (is another service using that port?)"
+            % (args.port, e))
+        return 2
+    log("docker-proxy: listening on 127.0.0.1:%d, relaying GET to %s" % (args.port, args.socket))
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+    return 0
+
+
 # ---- install / uninstall
 
 SERVICE_UNIT = """[Unit]
@@ -1397,7 +1499,7 @@ Persistent=true
 WantedBy=timers.target
 """
 
-# The read-only Docker collect proxy (client/vc-docker-proxy), hardened like the agent's unit.
+# The read-only Docker collect proxy (`vc-agent docker-proxy`), hardened like the agent's unit.
 # It runs as PROXY_USER — the sole member of the docker group — so the root-equivalent risk of
 # that group stays on the proxy and never reaches the agent.
 PROXY_SERVICE_UNIT = """[Unit]
@@ -1406,7 +1508,7 @@ After=docker.service docker.socket
 
 [Service]
 User={user}
-ExecStart=/usr/bin/python3 {path} --port {port}
+ExecStart=/usr/bin/python3 {path} docker-proxy --port {port}
 Restart=always
 RestartSec=5
 UMask=0077
@@ -1632,8 +1734,8 @@ def cmd_install(args) -> int:
     if dry:
         print("+ create user %s, groups adm,systemd-journal%s" % (SERVICE_USER, ",docker" if args.docker else ""))
         if args.docker_proxy:
-            print("+ install the collect proxy: user %s (group docker), program %s, unit %s on 127.0.0.1:%d%s"
-                  % (PROXY_USER, os.path.join(INSTALL_DIR, "vc-docker-proxy"), PROXY_UNIT_NAME, PROXY_PORT,
+            print("+ install the collect proxy: user %s (group docker), `%s docker-proxy`, unit %s on 127.0.0.1:%d%s"
+                  % (PROXY_USER, INSTALL_PATH, PROXY_UNIT_NAME, PROXY_PORT,
                      "" if args.docker_endpoint else ", [collect] docker = http://127.0.0.1:%d" % PROXY_PORT))
         print("+ install %s -> %s (root:root 0755), symlink %s" % (os.path.abspath(sys.argv[0]), INSTALL_PATH, BIN_LINK))
         print("+ write %s (0640 root:%s)%s" % (CONF_PATH, SERVICE_USER, ", " + CA_PATH if args.ca_file else ""))
@@ -1812,25 +1914,16 @@ def _unit_active(unit: str) -> bool:
 def _install_docker_proxy() -> None:
     """The read-only collect proxy: its own system user — the sole member of the docker group,
     so that risk stays on the proxy and never on the agent — program file, hardened unit,
-    enabled and started. Idempotent: every step is a no-op when already done."""
-    src = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "vc-docker-proxy")
-    if not os.path.isfile(src):
-        raise SystemExit("--docker-proxy: %s not found next to the agent; run the install from a "
-                         "checkout that carries client/vc-docker-proxy" % src)
+    enabled and started. Idempotent: every step is a no-op when already done. The program is
+    this very file (`vc-agent docker-proxy`), so every way of installing the agent carries it."""
     if not _group_exists("docker"):
         raise SystemExit("--docker-proxy: the 'docker' group does not exist on this host")
     if not _user_exists(PROXY_USER):
         sh(["useradd", "--system", "--no-create-home", "--home-dir", "/nonexistent",
             "--shell", "/usr/sbin/nologin", PROXY_USER], False)
     sh(["usermod", "-aG", "docker", PROXY_USER], False)
-    dst = os.path.join(INSTALL_DIR, "vc-docker-proxy")
-    os.makedirs(INSTALL_DIR, mode=0o755, exist_ok=True)
-    shutil.copyfile(src, dst + ".new")
-    os.chmod(dst + ".new", 0o755)
-    os.chown(dst + ".new", 0, 0)
-    os.replace(dst + ".new", dst)
     _write_secret(os.path.join(UNIT_DIR, PROXY_UNIT_NAME),
-                  PROXY_SERVICE_UNIT.format(user=PROXY_USER, path=dst, port=PROXY_PORT), 0o644, 0, 0)
+                  PROXY_SERVICE_UNIT.format(user=PROXY_USER, path=INSTALL_PATH, port=PROXY_PORT), 0o644, 0, 0)
     sh(["systemctl", "daemon-reload"], False)
     sh(["systemctl", "enable", "--now", PROXY_UNIT_NAME], False)
 
@@ -1916,6 +2009,9 @@ def main(argv=None) -> int:
     p.add_argument("--full", action="store_true", help="force a full package inventory")
     sub.add_parser("status")
     sub.add_parser("check", help="self-diagnosis")
+    p = sub.add_parser("docker-proxy", help="serve the read-only Docker collect proxy (run by its own unit)")
+    p.add_argument("--port", type=int, default=PROXY_PORT)
+    p.add_argument("--socket", default=DOCKER_SOCKET, help="daemon socket to relay to")
     p = sub.add_parser("logs", help="manage custom log sources")
     ls = p.add_subparsers(dest="action", required=True)
     a = ls.add_parser("add")
@@ -1936,7 +2032,8 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     try:
         return {"install": cmd_install, "preflight": cmd_preflight, "uninstall": cmd_uninstall, "run": cmd_run,
-                "status": cmd_status, "check": cmd_check, "logs": cmd_logs}[args.cmd](args)
+                "status": cmd_status, "check": cmd_check, "logs": cmd_logs,
+                "docker-proxy": cmd_docker_proxy}[args.cmd](args)
     except configparser.Error as e:
         log("invalid %s: %s" % (CONF_PATH, str(e).splitlines()[0]))
         return 2

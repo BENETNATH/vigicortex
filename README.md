@@ -334,7 +334,7 @@ What gets installed on a client:
 | `/var/lib/vigicortex-agent/state.json` | cursors and last status (0600) |
 | `vigicortex-agent.service` / `.timer` | every 15 min ± 2 min, hardened sandbox, 64 MB / 25 % CPU caps |
 | user `vigicortex` | no shell, groups `adm` + `systemd-journal` (+ `docker` only if asked) |
-| `vigicortex-docker-proxy.service`, user `vc-docker-proxy` | only with `--docker-proxy`: the read-only collect proxy (`/usr/local/lib/vigicortex/vc-docker-proxy`, loopback :23755), the sole member of the `docker` group |
+| `vigicortex-docker-proxy.service`, user `vc-docker-proxy` | only with `--docker-proxy`: the read-only collect proxy (`vc-agent docker-proxy`, loopback :23755), the sole member of the `docker` group |
 
 ## Log sources
 
