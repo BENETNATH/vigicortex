@@ -207,6 +207,15 @@ def test_proxy_unit_is_hardened(agent):
         assert d in u, d
 
 
+def test_proxy_unit_starts_at_boot(agent):
+    """`systemctl enable` only links a unit that names a target: without [Install] the proxy runs
+    until the next reboot and Docker collection then stops without a word."""
+    import configparser
+    cp = configparser.ConfigParser(strict=False)
+    cp.read_string(agent.PROXY_SERVICE_UNIT.format(user="u", path="/p", port=1))
+    assert cp.get("Install", "WantedBy", fallback="") == "multi-user.target"
+
+
 # ---------------------------------------------------------------- install-time validation (preflight)
 
 def pf_args(**kw):

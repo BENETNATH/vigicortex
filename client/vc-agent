@@ -1436,6 +1436,9 @@ MemoryMax=32M
 CPUQuota=10%
 TasksMax=32
 TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target
 """
 
 
