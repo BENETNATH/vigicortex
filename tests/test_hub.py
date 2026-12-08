@@ -108,6 +108,22 @@ def test_digest_posting_is_rate_limited(hub):
     assert r.status_code == 429 and "last hour" in r.text
 
 
+def test_digest_cap_is_per_poster_and_ignores_the_hubs_own_digests(hub):
+    """One token using up its quota must not silence another poster, and the digests the hub
+    writes itself (author 'hub') are not posted through this endpoint at all."""
+    c = TestClient(app_admin.create_app(hub))
+    with dbm.session(hub.db_path) as d:
+        for _ in range(hub.agent_max_messages_per_hour):
+            d.execute("INSERT INTO digests(ts, kind, title, body, author) VALUES(?,?,?,?,?)",
+                      (time.time(), "deterministic", "t", "b", "hub"))
+    first, second = mk_token(hub, "agent", "agent-1"), mk_token(hub, "agent", "agent-2")
+    body = {"title": "t", "body": "b"}
+    for _ in range(hub.agent_max_messages_per_hour):
+        assert c.post("/api/v1/digests", json=body, headers=first).status_code == 200
+    assert c.post("/api/v1/digests", json=body, headers=first).status_code == 429
+    assert c.post("/api/v1/digests", json=body, headers=second).status_code == 200
+
+
 def test_agent_scope_cannot_change_findings(hub):
     """'LLM adds, never gates': an agent token may annotate a finding but never ack/mute/resolve it."""
     enroll(hub, "vm1", bash("4.2-1"))

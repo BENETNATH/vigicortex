@@ -491,9 +491,11 @@ def create_app(settings: Settings) -> FastAPI:
         b = await body(request, DigestIn)
 
         def run(c):
-            recent = c.execute("SELECT COUNT(*) FROM digests WHERE ts>?", (time.time() - 3600,)).fetchone()[0]
+            # per poster: the hub's own digests and other tokens never use up this one's quota
+            recent = c.execute("SELECT COUNT(*) FROM digests WHERE ts>? AND author=?",
+                               (time.time() - 3600, p.actor)).fetchone()[0]
             if recent >= settings.agent_max_messages_per_hour:
-                return None                                    # same hourly cap as /api/v1/agent/notify
+                return None
             did = c.execute("INSERT INTO digests(ts, kind, title, body, author) VALUES(?,?,?,?,?)",
                             (time.time(), b.kind, clean_text(b.title, 200), clean_text(b.body, 20000, True),
                              p.actor)).lastrowid
