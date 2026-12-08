@@ -939,8 +939,16 @@ def create_app(settings: Settings) -> FastAPI:
         rows = await rd(_fleet, settings)
         summ = await rd(fnd.summary)
         states = {k: sum(1 for h in rows if h["state"] == k) for k in ("ok", "silent", "down", "never")}
+        items = await rd(_action_items)
+        # the daily digest runs on the first cycle after VC_DIGEST_HOUR_UTC: shown in the hub's
+        # local time, "tomorrow" once that hour has passed today
+        lt = time.localtime()
+        digest_when = ("today" if lt.tm_hour < settings.digest_hour_utc else "tomorrow") + \
+            f" {settings.digest_hour_utc:02d}:00"
         return page(request, "fleet.html", me, hosts=rows, summary=summ, states=states,
-                    updates=sum(1 for h in rows if h["pending_updates"]), nav="fleet")
+                    updates=sum(1 for h in rows if h["pending_updates"]), items=items,
+                    degraded=sum(1 for h in rows if h["collect"]["proxy"]),
+                    digest_when=digest_when, nav="fleet")
 
     @app.get("/hosts/{name}", response_class=HTMLResponse)
     async def host_page(request: Request, name: str, q: str = ""):
@@ -1163,6 +1171,45 @@ def _finding(r) -> dict:
     return d
 
 
+# shortcut: a refused Docker socket (PermissionError) is told apart from other errors by the
+# fixed wording vc-agent puts in docker_detail (client/vc-agent); revisit if the agent sends a
+# distinct state instead.
+_PROXY_HINT = "may not use the Docker socket"
+
+
+def _collect_chip(col) -> dict:
+    """Collect column: what the agent's last report could read (host_state.collection).
+    Degraded = Docker exists on the host but the agent cannot reach it: journald only,
+    fixable by the read-only proxy (lot D wires the button)."""
+    d = col.get("docker", "") if isinstance(col, dict) else ""
+    if d == "ok":
+        return {"chip": "ok", "label": "docker ok", "proxy": False}
+    if d in ("rootless", "no-socket") or (d == "error" and _PROXY_HINT in col.get("docker_detail", "")):
+        return {"chip": "warn", "label": "journald only", "proxy": True}
+    return {"chip": "warn", "label": "none", "proxy": False}
+
+
+def _action_items(c) -> list[dict]:
+    """Fleet frontpage "Action needed": the top open findings (CVE, watches and tasks are all
+    findings in this app), in the existing findings order (severity, then recency), capped at 8.
+    The limit is applied after the severity sort, so ask for more rows than displayed: the
+    helper's SQL LIMIT cuts by recency before its Python severity sort. Each row carries one
+    primary action, an anchor only: nothing is executed from the portal."""
+    out = []
+    for r in fnd.list_findings(c, "open", limit=500)[:8]:
+        kind, host = r["kind"], r["host"]
+        if host and kind in ("cve", "watch"):
+            label, href = "update", f"/hosts/{host}"
+        elif kind in ("collection", "host", "hygiene"):
+            label, href = "command", "/help#collect"
+        else:
+            label, href = "docs", "/help#tasks"
+        out.append({"severity": r["severity"],
+                    "pill": "med" if r["severity"] == "medium" else r["severity"],
+                    "title": r["title"], "host": host or "hub", "label": label, "href": href})
+    return out
+
+
 def _fleet(c, settings) -> list[dict]:
     now = time.time()
     out = []
@@ -1184,6 +1231,7 @@ def _fleet(c, settings) -> list[dict]:
                     "reboot": bool(h["reboot_required"]), "findings": sev.get(h["id"], {}),
                     "pending_updates": pend.get(h["id"], 0), "disk_max": max((d["used_pct"] for d in disks), default=None),
                     "load5": metrics.get("load5"), "mem_pct": metrics.get("mem_pct"),
+                    "collect": _collect_chip(json.loads(s["collection"]) if s and "collection" in s.keys() else {}),
                     "client_version": h["client_version"]})
     return out
 
