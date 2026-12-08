@@ -966,6 +966,7 @@ def create_app(settings: Settings) -> FastAPI:
             f" {settings.digest_hour_utc:02d}:00"
         return page(request, "fleet.html", me, hosts=rows, summary=summ, states=states,
                     updates=sum(1 for h in rows if h["pending_updates"]), items=items,
+                    action_total=sum(summ.values()),
                     degraded=sum(1 for h in rows if h["collect"]["proxy"]),
                     digest_when=digest_when, nav="fleet")
 
@@ -1199,7 +1200,7 @@ _PROXY_HINT = "may not use the Docker socket"
 def _collect_chip(col) -> dict:
     """Collect column: what the agent's last report could read (host_state.collection).
     Degraded = Docker exists on the host but the agent cannot reach it: journald only,
-    fixable by the read-only proxy (lot D wires the button)."""
+    fixable with `vc-agent install --docker-proxy` on that host."""
     d = col.get("docker", "") if isinstance(col, dict) else ""
     if d == "ok":
         return {"chip": "ok", "label": "docker ok", "proxy": False}

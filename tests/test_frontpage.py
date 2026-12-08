@@ -88,7 +88,7 @@ def test_fleet_collect_column_maps_agent_states(hub):
     assert page.count('<span class="chip ok">docker ok</span>') == 1
     assert page.count('<span class="chip warn">journald only</span>') == 3
     assert page.count('<span class="chip warn">none</span>') == 4
-    assert page.count('data-action="enable-proxy"') == 3                 # one per degraded host, lot D wires it
+    assert "enable-proxy" not in page                                    # no button that does nothing
 
 
 def test_fleet_degraded_banner(hub):
@@ -151,11 +151,12 @@ def test_action_needed_panel_ranks_and_caps(hub):
     assert '<a class="btn small primary" href="/hosts/h2">update</a>' in panel
     assert '<a class="btn small" href="/help#collect">command</a>' in panel
     assert '<a class="btn small" href="/help#tasks">docs</a>' in panel
-    assert '<div class="k">Action needed</div><div class="v">8</div>' in page     # KPI = list count
+    assert '<a class="card high" href="#action-needed"><div class="k">Action needed</div><div class="v">10</div>' \
+        in page                                                          # every open finding, not the 8 listed
     assert 'top items — <a href="/findings">see Findings</a> for the full list' in page
 
 
 def test_action_needed_empty_state(hub):
     page = TestClient(app_admin.create_app(hub)).get("/", headers=basic()).text
     assert "Nothing needs action." in page
-    assert '<div class="k">Action needed</div><div class="v">0</div>' in page
+    assert '<a class="card ok" href="#action-needed"><div class="k">Action needed</div><div class="v">0</div>' in page
