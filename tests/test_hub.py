@@ -1,6 +1,7 @@
 """Hub behaviour: auth, CSRF, scopes, isolation of the two listeners, CVE exposure queries, portal."""
 import base64
 import json
+import re
 import threading
 import time
 from pathlib import Path
@@ -233,6 +234,48 @@ def test_portal_pages_and_csp(hub):
         assert "<script>" not in r.text                                   # no inline script anywhere
     r = c.get("/", follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"].startswith("/login?next=")
+
+
+def wcag_ratio(a, b):
+    def lum(hx):
+        if len(hx) == 4:
+            hx = "#" + "".join(ch * 2 for ch in hx[1:])
+        def ch(v):
+            v /= 255
+            return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+        return 0.2126 * ch(int(hx[1:3], 16)) + 0.7152 * ch(int(hx[3:5], 16)) + 0.0722 * ch(int(hx[5:7], 16))
+    la, lb = lum(a), lum(b)
+    return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+
+
+def test_mobile_layout_and_focus_visible_rules(hub):
+    """Lot B audit 2026-12-08: mobile overflow fix + WCAG 2.4.7 focus, per approved mockup
+    specs/mockups/2026-12-08-frontpage (same rules, frontpage scope only)."""
+    css = TestClient(app_admin.create_app(hub)).get("/static/style.css").text
+    # B1 mobile: shrinkable single column, wrapping sidebar, 2-col cards, sticky first column + hint
+    assert "@media(max-width:900px){body{grid-template-columns:minmax(0,1fr)}" in css
+    assert re.search(r"\.side\{[^}]*min-width:0[^}]*flex-wrap:wrap", css)
+    assert ".cards{grid-template-columns:repeat(2,1fr);gap:.6rem}" in css
+    assert "table th:first-child,table td:first-child{position:sticky;left:0;background:var(--panel);z-index:2" in css
+    assert ".scroll-hint{display:none}" in css
+    assert re.search(r"\.tablewrap \.scroll-hint\{display:block", css)
+    # B2: focus-visible ring on every interactive element, light variant inside the sidebar
+    assert ("a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible"
+            "{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}") in css
+    assert ".side a:focus-visible,.side button:focus-visible{outline-color:var(--side-on)}" in css
+    assert "input:focus,select:focus,textarea:focus{border-color:var(--accent)}" in css  # merged: no invisible outline
+    # rings pass >= 3:1 against what they sit on, both themes (WCAG 2.4.7 / 1.4.11)
+    sides = re.findall(r"--side:([^;]+);", css)
+    side_on = re.findall(r"--side-on:([^;]+);", css)
+    accents = re.findall(r"--accent:([^;]+);", css)
+    panels = re.findall(r"--panel:([^;]+);", css)
+    assert len(sides) == 2 == len(side_on) == len(accents) == len(panels)
+    assert all(wcag_ratio(o, s) >= 3 for o, s in zip(side_on, sides))     # sidebar ring on sidebar bg
+    assert all(wcag_ratio(a, p) >= 3 for a, p in zip(accents, panels))    # main ring on panel bg
+    # hint served in the fleet table, without inline style (CSP style-src 'self')
+    enroll(hub, "vm1", bash("4.2-1"))
+    page = TestClient(app_admin.create_app(hub)).get("/", headers=basic()).text
+    assert '<div class="scroll-hint">' in page
 
 
 def test_hostile_log_content_is_escaped_in_portal(hub):
