@@ -9,18 +9,21 @@ the exact paths the agent issues — to the daemon socket, passing the daemon's 
 untouched (same 8 MiB bound, same 20 s timeout). Read-only by construction: any other method
 is refused with 405, any other path with 403.
 
-No authentication, by design: loopback only. It runs as its own system user (vc-docker-proxy),
-the sole member of the docker group — that user carries the risk, never the agent. Installed
-by `vc-agent install --docker-proxy` as vigicortex-docker-proxy.service; removed by
-`vc-agent uninstall`.
+Production listens on a UNIX socket (/run/vc-docker-proxy/proxy.sock, mode 0660) owned by the
+proxy's user with the agent's group — only the agent and root can reach it (TCP loopback stays
+available via --port for local development only; audit K3-6a44f51 decision). The proxy runs as
+its own system user (vc-docker-proxy), the sole member of the docker group — that user carries
+the risk, never the agent. Installed by `vc-agent install --docker-proxy` as
+vigicortex-docker-proxy.service; removed by `vc-agent uninstall`.
 
-Usage: python3 vc-docker-proxy [--port PORT] [--socket PATH]
+Usage: python3 vc-docker-proxy [--listen-sock PATH] [--port PORT] [--socket PATH]
 """
 import argparse
 import functools
 import http.client
 import http.server
 import json
+import os
 import re
 import socket
 import sys
@@ -29,6 +32,7 @@ VERSION = "1.0.0"
 
 DEFAULT_PORT = 23755
 DEFAULT_SOCKET = "/var/run/docker.sock"
+DEFAULT_LISTEN_SOCK = "/run/vc-docker-proxy/proxy.sock"   # mode 0660 user=vc-docker-proxy group=vigicortex
 MAX_BODY = 8 * 1024 * 1024     # the same bound the agent's DockerAPI.get applies
 TIMEOUT = 20                   # the same timeout the agent's docker client uses
 
@@ -134,24 +138,59 @@ class ProxyServer(http.server.ThreadingHTTPServer):
     daemon_threads = True         # a stuck client must never block a restart
 
 
-def make_server(port: int, socket_path: str) -> ProxyServer:
+class UnixProxyServer(ProxyServer):
+    """Bind AF_UNIX : la file permission EST le contrôle d'accès (K3-audit).
+    Le socket est créé 0660 (umask 0117) dans le répertoire 0750 du service unit
+    (group=vigicortex) : seuls l'agent, le proxy et root peuvent s'y connecter."""
+    address_family = socket.AF_UNIX
+
+    def server_bind(self):
+        try:
+            os.unlink(self.server_address)
+        except FileNotFoundError:
+            pass
+        old = os.umask(0o117)
+        try:
+            super().server_bind()
+        finally:
+            os.umask(old)
+
+    def server_close(self):
+        super().server_close()
+        try:
+            os.unlink(self.server_address)
+        except FileNotFoundError:
+            pass
+
+
+def make_server(port, socket_path, listen_sock=None) -> ProxyServer:
     handler = functools.partial(ProxyHandler, socket_path=socket_path)
+    if listen_sock:
+        return UnixProxyServer(listen_sock, handler)
     return ProxyServer(("127.0.0.1", port), handler)          # loopback only, by design
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="vc-docker-proxy", description=__doc__.split("\n")[0])
-    ap.add_argument("--port", type=int, default=DEFAULT_PORT,
-                    help="listen port on 127.0.0.1 (default %(default)s)")
+    grp = ap.add_mutually_exclusive_group()
+    grp.add_argument("--port", type=int, default=DEFAULT_PORT,
+                     help="listen port on 127.0.0.1 (default %(default)s; dev only)")
+    grp.add_argument("--listen-sock", default=None,
+                     help="listen on this AF_UNIX path instead of TCP (file permissions = ACL)")
     ap.add_argument("--socket", default=DEFAULT_SOCKET, help="daemon socket to relay to (default %(default)s)")
     args = ap.parse_args(argv)
+    addr = args.listen_sock or "%s:%d" % ("127.0.0.1", args.port)
     try:
-        srv = make_server(args.port, args.socket)
+        srv = make_server(args.port, args.socket, listen_sock=args.listen_sock)
     except OSError as e:
-        log("cannot listen on 127.0.0.1:%d: %s" % (args.port, e))
-        log("is another service already using that port?")
+        if args.listen_sock:
+            log("cannot listen on %s: %s" % (addr, e))
+            log("parent directory missing or not writable by this user?")
+        else:
+            log("cannot listen on %s: %s" % (addr, e))
+            log("is another service already using that port?")
         return 2                      # fail-safe: systemd shows this in the journal, nothing half-runs
-    log("listening on 127.0.0.1:%d, relaying GET to %s" % (args.port, args.socket))
+    log("listening on %s, relaying GET to %s" % (addr, args.socket))
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

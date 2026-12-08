@@ -283,28 +283,31 @@ git() { command git -c safe.directory="\$SRC" -C "\$SRC" "\$@"; }
 force=0
 if [ "\${1:-}" = "--force" ]; then force=1; shift; fi
 before=\$(git rev-parse HEAD)
-git pull --ff-only --quiet
-after=\$(git rev-parse HEAD)
+git fetch origin --quiet
+after=\$(git rev-parse origin/HEAD 2>/dev/null || git rev-parse origin/main)
 if [ "\$before" = "\$after" ] && [ "\$force" = 0 ]; then
-  echo "Already up to date: \$(git log -1 --format='%h %s (%cr)'). Use --force to re-install anyway."
-  exit 0
+echo "Already up to date: \$(git log -1 --format='%h %s (%cr)' \$after). Use --force to re-install anyway."
+exit 0
 fi
 [ "\$before" = "\$after" ] || { echo "New since the last update:"; git log --format='  %h %s' "\$before..\$after"; echo; }
 echo "Resolved revision: \$(git log -1 --format='%H %s (%cr)' "\$after")"
 tag=\$(git tag --points-at "\$after" | head -n1)
-if [ -n "\$tag" ]; then
-  if git verify-tag "\$tag" >/dev/null 2>&1; then
-    echo "Release tag \$tag: signature verified"
-  else
-    echo "WARNING: release tag \$tag is unsigned or its signature is invalid" >&2
-    if [ "\${VC_REQUIRE_SIGNED_TAG:-}" = 1 ]; then
-      echo "REFUSING to install: VC_REQUIRE_SIGNED_TAG=1 and tag \$tag did not verify" >&2
-      exit 1
-    fi
-  fi
-elif [ "\${VC_REQUIRE_SIGNED_TAG:-}" = 1 ]; then
-  echo "WARNING: no release tag on the new revision (VC_REQUIRE_SIGNED_TAG=1)" >&2
+if [ -z "\$tag" ]; then
+echo "no release tag on the new revision (\$after)" >&2
+if [ "\${VC_REQUIRE_SIGNED_TAG:-}" = 1 ]; then
+echo "REFUSING to install: VC_REQUIRE_SIGNED_TAG=1 and no signed tag covers this revision" >&2
+exit 1
 fi
+elif git verify-tag "\$tag" >/dev/null 2>&1; then
+echo "Release tag \$tag: signature verified"
+else
+echo "WARNING: release tag \$tag is unsigned or its signature is invalid" >&2
+if [ "\${VC_REQUIRE_SIGNED_TAG:-}" = 1 ]; then
+echo "REFUSING to install: VC_REQUIRE_SIGNED_TAG=1 and tag \$tag did not verify" >&2
+exit 1
+fi
+fi
+git merge --ff-only --quiet "\$after"
 exec "\$SRC/deploy/install-hub.sh" "\$@"
 UPD
   chmod 0755 /usr/local/bin/vigicortex-update

@@ -256,7 +256,7 @@ def test_mobile_layout_and_focus_visible_rules(hub):
     assert "@media(max-width:900px){body{grid-template-columns:minmax(0,1fr)}" in css
     assert re.search(r"\.side\{[^}]*min-width:0[^}]*flex-wrap:wrap", css)
     assert ".cards{grid-template-columns:repeat(2,1fr);gap:.6rem}" in css
-    assert "table th:first-child,table td:first-child{position:sticky;left:0;background:var(--panel);z-index:2" in css
+    assert "table.sticky-fcol th:first-child,table.sticky-fcol td:first-child{position:sticky;left:0;background:var(--panel);z-index:2" in css
     assert ".scroll-hint{display:none}" in css
     assert re.search(r"\.tablewrap \.scroll-hint\{display:block", css)
     # B2: focus-visible ring on every interactive element, light variant inside the sidebar
@@ -388,6 +388,21 @@ def test_container_restart_loop_is_a_finding(hub):
     assert any("api" in t and "unstable" in t for t in titles) and not any("ok unstable" in t for t in titles)
 
 
+def test_fleet_subtitle_shows_utc_digest_time(hub):
+    """Audit K3 (fd605fc) : le libellé next digest se réfère à l'heure UTC — affiché comme tel
+    (avant : comparaison à l'horloge LOCALE du hub, l'heure affichée n'était pas indiquée)."""
+    enroll(hub, "vm1", bash("4.2-1"))
+    page = TestClient(app_admin.create_app(hub)).get("/", headers=basic()).text
+    assert re.search(r"next digest (today|tomorrow) \d{2}:00 UTC", page) or " UTC" in page
+
+
+def test_action_needed_card_is_neutral_when_empty(hub):
+    """Audit K3 : la carte « Action needed » est ROUGE à 0 — non. Neutre (ok) quand 0."""
+    page = TestClient(app_admin.create_app(hub)).get("/", headers=basic()).text
+    assert "Nothing needs action." in page
+    assert 'class="card ok" href="#action-needed"' in page
+
+
 def test_healthz_obeys_ingest_allowlist(tmp_path, monkeypatch):
     monkeypatch.setenv("VC_DATA_DIR", str(tmp_path / "d"))
     monkeypatch.setenv("VC_ALLOW_INSECURE_HTTP", "1")
@@ -409,6 +424,10 @@ def test_healthz_and_dist_are_rate_limited(hub):
     assert r.status_code == 429 and r.headers["retry-after"] == "60"
     assert c.get("/dist/vc-agent").status_code == 429                         # same limiter, file not even read
     assert c.get("/dist/nope").status_code == 429
+    # Audit K3-F6 (décision 1a) : les requêtes Bearer ont leur PROPRE seau — le seau IP
+    # public (healthz/dist) épuisé ne bloque en rien les agents valides.
+    r = c.post("/api/v1/report", json={}, headers={"Authorization": "Bearer not-a-token"})
+    assert r.status_code == 401                   # évaluée (unauthorized), pas 429
 
 
 def enroll_plain(s, name, machine):

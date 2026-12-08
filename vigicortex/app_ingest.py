@@ -61,7 +61,7 @@ def create_app(settings: Settings) -> FastAPI:
             return json_error(403, "forbidden")
         if not ip_rate.allow(ip):                                      # before any disk read (audit F4)
             return json_error(429, "rate limited", {"Retry-After": "60"})
-        if name not in ("vc-agent", "ca.pem"):
+        if name not in ("vc-agent", "ca.pem", "vc-docker-proxy"):
             return json_error(404, "not found")
         try:
             data = (settings.dist_dir / name).read_bytes()
@@ -102,7 +102,7 @@ def create_app(settings: Settings) -> FastAPI:
         ip = client_ip(request, settings.trusted_proxies)
         if not ip_allowed(ip, settings.ingest_allow_cidrs):
             return json_error(403, "forbidden")
-        if not ip_rate.allow(ip):
+        if not ip_rate.allow("bt:" + ip):                # seau Bearer distinct du seau IP public (audit K3 F6)
             return json_error(429, "rate limited", {"Retry-After": "60"})
         wait = auth_lock.remaining(ip)
         if wait:

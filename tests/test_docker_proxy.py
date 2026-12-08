@@ -197,14 +197,54 @@ def test_allow_list_is_the_agents_allow_list(agent, docker_proxy):
 
 
 def test_proxy_unit_is_hardened(agent):
-    u = agent.PROXY_SERVICE_UNIT.format(user=agent.PROXY_USER,
+    u = agent.PROXY_SERVICE_UNIT.format(user=agent.PROXY_USER, group=agent.SERVICE_USER,
                                         path="/usr/local/lib/vigicortex/vc-docker-proxy",
-                                        port=agent.PROXY_PORT)
-    for d in ("User=vc-docker-proxy", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes",
+                                        sock=agent.PROXY_SOCK)
+    for d in ("User=vc-docker-proxy", "Group=vigicortex", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes",
               "CapabilityBoundingSet=\n", "MemoryMax=", "CPUQuota=", "Restart=always",
-              "RestrictAddressFamilies=AF_UNIX AF_INET", "SystemCallFilter=@system-service",
-              "--port %d" % agent.PROXY_PORT):
+              "RestrictAddressFamilies=AF_UNIX\n", "SystemCallFilter=@system-service",
+              "--listen-sock ", "RuntimeDirectory=vc-docker-proxy", "DirectoryMode=0750"):
         assert d in u, d
+    # K3-audit : le proxy doit survivre au reboot — un [Install] est OBLIGATOIRE
+    # (sans lui, `systemctl enable` est un no-op silencieux).
+    assert "[Install]" in u and "WantedBy=multi-user.target" in u
+
+
+def test_listen_sock_mode_serves_through_a_protected_unix_socket(docker_proxy, agent, tmp_path):
+    """Audit K3-6a44f51 (décision 4a) : le proxy écoute aussi en AF_UNIX — les permissions du
+    fichier SONT le contrôle d'accès ; le protocole relègue reste identique (200/403/405)."""
+    with short_dir() as d:                                               # chemins AF_UNIX courts (~100 octets max)
+        bodies = {"/_ping": b"OK"}
+        daemon = start_fake_docker(os.path.join(d, "docker.sock"), bodies, [])
+        sock = os.path.join(d, "proxy.sock")
+        srv = docker_proxy.mod.make_server(0, os.path.join(d, "docker.sock"), listen_sock=sock)
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+
+        class UConn(http.client.HTTPConnection):
+            def connect(self):
+                s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                s.settimeout(10)
+                s.connect(sock)
+                self.sock = s
+
+        try:
+            assert (os.stat(sock).st_mode & 0o777) == 0o660               # l'ACL, elle est dans le fichier
+            c = UConn("localhost", timeout=10)
+            c.request("GET", "/_ping")
+            r = c.getresponse()
+            assert (r.status, r.read()) == (200, b"OK")
+            c.request("GET", "/etc/shadow")
+            r = c.getresponse()
+            assert r.status == 403                                         # hors allow-list, refus symétrique
+            c.request("POST", "/_ping")
+            r = c.getresponse()
+            assert r.status == 405
+        finally:
+            srv.shutdown()
+            srv.server_close()                                             # le path est retiré proprement
+            daemon.shutdown()
+            daemon.server_close()
+    assert not os.path.exists(sock)
 
 
 # ---------------------------------------------------------------- install-time validation (preflight)
@@ -250,20 +290,17 @@ def test_preflight_accepts_the_proxy_on_a_standard_daemon(agent, tmp_path, monke
     assert levels(res, "collect proxy") == ["ok"]
 
 
-def test_preflight_fails_when_the_proxy_port_is_taken(agent, tmp_path, monkeypatch):
+def test_preflight_fails_when_a_stale_proxy_socket_is_not_ours(agent, tmp_path, monkeypatch):
     standard_daemon(agent, tmp_path, monkeypatch)
-    monkeypatch.setattr(agent, "_port_free", lambda p: False)             # the port is taken now
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        s.listen(1)
-        port = s.getsockname()[1]
-        monkeypatch.setattr(agent, "PROXY_PORT", port)
-        monkeypatch.setattr(agent, "_unit_active", lambda u: False)
-        res = agent.preflight(pf_args(hub="https://127.0.0.1:1", docker_proxy=True), need_root=False)
-        assert levels(res, "already in use") == ["fail"]
-        monkeypatch.setattr(agent, "_unit_active", lambda u: True)       # our own proxy already serves it
-        res = agent.preflight(pf_args(hub="https://127.0.0.1:1", docker_proxy=True), need_root=False)
-        assert levels(res, "collect proxy") == ["ok"]
+    sock = str(tmp_path / "proxy.sock")                                    # le socket vit déjà…
+    open(sock, "w").write("")
+    monkeypatch.setattr(agent, "PROXY_SOCK", sock)
+    monkeypatch.setattr(agent, "_unit_active", lambda u: False)            # …et l'unité n'est PAS active : stale
+    res = agent.preflight(pf_args(hub="https://127.0.0.1:1", docker_proxy=True), need_root=False)
+    assert levels(res, "stale socket") == ["fail"]
+    monkeypatch.setattr(agent, "_unit_active", lambda u: True)             # notre propre proxy l'utilise déjà
+    res = agent.preflight(pf_args(hub="https://127.0.0.1:1", docker_proxy=True), need_root=False)
+    assert levels(res, "collect proxy") == ["ok"]
 
 
 def test_preflight_warns_when_an_explicit_endpoint_wins_over_the_proxy(agent, tmp_path, monkeypatch):
@@ -323,10 +360,12 @@ def test_install_docker_proxy_sets_everything_up(sandbox):
     assert any(c == "usermod -aG docker vc-docker-proxy" for c in cmds)
     assert any("enable --now vigicortex-docker-proxy.service" in c for c in cmds)
     unit = open(os.path.join(agent.UNIT_DIR, agent.PROXY_UNIT_NAME)).read()
-    assert "User=vc-docker-proxy" in unit and "--port %d" % agent.PROXY_PORT in unit
+    assert "User=vc-docker-proxy" in unit and "--listen-sock %s" % agent.PROXY_SOCK in unit
+    assert "Group=vigicortex" in unit and "RuntimeDirectory=vc-docker-proxy" in unit
+    assert "DirectoryMode=0750" in unit and "[Install]" in unit and "WantedBy=multi-user.target" in unit
     assert open(os.path.join(agent.INSTALL_DIR, "vc-docker-proxy")).read().endswith("# fake proxy\n")
     conf = open(agent.CONF_PATH).read()
-    assert "docker = http://127.0.0.1:%d" % agent.PROXY_PORT in conf             # [collect] points at it
+    assert "docker = %s" % agent.PROXY_SOCK in conf                                 # [collect] points at it
     assert not any("docker" in c and c.endswith("vigicortex") for c in cmds)     # the agent user never joins
 
 

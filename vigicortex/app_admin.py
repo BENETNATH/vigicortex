@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
@@ -832,9 +833,10 @@ def create_app(settings: Settings) -> FastAPI:
         if wait:
             return page(request, "login.html", nxt=nxt, error=f"Too many failed attempts: wait {wait // 60 + 1} min.",
                         username=uname)
-        if not login_cap.allow(form.get("username", "").strip().lower()):   # bounds mails and spraying (F3)
+        uname = form.get("username", "").strip().lower()
+        if login_cap.remaining(uname) <= 0:           # lecture seule : on n'a PAS consommé (K3 audit)
             return page(request, "login.html", nxt=nxt, error="Too many sign-in attempts. Wait and retry.",
-                        username=uname)
+                        username=form.get("username", "").strip())
 
         def run():
             with dbm.session(settings.db_path) as c:
@@ -848,6 +850,7 @@ def create_app(settings: Settings) -> FastAPI:
                 return ("session", accounts.new_session(c, u["id"], ip)), u
         res, u = await run_in_threadpool(run)
         if not res:
+            login_cap.allow(uname)                       # on ne consomme que sur un ÉCHEC (audit K3)
             lock.fail(ip)
             return page(request, "login.html", nxt=nxt, error="Wrong user name or password, or account disabled.",
                         username=uname)
@@ -959,11 +962,11 @@ def create_app(settings: Settings) -> FastAPI:
         summ = await rd(fnd.summary)
         states = {k: sum(1 for h in rows if h["state"] == k) for k in ("ok", "silent", "down", "never")}
         items = await rd(_action_items)
-        # the daily digest runs on the first cycle after VC_DIGEST_HOUR_UTC: shown in the hub's
-        # local time, "tomorrow" once that hour has passed today
-        lt = time.localtime()
-        digest_when = ("today" if lt.tm_hour < settings.digest_hour_utc else "tomorrow") + \
-            f" {settings.digest_hour_utc:02d}:00"
+        # the daily digest runs on the first cycle after VC_DIGEST_HOUR_UTC ; toutes les
+        # comparaisons en UTC (K3 audit : l'horloge locale du hub faussait today/tomorrow).
+        now_utc = datetime.now(timezone.utc)
+        digest_when = ("today" if now_utc.hour < settings.digest_hour_utc else "tomorrow") + \
+            f" {settings.digest_hour_utc:02d}:00 UTC"
         return page(request, "fleet.html", me, hosts=rows, summary=summ, states=states,
                     updates=sum(1 for h in rows if h["pending_updates"]), items=items,
                     degraded=sum(1 for h in rows if h["collect"]["proxy"]),

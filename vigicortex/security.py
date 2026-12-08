@@ -141,6 +141,16 @@ class RateLimiter:
                 self._hits.clear()
             return True
 
+    def remaining(self, key: str, now: float | None = None) -> int:
+        """Read-only peek: attempts left for `key`, consuming nothing. The login
+        flow must refuse BEFORE touching the lock, and only consume on a FAILED
+        password — never on success, never pre-auth (audit K3-654e698)."""
+        now = now if now is not None else time.time()
+        with self._lock:
+            hist = [t for t in self._hits.get(key, []) if now - t < self.window]
+            self._hits[key] = hist
+            return self.limit - len(hist)
+
 
 # ------------------------------------------------------------------ network --
 def ip_allowed(ip: str, cidrs: tuple[str, ...]) -> bool:

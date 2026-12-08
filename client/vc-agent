@@ -45,7 +45,8 @@ INSTALL_PATH = INSTALL_DIR + "/vc-agent"
 BIN_LINK = "/usr/local/bin/vc-agent"
 SERVICE_USER = "vigicortex"
 PROXY_USER = "vc-docker-proxy"           # the collect proxy's own user: the ONLY docker-group member
-PROXY_PORT = 23755                       # where the collect proxy listens (loopback only)
+PROXY_PORT = 23755                       # fallback dev TCP seulement ; la prod écoute sur PROXY_SOCK
+PROXY_SOCK = "/run/vc-docker-proxy/proxy.sock"   # socket AF_UNIX 0660 vc-docker-proxy:vigicortex (K3-audit)
 PROXY_UNIT_NAME = "vigicortex-docker-proxy.service"
 DOCKER_SOCKET = "/var/run/docker.sock"   # the standard rootful daemon socket
 UNIT_DIR = "/etc/systemd/system"
@@ -292,7 +293,18 @@ def sanitize(value: str, rx, maxlen: int) -> str:
     return value if rx.match(value) else ""
 
 
-def machine_hash() -> str:
+def machine_hash(cp=None) -> str:
+    # stable identity : valeur épinglée à l'install (root) dans la conf si
+    # disponible ; sinon lecture live. K3-audit F5 : /sys/.../product_uuid est
+    # en 0400 root — le service non privilégié lisait "" et le hub rejetait
+    # TOUS les rapports des machines sans machine-id.
+    if cp is not None:
+        try:
+            stored = cp["hub"].get("machine_sha256", "")
+        except (KeyError, configparser.Error):
+            stored = ""
+        if re.fullmatch(r"[0-9a-f]{64}", stored):
+            return stored
     # stable identity: machine-id (systemd, then dbus), then the DMI product UUID — containers
     # often have none of these, and then the hub flags the token as not machine-bound (audit F5)
     mid = (read_file("/etc/machine-id", 256).strip()
@@ -1022,7 +1034,7 @@ def build_report(cp, state: dict, want_full: bool = False) -> tuple:
     collection = {}
     events, containers, cursors = collect_logs(cp, state, journal_works, status=collection)
     rep = {
-        "client_version": VERSION, "hostname": hostname(), "machine": machine_hash(),
+        "client_version": VERSION, "hostname": hostname(), "machine": machine_hash(cp),
         "os": collect_os(), "inventory_hash": inv_hash,
         "metrics": collect_metrics(), "disks": collect_disks(),
         "ports": collect_ports() if cp["collect"].get("ports", "on") != "off" else [],
@@ -1403,12 +1415,13 @@ WantedBy=timers.target
 # It runs as PROXY_USER — the sole member of the docker group — so the root-equivalent risk of
 # that group stays on the proxy and never reaches the agent.
 PROXY_SERVICE_UNIT = """[Unit]
-Description=VigiCortex Docker collect proxy (loopback-only, read-only GET allow-list)
+Description=VigiCortex Docker collect proxy (UNIX socket a permissions fichier, read-only GET allow-list)
 After=docker.service docker.socket
 
 [Service]
 User={user}
-ExecStart=/usr/bin/python3 {path} --port {port}
+Group={group}
+ExecStart=/usr/bin/python3 {path} --listen-sock {sock}
 Restart=always
 RestartSec=5
 UMask=0077
@@ -1430,7 +1443,7 @@ RestrictNamespaces=yes
 MemoryDenyWriteExecute=yes
 CapabilityBoundingSet=
 AmbientCapabilities=
-RestrictAddressFamilies=AF_UNIX AF_INET
+RestrictAddressFamilies=AF_UNIX
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
@@ -1438,6 +1451,11 @@ MemoryMax=32M
 CPUQuota=10%
 TasksMax=32
 TimeoutStartSec=60
+RuntimeDirectory=vc-docker-proxy
+DirectoryMode=0750
+
+[Install]
+WantedBy=multi-user.target
 """
 
 
@@ -1559,11 +1577,11 @@ def preflight(args, need_root: bool = True) -> list:
                         "collect container logs with the journald log driver instead")
         elif not os.path.exists(DOCKER_SOCKET):
             add("fail", "--docker-proxy: no standard Docker daemon detected (%s is missing)" % DOCKER_SOCKET)
-        elif not _port_free(PROXY_PORT) and not _unit_active(PROXY_UNIT_NAME):
-            add("fail", "--docker-proxy: 127.0.0.1:%d is already in use by another service" % PROXY_PORT)
+        elif os.path.exists(PROXY_SOCK) and not _unit_active(PROXY_UNIT_NAME):
+            add("fail", "--docker-proxy: %s exists already and the unit is not ours (stale socket?)" % PROXY_SOCK)
         else:
-            add("ok", "--docker-proxy: standard daemon at %s; the read-only collect proxy will serve "
-                      "127.0.0.1:%d" % (DOCKER_SOCKET, PROXY_PORT))
+            add("ok", "--docker-proxy: standard daemon at %s; the read-only collect proxy will listen on "
+                      "the protected socket %s" % (DOCKER_SOCKET, PROXY_SOCK))
         if ep:
             add("warn", "--docker-endpoint wins over --docker-proxy: the agent will use the endpoint you gave")
     # the hub, exactly as the agent will reach it
@@ -1631,9 +1649,9 @@ def cmd_install(args) -> int:
     if dry:
         print("+ create user %s, groups adm,systemd-journal%s" % (SERVICE_USER, ",docker" if args.docker else ""))
         if args.docker_proxy:
-            print("+ install the collect proxy: user %s (group docker), program %s, unit %s on 127.0.0.1:%d%s"
-                  % (PROXY_USER, os.path.join(INSTALL_DIR, "vc-docker-proxy"), PROXY_UNIT_NAME, PROXY_PORT,
-                     "" if args.docker_endpoint else ", [collect] docker = http://127.0.0.1:%d" % PROXY_PORT))
+            print("+ install the collect proxy: user %s (group docker), program %s, unit %s on %s%s"
+                  % (PROXY_USER, os.path.join(INSTALL_DIR, "vc-docker-proxy"), PROXY_UNIT_NAME, PROXY_SOCK,
+                     "" if args.docker_endpoint else ", [collect] docker = %s" % PROXY_SOCK))
         print("+ install %s -> %s (root:root 0755), symlink %s" % (os.path.abspath(sys.argv[0]), INSTALL_PATH, BIN_LINK))
         print("+ write %s (0640 root:%s)%s" % (CONF_PATH, SERVICE_USER, ", " + CA_PATH if args.ca_file else ""))
         print("+ enroll with %s as %s, write %s" % (args.hub, hostname(), TOKEN_PATH))
@@ -1680,7 +1698,7 @@ def cmd_install(args) -> int:
         if args.docker_endpoint:
             cp["collect"]["docker"] = args.docker_endpoint
         elif args.docker_proxy:
-            cp["collect"]["docker"] = "http://127.0.0.1:%d" % PROXY_PORT
+            cp["collect"]["docker"] = PROXY_SOCK
         for spec in args.log or []:
             _apply_log_spec(cp, spec)
         _write_conf(cp)
@@ -1713,6 +1731,12 @@ def cmd_install(args) -> int:
         except OSError as e:
             log("enrolled, but the token could not be saved (%s): revoke this host on the hub and reinstall" % e)
             return 4
+        # K3-audit F5 : l'identité machine est résolue ICI, en root ; le service
+        # non privilégié relira la valeur épinglée, jamais product_uuid.
+        mh = machine_hash()
+        if mh and cp["hub"].get("machine_sha256", "") != mh:
+            cp["hub"]["machine_sha256"] = mh
+            _write_conf(cp)
     # 4. activate, then prove the whole chain with a first real report from inside the sandbox
     sh(["systemctl", "daemon-reload"], False)
     sh(["systemctl", "enable", "vigicortex-agent.timer"], False)
@@ -1829,7 +1853,7 @@ def _install_docker_proxy() -> None:
     os.chown(dst + ".new", 0, 0)
     os.replace(dst + ".new", dst)
     _write_secret(os.path.join(UNIT_DIR, PROXY_UNIT_NAME),
-                  PROXY_SERVICE_UNIT.format(user=PROXY_USER, path=dst, port=PROXY_PORT), 0o644, 0, 0)
+                  PROXY_SERVICE_UNIT.format(user=PROXY_USER, group=SERVICE_USER, path=dst, sock=PROXY_SOCK), 0o644, 0, 0)
     sh(["systemctl", "daemon-reload"], False)
     sh(["systemctl", "enable", "--now", PROXY_UNIT_NAME], False)
 

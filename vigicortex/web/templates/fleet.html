@@ -12,7 +12,7 @@
   <a class="card {{ 'med' if summary['medium'] else 'ok' }}" href="/findings?min_severity=medium"><div class="k">Medium</div><div class="v">{{ summary['medium'] }}</div></a>
   <div class="card {{ 'ok' if not (states.silent or states.down or states.never) else 'high' }}"><div class="k">Hosts reporting</div><div class="v">{{ states.ok }}<span class="of"> / {{ hosts|length }}</span></div></div>
   <div class="card {{ 'med' if updates else 'ok' }}"><div class="k">Hosts with security updates</div><div class="v">{{ updates }}</div></div>
-  <a class="card high" href="#action-needed"><div class="k">Action needed</div><div class="v">{{ items|length }}</div></a>
+  <a class="card{{ ' high' if items|length else ' ok' }}" href="#action-needed"><div class="k">Action needed</div><div class="v">{{ items|length }}</div></a>
 </div>
 
 {% if degraded %}
@@ -22,7 +22,7 @@
 {% if not hosts %}
 <div class="panel empty">No host enrolled yet. {% if me and me.can('operate') %}<a href="/enroll">Add the first one</a>.{% endif %}</div>
 {% else %}
-<div class="tablewrap"><div class="scroll-hint">mobile : earlier end of fixed column — slide right for the other columns</div><table>
+<div class="tablewrap"><div class="scroll-hint">first column stays pinned — slide right for the rest</div><table class="sticky-fcol">
 <thead><tr><th>Host</th><th>Address</th><th>State</th><th>Collect</th><th>System</th><th>Open findings</th><th>Updates</th><th>Disk</th><th>Memory</th><th class="num">Load</th><th>Last report</th></tr></thead>
 <tbody>
 {% for h in hosts %}

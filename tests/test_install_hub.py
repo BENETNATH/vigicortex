@@ -106,10 +106,21 @@ while a and a[0] in ("-c", "-C"):
     a = a[2:]
 cmd = a[0] if a else ""
 st = os.environ["FAKE_GIT_STATE"]
-if cmd == "pull":
-    open(st, "w").write("pulled")
+def state():
+    return open(st).read() if os.path.exists(st) else ""
+def set_state(s):
+    open(st, "w").write(s)
+if cmd == "fetch":
+    set_state("fetched")
+elif cmd == "merge":
+    set_state("merged")
 elif cmd == "rev-parse":
-    print(os.environ["FAKE_HEAD_NEW" if os.path.exists(st) else "FAKE_HEAD_OLD"])
+    is_origin = len(a) > 1 and a[1].startswith("origin/")
+    fetched = state() != ""
+    if is_origin:
+        print(os.environ["FAKE_HEAD_NEW" if fetched else "FAKE_HEAD_OLD"])
+    else:
+        print(os.environ["FAKE_HEAD_NEW" if state() == "merged" else "FAKE_HEAD_OLD"])
 elif cmd == "tag":
     print(os.environ.get("FAKE_TAGS", ""))
 elif cmd == "verify-tag":
@@ -155,10 +166,12 @@ def run_update_wrapper(tmp_path, **env):
 
 
 def test_update_wrapper_config_verifies_signed_tags():
-    """F10: the generated wrapper verifies the release tag, honours VC_REQUIRE_SIGNED_TAG,
-    and keeps the --ff-only guard."""
+    """F10: the generated wrapper verifies the release tag BEFORE merging, honours
+    VC_REQUIRE_SIGNED_TAG (refusal covers the no-tag case too — audit K3), and keeps
+    the --ff-only guard."""
     text = SCRIPT.read_text()
-    assert "git verify-tag" in text and "VC_REQUIRE_SIGNED_TAG" in text and "pull --ff-only" in text
+    assert "git verify-tag" in text and "VC_REQUIRE_SIGNED_TAG" in text
+    assert "fetch origin" in text and "merge --ff-only" in text
 
 
 def test_update_wrapper_proceeds_when_the_tag_verifies(tmp_path):
@@ -180,7 +193,18 @@ def test_update_wrapper_warns_but_proceeds_by_default(tmp_path):
     assert r.returncode == 0 and "WARNING" in out and "INSTALL-RAN" in out
 
 
-def test_update_wrapper_no_tag_is_only_a_warning_even_when_required(tmp_path):
+def test_update_wrapper_refuses_a_revision_without_tag_when_required(tmp_path):
+    """Audit K3 F10: with VC_REQUIRE_SIGNED_TAG=1, an UNTAGGED revision must be refused
+    (before: a WARNING let it through), and the local tree stays on the old commit."""
     r = run_update_wrapper(tmp_path, FAKE_TAGS="", VC_REQUIRE_SIGNED_TAG="1")
     out = r.stdout + r.stderr
-    assert r.returncode == 0 and "WARNING" in out and "INSTALL-RAN" in out
+    assert r.returncode != 0 and "REFUSING" in out and "INSTALL-RAN" not in out
+
+
+def test_update_wrapper_verifies_before_merging(tmp_path):
+    """Audit K3 F10: verification happens before the tree moves — a refused tag
+    leaves HEAD on the old revision (fetch ≠ merge)."""
+    r = run_update_wrapper(tmp_path, FAKE_VERIFY_RC="1", VC_REQUIRE_SIGNED_TAG="1")
+    assert r.returncode != 0
+    # the shim makes `merge` write "merged": a refusal must never have reached it
+    assert (tmp_path / "gitstate").read_text() != "merged"

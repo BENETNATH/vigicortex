@@ -382,15 +382,39 @@ def test_wrong_password_creates_no_mfa_challenge(s, monkeypatch):
         assert d.execute("SELECT COUNT(*) FROM mfa_challenges WHERE purpose='login'").fetchone()[0] == 0
 
 
-def test_login_is_capped_per_account(s):
-    """Audit F3: a per-account cap on /login bounds mails and code spraying, right passwords or not."""
+def test_dist_serves_the_docker_proxy_too(s):
+    """K3-audit (6a44f51): --docker-proxy doit être utilisable via la commande du portail —
+    /dist sert le proxy AUSSI, pas seulement l'agent."""
+    (s.dist_dir / "vc-docker-proxy").write_text("# proxy file\n")
+    r = TestClient(app_ingest.create_app(s)).get("/dist/vc-docker-proxy")
+    assert r.status_code == 200 and r.content == b"# proxy file\n"
+
+
+def test_login_is_capped_per_account_on_failures_only(s, tmp_path, monkeypatch):
+    """Audit K3-654e698: the per-account cap consumes FAILED passwords only — valid
+    logins never lock; and it trips across IPs without tripping the per-IP wall."""
     add_user(s, "vera", "viewer")
     c = TestClient(app_admin.create_app(s))
     for _ in range(10):
-        assert login(c).status_code == 303
+        assert login(c).status_code == 303                       # succès : pas de consommation
     r = login(c)
-    assert r.status_code == 200 and "Too many sign-in attempts" in r.text and "set-cookie" not in r.headers
-    assert login(c, "vera").status_code == 303                                 # other accounts unaffected
+    assert r.status_code == 303 and "set-cookie" in r.headers    # … et ça passe encore
+
+    # multi-IP (XFF honoré grâce à VC_TRUSTED_PROXIES) : le mur par IP n'entre pas en jeu,
+    # seul le plafond par compte doit s'appliquer aux échecs répétés du même compte.
+    monkeypatch.setenv("VC_TRUSTED_PROXIES", "127.0.0.1")
+    st = config.load()
+    c2 = TestClient(app_admin.create_app(st), client=("127.0.0.1", 4444))  # pair « proxy » d'après XFF
+    for i in range(10):
+        hdr = {"X-Forwarded-For": f"10.0.0.{i + 1}"}             # 10 IP distinctes
+        r = c2.post("/login", data={"username": "vera", "password": "wrong password here"}, headers=hdr)
+        assert "Too many sign-in attempts" not in r.text and "set-cookie" not in r.headers
+    # 11ᵉ essai pour le même compte verrouillé, même depuis une IP neuve :
+    r = c2.post("/login", data={"username": "vera", "password": PW}, headers={"X-Forwarded-For": "10.99.0.1"})
+    assert "Too many sign-in attempts" in r.text and "set-cookie" not in r.headers
+    # autre compte inchangé (via l'aide login() : follow_redirects=False → le 303 natif)
+    r = login(c2, "admin")
+    assert r.status_code == 303
 
 
 def test_required_2fa_limits_new_accounts_to_set_up(s, monkeypatch):

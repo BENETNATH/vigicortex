@@ -580,12 +580,25 @@ def test_machine_hash_falls_back_to_other_identities(agent, monkeypatch):
     assert agent.machine_hash() == ""                                       # truly nothing: the hub flags it
 
 
+def test_machine_hash_prefers_the_install_pinned_identity(agent, monkeypatch):
+    """Audit K3-F5 (654e698): the service user cannot read /sys/.../product_uuid (0400
+    root) — the install-time value pinned in the conf wins; live probes stay the fallback."""
+    import configparser
+    monkeypatch.setattr(agent, "read_file", lambda p, limit=1 << 20: "")  # rien de lisible
+    cp = configparser.ConfigParser()
+    cp["hub"] = {"machine_sha256": "b" * 64}
+    assert agent.machine_hash(cp) == "b" * 64
+    cp["hub"]["machine_sha256"] = "not-hex!"
+    assert agent.machine_hash(cp) == ""                                   # config invalide : lecture live
+    assert agent.machine_hash(None) == ""                                 # pas de conf : comportement d'origine
+
+
 def test_preflight_warns_without_machine_identity(agent, monkeypatch):
     """Audit F5: the preflight lists a missing machine identity as a warning, never a failure."""
-    monkeypatch.setattr(agent, "machine_hash", lambda: "")
+    monkeypatch.setattr(agent, "machine_hash", lambda *a, **kw: "")
     res = agent.preflight(pf_args(hub="https://127.0.0.1:1"), need_root=False)
     assert levels(res, "machine identity") == ["warn"]
-    monkeypatch.setattr(agent, "machine_hash", lambda: "ab" * 32)
+    monkeypatch.setattr(agent, "machine_hash", lambda *a, **kw: "ab" * 32)
     res = agent.preflight(pf_args(hub="https://127.0.0.1:1"), need_root=False)
     assert levels(res, "machine identity") == []
 
