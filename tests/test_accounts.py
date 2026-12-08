@@ -382,15 +382,43 @@ def test_wrong_password_creates_no_mfa_challenge(s, monkeypatch):
         assert d.execute("SELECT COUNT(*) FROM mfa_challenges WHERE purpose='login'").fetchone()[0] == 0
 
 
-def test_login_is_capped_per_account(s):
-    """Audit F3: a per-account cap on /login bounds mails and code spraying, right passwords or not."""
-    add_user(s, "vera", "viewer")
+def test_wrong_passwords_cannot_lock_an_account(s):
+    """Someone without the password must not be able to keep the owner out: wrong attempts
+    interleaved with right ones (which reset the per-IP lockout) never block the right password."""
     c = TestClient(app_admin.create_app(s))
-    for _ in range(10):
-        assert login(c).status_code == 303
-    r = login(c)
-    assert r.status_code == 200 and "Too many sign-in attempts" in r.text and "set-cookie" not in r.headers
-    assert login(c, "vera").status_code == 303                                 # other accounts unaffected
+    for i in range(20):
+        r = login(c, pw=PW if i % 5 == 4 else "wrong password here")
+        assert r.status_code == (303 if i % 5 == 4 else 200), i
+    assert login(c).status_code == 303
+
+
+def test_signin_code_mails_are_capped_but_the_last_code_still_works(s, monkeypatch):
+    """At most 10 sign-in code mails per account and hour; past that, a right password still
+    reaches the second step and the last code sent still signs in."""
+    from vigicortex import notify
+    sent = []
+    monkeypatch.setattr(notify, "email_ready", lambda st: True)
+    monkeypatch.setattr(notify, "send_email_to", lambda st, to, subj, body: sent.append((to, body)))
+    app = app_admin.create_app(s)
+    c = TestClient(app)
+    login(c)
+    c.post("/api/v1/me/2fa/email", json={"password": PW, "email": "ops@example.org"}, headers=CSRF)
+    code = [w for w in sent[-1][1].split() if w.isdigit() and len(w) == 6][0]
+    assert c.post("/api/v1/me/2fa/confirm", json={"kind": "email", "code": code}, headers=CSRF).json()["ok"]
+    sent.clear()
+    for _ in range(12):
+        with dbm.session(s.db_path) as d:                                  # every sign-in may mail again
+            d.execute("UPDATE mfa_challenges SET sent_at=sent_at-%d" % (accounts.RESEND_AFTER + 5,))
+        n = TestClient(app)
+        r = login(n)
+        assert r.status_code == 303 and r.headers["location"].startswith("/login/2fa")
+    assert len(sent) == 10
+    with dbm.session(s.db_path) as d:
+        d.execute("UPDATE mfa_challenges SET sent_at=sent_at-%d" % (accounts.RESEND_AFTER + 5,))
+    assert "A new code was sent" not in n.post("/login/2fa", data={"resend": "1"}).text
+    assert len(sent) == 10                                                 # the resend button is capped too
+    last = [w for w in sent[-1][1].split() if w.isdigit() and len(w) == 6][0]
+    assert n.post("/login/2fa", data={"code": last}, follow_redirects=False).status_code == 303
 
 
 def test_required_2fa_limits_new_accounts_to_set_up(s, monkeypatch):

@@ -140,7 +140,9 @@ def create_app(settings: Settings) -> FastAPI:
     env.filters["ago"] = _ago
     env.filters["ts"] = _ts
     lock = Lockout(max_fail=5, window=600, block=900)
-    login_cap = RateLimiter(limit=10, window=3600)     # POST /login per account name, per hour (audit F3)
+    # sign-in code e-mails per account and hour; checked only once the password is right, so a
+    # stranger can neither lock an account nor make it mail
+    code_mails = RateLimiter(limit=10, window=3600)
     # cookies marked Secure and HSTS when the BROWSER talks HTTPS: to the hub itself, or to a TLS
     # reverse proxy in front of a plain-HTTP admin listener (VC_ADMIN_TLS=0)
     https = (bool(settings.tls_cert) and settings.admin_tls) or settings.public_url.startswith("https://")
@@ -832,9 +834,6 @@ def create_app(settings: Settings) -> FastAPI:
         if wait:
             return page(request, "login.html", nxt=nxt, error=f"Too many failed attempts: wait {wait // 60 + 1} min.",
                         username=uname)
-        if not login_cap.allow(form.get("username", "").strip().lower()):   # bounds mails and spraying (F3)
-            return page(request, "login.html", nxt=nxt, error="Too many sign-in attempts. Wait and retry.",
-                        username=uname)
 
         def run():
             with dbm.session(settings.db_path) as c:
@@ -842,7 +841,7 @@ def create_app(settings: Settings) -> FastAPI:
                 if not u:
                     return None, None
                 if u["mfa"]:                                   # password right: second step
-                    handle, code = accounts.start_login(c, u, ip)
+                    handle, code = accounts.start_login(c, u, ip, may_mail=lambda: code_mails.allow(str(u["id"])))
                     return ("mfa", handle, code, u["email"]), u
                 dbm.audit(c, f"user:{u['username']}", "login", ip)
                 return ("session", accounts.new_session(c, u["id"], ip)), u
@@ -914,7 +913,8 @@ def create_app(settings: Settings) -> FastAPI:
             def again():
                 with dbm.session(settings.db_path) as c:
                     ch, u = accounts.login_challenge(c, handle)
-                    return accounts.resend_login_code(c, handle), (u["email"] if u else "")
+                    return (accounts.resend_login_code(c, handle, may_mail=lambda: code_mails.allow(str(u["id"]))),
+                            u["email"] if u else "")
             code, email = await run_in_threadpool(again)
             err = await _send_login_code(email, code) if code else ""
             return page(request, "login_2fa.html", nxt=nxt, method=ctx[0], email=ctx[1], error=err,

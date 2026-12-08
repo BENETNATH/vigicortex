@@ -284,10 +284,11 @@ EMAIL_RE = re.compile(r"^[^@\s<>\"']{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,}$")
 
 
 # ---- login, second step
-def start_login(c, u, ip: str, now: float | None = None) -> tuple[str, str]:
+def start_login(c, u, ip: str, now: float | None = None, may_mail=lambda: True) -> tuple[str, str]:
     """Second step of a login. Returns (handle for the cookie, e-mail code to send or '').
     A live challenge of the account is reused (new handle, same row) so repeated sign-ins do
-    not pile up rows or mail: a new code only goes out once RESEND_AFTER passed (audit F3)."""
+    not pile up rows or mail: a new code only goes out once RESEND_AFTER passed, and only if
+    may_mail() agrees. Without a new code the last one sent stays valid."""
     now = now or time.time()
     c.execute("DELETE FROM mfa_challenges WHERE created_at<?", (now - CHALLENGE_TTL,))
     old = c.execute("SELECT * FROM mfa_challenges WHERE user_id=? AND purpose='login' AND created_at>=? "
@@ -296,13 +297,13 @@ def start_login(c, u, ip: str, now: float | None = None) -> tuple[str, str]:
     handle = secrets.token_urlsafe(32)
     if old:
         c.execute("UPDATE mfa_challenges SET id_hash=? WHERE id_hash=?", (hash_secret(handle), old["id_hash"]))
-        if u["mfa"] == "email" and now - old["sent_at"] >= RESEND_AFTER:
+        if u["mfa"] == "email" and now - old["sent_at"] >= RESEND_AFTER and may_mail():
             code = _code6()
             c.execute("UPDATE mfa_challenges SET code_hash=?, sent_at=? WHERE id_hash=?",
                       (hash_secret(code), now, hash_secret(handle)))
             return handle, code
         return handle, ""
-    code = _code6() if u["mfa"] == "email" else ""
+    code = _code6() if u["mfa"] == "email" and may_mail() else ""
     c.execute("INSERT INTO mfa_challenges(id_hash, user_id, purpose, created_at, sent_at, code_hash, ip) "
               "VALUES(?,?,?,?,?,?,?)", (hash_secret(handle), u["id"], "login", now, now if code else 0,
                                         hash_secret(code) if code else "", ip[:64]))
@@ -324,11 +325,12 @@ def login_challenge(c, handle: str, now: float | None = None):
     return ch, u
 
 
-def resend_login_code(c, handle: str, now: float | None = None) -> str:
-    """A new e-mail code if the last one is older than RESEND_AFTER seconds, else ''."""
+def resend_login_code(c, handle: str, now: float | None = None, may_mail=lambda: True) -> str:
+    """A new e-mail code if the last one is older than RESEND_AFTER seconds and may_mail()
+    agrees, else ''."""
     now = now or time.time()
     ch, u = login_challenge(c, handle, now)
-    if not ch or u["mfa"] != "email" or now - ch["sent_at"] < RESEND_AFTER:
+    if not ch or u["mfa"] != "email" or now - ch["sent_at"] < RESEND_AFTER or not may_mail():
         return ""
     code = _code6()
     c.execute("UPDATE mfa_challenges SET code_hash=?, sent_at=? WHERE id_hash=?", (hash_secret(code), now, ch["id_hash"]))
