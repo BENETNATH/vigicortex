@@ -98,10 +98,15 @@ period (5 min critical, 15 min otherwise) is sent raw by the hub; agent messages
   filter, address families limited to UNIX/IPv4/IPv6, 64 MB memory and 25 % CPU caps.
 * It reads logs through the `adm` and `systemd-journal` groups. Docker access is opt-in: the
   `docker` group is root-equivalent and is reported as a hygiene finding; prefer a read-only
-  docker-socket-proxy on loopback — one ships with the agent: `vc-agent install --docker-proxy`
-  installs `vigicortex-docker-proxy.service`, loopback-only, GET only on a fixed allow-list,
-  running as its own system user `vc-docker-proxy`, the sole member of the `docker` group (that
-  user carries the risk, never the agent; the proxy has no authentication, by design). The agent
+  docker-socket-proxy — one ships with the agent: `vc-agent install --docker-proxy` installs
+  `vigicortex-docker-proxy.service`, GET only on a fixed allow-list, running as its own system
+  user `vc-docker-proxy`, the sole member of the `docker` group. What it relays is still
+  sensitive: container details carry their environment variables (often secrets) and their
+  logs. So it has no TCP port, which every local user and any container on the host network
+  could reach: it serves the unix socket `/run/vigicortex-docker-proxy/docker.sock`, mode 0660,
+  group `vc-docker-proxy`, whose only other member is the agent user. Anyone added to that group
+  can read every container's environment. A third-party proxy given with `--docker-endpoint
+  http://127.0.0.1:PORT` has no such restriction. The agent
   itself only issues `GET` requests on an allow-list of
   Docker API paths (`/containers/json`, `/containers/<id>/json`, `/containers/<id>/logs`).
 * The program file is root-owned and not writable by the agent; the agent checks this.

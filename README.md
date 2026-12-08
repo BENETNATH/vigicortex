@@ -334,7 +334,7 @@ What gets installed on a client:
 | `/var/lib/vigicortex-agent/state.json` | cursors and last status (0600) |
 | `vigicortex-agent.service` / `.timer` | every 15 min ± 2 min, hardened sandbox, 64 MB / 25 % CPU caps |
 | user `vigicortex` | no shell, groups `adm` + `systemd-journal` (+ `docker` only if asked) |
-| `vigicortex-docker-proxy.service`, user `vc-docker-proxy` | only with `--docker-proxy`: the read-only collect proxy (`vc-agent docker-proxy`, loopback :23755), the sole member of the `docker` group |
+| `vigicortex-docker-proxy.service`, user `vc-docker-proxy` | only with `--docker-proxy`: the read-only collect proxy (`vc-agent docker-proxy`, socket `/run/vigicortex-docker-proxy/docker.sock` for the agent only), the sole member of the `docker` group; the agent user joins group `vc-docker-proxy` |
 
 ## Log sources
 
@@ -348,10 +348,11 @@ Each client collects, with no configuration:
    read. Containers using the `journald` log driver are read through the journal and labelled
    `docker:<name>`. Exclude noisy ones with `exclude_containers = name-glob, ...`. The agent
    never joins the `docker` group (root-equivalent): it reads containers through a read-only
-   HTTP proxy on loopback — `sudo vc-agent install --docker-proxy` installs the built-in one
-   (its own system user `vc-docker-proxy`, the group's sole member, GET only on a fixed
-   allow-list, listens on `127.0.0.1:23755`), or `--docker-endpoint http://127.0.0.1:PORT`
-   points at any other read-only socket proxy. Docker running rootless has no standard socket
+   proxy — `sudo vc-agent install --docker-proxy` installs the built-in one (its own system
+   user `vc-docker-proxy`, the group's sole member, GET only on a fixed allow-list, on the unix
+   socket `/run/vigicortex-docker-proxy/docker.sock`, mode 0660, group `vc-docker-proxy`, which
+   only the agent user joins), or `--docker-endpoint http://127.0.0.1:PORT` points at any other
+   read-only socket proxy (a loopback TCP port is open to every local user). Docker running rootless has no standard socket
    to relay: use the journald log driver for containers instead.
 3. **Custom sources** for applications running as services or writing their own files, declared
    on the client in `/etc/vigicortex/agent.conf`:
@@ -402,7 +403,7 @@ Collector settings (`[collect]` section):
 |---|---|---|
 | `journal` | `auto` | `off` to ignore the journal |
 | `syslog_files` | `auto` | `on` to read `/var/log/*` files even with a journal, `off` never |
-| `docker` | `auto` | `off`, a socket path, or `http://127.0.0.1:PORT` (loopback read-only proxy only; `--docker-proxy` installs the built-in one on 23755) |
+| `docker` | `auto` | `off`, a socket path, or `http://127.0.0.1:PORT` (loopback read-only proxy only; `--docker-proxy` installs the built-in one and sets `/run/vigicortex-docker-proxy/docker.sock`) |
 | `exclude_containers` | | comma-separated name globs |
 | `max_lines` | `100000` | lines read per run per source family; beyond, the agent skips to the newest lines (and says so) rather than falling behind |
 | `ports` | `on` | report listening ports |

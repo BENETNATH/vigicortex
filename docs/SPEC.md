@@ -54,7 +54,7 @@ can use.
 | S4 | Credentials: client tokens and API tokens stored as SHA-256 only; enrollment codes single-use, short-lived, stored hashed; portal passwords stored as scrypt, sessions as SHA-256; brute-force lockout; constant-time comparisons; no secret in logs. |
 | S5 | Transport: TLS required (own cert or reverse proxy); plain HTTP refused unless explicitly allowed for loopback testing; clients can pin a private CA. |
 | S6 | Web hardening: CSP without inline script, no framing, no sniffing, no referrer, CSRF defence on every state-changing call, autoescaped templates. |
-| S7 | Least privilege and sandboxing: hub and client run as dedicated unprivileged users under hardened systemd units; Docker access on clients is opt-in and flagged as root-equivalent — the built-in collect proxy (`--docker-proxy`) keeps it on its own unprivileged, loopback-only user. |
+| S7 | Least privilege and sandboxing: hub and client run as dedicated unprivileged users under hardened systemd units; Docker access on clients is opt-in and flagged as root-equivalent — the built-in collect proxy (`--docker-proxy`) keeps it on its own unprivileged user, behind a unix socket only the agent user may open. |
 | S8 | Token theft detection: a token is bound to the machine identity seen at enrollment; a mismatch raises a critical finding. Tokens are revocable instantly. |
 | S9 | Everything the operator does that changes state is written to an audit table. |
 | S10 | Logs and any client-provided text are *untrusted* when shown to an LLM: API responses flag them, control characters are stripped, lengths capped. |

@@ -159,11 +159,13 @@ Ces sources restent configurées sur le client, par vous : le hub ne peut pas le
 un hub piraté pourrait faire lire n'importe quel fichier aux agents).
 
 **Conteneurs Docker.** L'agent ne rejoint jamais le groupe `docker` (équivalent root). Il lit les
-conteneurs à travers un proxy HTTP en lecture seule sur 127.0.0.1 : `sudo vc-agent install
---docker-proxy` (sur une machine déjà enrôlée : la même commande, sans `--code`) installe celui du
-dépôt — utilisateur dédié `vc-docker-proxy`, seul membre du groupe `docker`, GET uniquement sur une
-liste fixe de chemins, écoute sur `127.0.0.1:23755` — ; sinon `--docker-endpoint
-http://127.0.0.1:PORT` vers n'importe quel proxy existant. `vc-agent uninstall` le retire. Docker
+conteneurs à travers un proxy en lecture seule : `sudo vc-agent install --docker-proxy` (sur une
+machine déjà enrôlée : la même commande, sans `--code`) installe celui de l'agent — utilisateur
+dédié `vc-docker-proxy`, seul membre du groupe `docker`, GET uniquement sur une liste fixe de
+chemins, socket Unix `/run/vigicortex-docker-proxy/docker.sock` (0660) accessible au seul groupe
+`vc-docker-proxy`, dont l'agent est l'unique autre membre — ; sinon `--docker-endpoint
+http://127.0.0.1:PORT` vers n'importe quel proxy existant (un port TCP local est accessible à
+tous les utilisateurs de la machine). `vc-agent uninstall` le retire. Docker
 rootless : pas de socket standard à relayer, utilisez le driver journald pour les conteneurs.
 
 ## Mettre à jour les agents

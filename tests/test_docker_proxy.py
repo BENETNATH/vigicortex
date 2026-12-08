@@ -1,7 +1,7 @@
 """The read-only Docker collect proxy (`vc-agent docker-proxy`) and `vc-agent install
---docker-proxy`. The proxy listens on loopback only and relays GET on the agent's exact
-allow-list to /var/run/docker.sock, as its own system user (the sole docker-group member); the
-agent itself never touches the socket."""
+--docker-proxy`. The proxy serves a unix socket only its own group (the agent user) may use and
+relays GET on the agent's exact allow-list to /var/run/docker.sock, as its own system user (the
+sole docker-group member); the agent itself never touches the daemon socket."""
 import argparse
 import contextlib
 import http.client
@@ -11,6 +11,7 @@ import os
 import shutil
 import socket
 import socketserver
+import stat
 import struct
 import subprocess
 import tempfile
@@ -55,9 +56,8 @@ def start_fake_docker(path, bodies, requests):
     return srv
 
 
-def raw_request(url, method, path, headers=None):
-    host, _, port = url.split("://", 1)[1].rpartition(":")
-    c = http.client.HTTPConnection(host, int(port), timeout=10)
+def raw_request(agent, listen, method, path, headers=None):
+    c = agent._UnixConn(listen, 10)
     try:
         c.request(method, path, headers=headers or {})
         r = c.getresponse()
@@ -78,19 +78,20 @@ def short_dir():
 
 @pytest.fixture()
 def docker_proxy(agent):
-    """The real proxy, serving on an ephemeral loopback port in front of a fake docker.sock."""
+    """The real proxy, serving its unix socket in front of a fake docker.sock."""
     mod = agent
     with short_dir() as d:
         sock = os.path.join(d, "docker.sock")
         bodies, requests = {}, []
         daemon = start_fake_docker(sock, bodies, requests)
-        proxy = mod.make_proxy_server(0, sock)
+        listen = os.path.join(d, "proxy.sock")
+        proxy = mod.make_proxy_server(listen, sock)
         threading.Thread(target=lambda: proxy.serve_forever(0.05), daemon=True).start()
 
         class Stack:
             pass
         s = Stack()
-        s.mod, s.url = mod, "http://127.0.0.1:%d" % proxy.server_address[1]
+        s.mod, s.url = mod, listen
         s.bodies, s.requests, s.proxy = bodies, requests, proxy
         try:
             yield s
@@ -104,7 +105,7 @@ def docker_proxy(agent):
 # ---------------------------------------------------------------- the proxy itself
 
 def test_agent_round_trip_through_the_proxy(agent, docker_proxy):
-    """The full GET round-trip as installed: agent DockerAPI -> proxy -> fake daemon, no auth anywhere."""
+    """The full GET round-trip as installed: agent DockerAPI -> proxy socket -> fake daemon."""
     cid = "a" * 64
     d = docker_proxy
     d.bodies["/_ping"] = b"OK"
@@ -118,15 +119,15 @@ def test_agent_round_trip_through_the_proxy(agent, docker_proxy):
     assert api.inspect(cid)["Config"]["Tty"] is False
     assert api.logs(cid, 1.5, 100) == frame(1, "2026-01-01T00:00:01.5Z hello\n")
     assert any(p.startswith("/containers/%s/logs?" % cid) for p in d.requests)   # query string forwarded
-    status, _, body = raw_request(d.url, "GET", "/containers/json",
-                                  headers={"Authorization": "Bearer bogus"})
-    assert status == 200 and body                                        # zero auth, by design (loopback)
+    st = os.stat(d.url)
+    assert stat.S_ISSOCK(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o660    # owner and group only
+    assert d.proxy.socket.family == socket.AF_UNIX                            # no TCP port for every local user
 
 
 def test_only_get_is_relayed(docker_proxy):
     docker_proxy.bodies["/containers/json"] = b"[]"
     for method in ("POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"):
-        status, allow, _ = raw_request(docker_proxy.url, method, "/containers/json")
+        status, allow, _ = raw_request(docker_proxy.mod, docker_proxy.url, method, "/containers/json")
         assert status == 405 and allow == "GET", method
     assert docker_proxy.requests == []                                   # the daemon never saw them
 
@@ -141,7 +142,7 @@ BAD_PATHS = ["/containers/json/../etc/passwd", "/../../etc/passwd", "/containers
 @pytest.mark.parametrize("path", BAD_PATHS)
 def test_paths_outside_the_allow_list_are_refused(docker_proxy, path):
     docker_proxy.bodies["/containers/json"] = b"[]"
-    status, _, body = raw_request(docker_proxy.url, "GET", path)
+    status, _, body = raw_request(docker_proxy.mod, docker_proxy.url, "GET", path)
     assert status == 403, path
     assert json.loads(body)["message"]
     assert docker_proxy.requests == []
@@ -150,40 +151,47 @@ def test_paths_outside_the_allow_list_are_refused(docker_proxy, path):
 def test_responses_are_bounded_like_the_agent(docker_proxy, monkeypatch):
     monkeypatch.setattr(docker_proxy.mod, "MAX_BODY", 64)
     docker_proxy.bodies["/containers/json"] = b"x" * 200
-    status, _, body = raw_request(docker_proxy.url, "GET", "/containers/json")
+    status, _, body = raw_request(docker_proxy.mod, docker_proxy.url, "GET", "/containers/json")
     assert status == 200 and body == b"x" * 64                           # truncated where the agent truncates
 
 
-def test_missing_daemon_socket_answers_clean_502(agent, tmp_path):
-    proxy = agent.make_proxy_server(0, str(tmp_path / "gone.sock"))
-    threading.Thread(target=lambda: proxy.serve_forever(0.05), daemon=True).start()
-    try:
-        url = "http://127.0.0.1:%d" % proxy.server_address[1]
-        for _ in range(2):                                               # stays up, answers the same
-            status, _, body = raw_request(url, "GET", "/containers/json")
-            assert status == 502 and "docker daemon" in json.loads(body)["message"]
-    finally:
-        proxy.shutdown()
-        proxy.server_close()
+def test_missing_daemon_socket_answers_clean_502(agent):
+    with short_dir() as d:
+        listen = os.path.join(d, "proxy.sock")
+        proxy = agent.make_proxy_server(listen, os.path.join(d, "gone.sock"))
+        threading.Thread(target=lambda: proxy.serve_forever(0.05), daemon=True).start()
+        try:
+            for _ in range(2):                                           # stays up, answers the same
+                status, _, body = raw_request(agent, listen, "GET", "/containers/json")
+                assert status == 502 and "docker daemon" in json.loads(body)["message"]
+        finally:
+            proxy.shutdown()
+            proxy.server_close()
 
 
-def test_busy_port_fails_clearly(agent, capsys):
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        s.listen(1)
-        port = s.getsockname()[1]
-        assert agent.main(["docker-proxy", "--port", str(port)]) == 2
-        err = capsys.readouterr().err
-        assert "127.0.0.1:%d" % port in err and "port" in err.lower()
+def test_unusable_listen_path_fails_clearly(agent, tmp_path, capsys):
+    path = str(tmp_path / "missing-dir" / "proxy.sock")
+    assert agent.main(["docker-proxy", "--listen", path]) == 2
+    assert path in capsys.readouterr().err
+
+
+def test_a_stale_socket_left_by_a_crash_is_replaced(agent):
+    with short_dir() as d:
+        listen = os.path.join(d, "proxy.sock")
+        agent.make_proxy_server(listen, os.path.join(d, "docker.sock")).server_close()   # file stays
+        assert os.path.exists(listen)
+        agent.make_proxy_server(listen, os.path.join(d, "docker.sock")).server_close()
 
 
 def test_proxy_unit_is_hardened(agent):
-    u = agent.PROXY_SERVICE_UNIT.format(user=agent.PROXY_USER, path=agent.INSTALL_PATH, port=agent.PROXY_PORT)
-    for d in ("User=vc-docker-proxy", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes",
-              "CapabilityBoundingSet=\n", "MemoryMax=", "CPUQuota=", "Restart=always",
-              "RestrictAddressFamilies=AF_UNIX AF_INET", "SystemCallFilter=@system-service",
-              "%s docker-proxy --port %d" % (agent.INSTALL_PATH, agent.PROXY_PORT)):
+    u = agent.PROXY_SERVICE_UNIT.format(user=agent.PROXY_USER, path=agent.INSTALL_PATH, listen=agent.PROXY_SOCKET)
+    for d in ("User=vc-docker-proxy", "Group=vc-docker-proxy", "NoNewPrivileges=yes", "ProtectSystem=strict",
+              "ProtectHome=yes", "CapabilityBoundingSet=\n", "MemoryMax=", "CPUQuota=", "Restart=always",
+              "RestrictAddressFamilies=AF_UNIX\n", "SystemCallFilter=@system-service",
+              "RuntimeDirectory=vigicortex-docker-proxy\n", "RuntimeDirectoryMode=0750\n",
+              "%s docker-proxy --listen %s\n" % (agent.INSTALL_PATH, agent.PROXY_SOCKET)):
         assert d in u, d
+    assert os.path.dirname(agent.PROXY_SOCKET) == "/run/vigicortex-docker-proxy"    # inside RuntimeDirectory
 
 
 def test_proxy_unit_starts_at_boot(agent):
@@ -191,7 +199,7 @@ def test_proxy_unit_starts_at_boot(agent):
     until the next reboot and Docker collection then stops without a word."""
     import configparser
     cp = configparser.ConfigParser(strict=False)
-    cp.read_string(agent.PROXY_SERVICE_UNIT.format(user="u", path="/p", port=1))
+    cp.read_string(agent.PROXY_SERVICE_UNIT.format(user="u", path="/p", listen="/s"))
     assert cp.get("Install", "WantedBy", fallback="") == "multi-user.target"
 
 
@@ -209,12 +217,11 @@ def levels(res, needle):
 
 
 def standard_daemon(agent, tmp_path, monkeypatch):
-    """A machine where --docker-proxy is acceptable: socket present, rootful, port free."""
+    """A machine where --docker-proxy is acceptable: socket present, rootful."""
     sock = tmp_path / "docker.sock"
     sock.write_text("")
     monkeypatch.setattr(agent, "DOCKER_SOCKET", str(sock))
     monkeypatch.setattr(agent, "_dockerd_running", lambda: "rootful")
-    monkeypatch.setattr(agent, "_port_free", lambda p: True)
 
 
 def test_preflight_refuses_the_proxy_without_a_standard_daemon(agent, tmp_path, monkeypatch):
@@ -236,22 +243,6 @@ def test_preflight_accepts_the_proxy_on_a_standard_daemon(agent, tmp_path, monke
     standard_daemon(agent, tmp_path, monkeypatch)
     res = agent.preflight(pf_args(hub="https://127.0.0.1:1", docker_proxy=True), need_root=False)
     assert levels(res, "collect proxy") == ["ok"]
-
-
-def test_preflight_fails_when_the_proxy_port_is_taken(agent, tmp_path, monkeypatch):
-    standard_daemon(agent, tmp_path, monkeypatch)
-    monkeypatch.setattr(agent, "_port_free", lambda p: False)             # the port is taken now
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        s.listen(1)
-        port = s.getsockname()[1]
-        monkeypatch.setattr(agent, "PROXY_PORT", port)
-        monkeypatch.setattr(agent, "_unit_active", lambda u: False)
-        res = agent.preflight(pf_args(hub="https://127.0.0.1:1", docker_proxy=True), need_root=False)
-        assert levels(res, "already in use") == ["fail"]
-        monkeypatch.setattr(agent, "_unit_active", lambda u: True)       # our own proxy already serves it
-        res = agent.preflight(pf_args(hub="https://127.0.0.1:1", docker_proxy=True), need_root=False)
-        assert levels(res, "collect proxy") == ["ok"]
 
 
 def test_preflight_warns_when_an_explicit_endpoint_wins_over_the_proxy(agent, tmp_path, monkeypatch):
@@ -313,8 +304,10 @@ def test_install_docker_proxy_sets_everything_up(sandbox):
     assert "User=vc-docker-proxy" in unit
     assert "ExecStart=/usr/bin/python3 %s docker-proxy" % agent.INSTALL_PATH in unit   # the installed agent itself
     conf = open(agent.CONF_PATH).read()
-    assert "docker = http://127.0.0.1:%d" % agent.PROXY_PORT in conf             # [collect] points at it
-    assert not any("docker" in c and c.endswith("vigicortex") for c in cmds)     # the agent user never joins
+    assert "docker = %s" % agent.PROXY_SOCKET in conf                            # [collect] points at it
+    agent_groups = [g for c in cmds if c.startswith("usermod -aG ") and c.endswith(" vigicortex")
+                    for g in c.split()[2].split(",")]
+    assert "vc-docker-proxy" in agent_groups and "docker" not in agent_groups    # the proxy's group, never docker
 
 
 def test_install_keeps_an_explicit_docker_endpoint(sandbox):
@@ -353,3 +346,4 @@ def test_uninstall_removes_the_proxy_too(sandbox):
     cmds = [c for _, c in events]
     assert any("disable --now vigicortex-docker-proxy.service" in c for c in cmds)
     assert any(c == "userdel vc-docker-proxy" for c in cmds)
+    assert any(c == "groupdel vc-docker-proxy" for c in cmds)
