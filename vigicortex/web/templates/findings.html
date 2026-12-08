@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% block title %}Findings · VigiCortex{% endblock %}
 {% block body %}
 <div class="head"><div><h1>Findings</h1><div class="sub">{{ findings|length }} shown · CVE, disk and service findings close by themselves when their cause is gone</div></div></div>
 
@@ -7,7 +8,7 @@
   <select name="min_severity" aria-label="minimum severity">{% for s in ['info','low','medium','high','critical'] %}<option value="{{ s }}" {{ 'selected' if s == min_severity }}>{{ s }} and above</option>{% endfor %}</select>
   <select name="host" aria-label="host"><option value="">All hosts</option>{% for hn in hosts %}<option {{ 'selected' if hn == host }}>{{ hn }}</option>{% endfor %}</select>
   <select name="kind" aria-label="kind"><option value="">All kinds</option>{% for k, l in [('cve','Vulnerabilities'),('log','Logs'),('health','Health'),('ports','Ports'),('security','Security'),('watch','Watches'),('coverage','Coverage'),('collection','Log collection'),('host','Host'),('hygiene','Hygiene'),('hub','Hub')] %}<option value="{{ k }}" {{ 'selected' if k == kind }}>{{ l }}</option>{% endfor %}</select>
-  <noscript><button>Filter</button></noscript>
+  <button>Apply</button>
   {% if host or kind or status != 'open' or min_severity != 'low' %}<a href="/findings">Reset</a>{% endif %}
 </form>
 

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% block title %}Accounts · VigiCortex{% endblock %}
 {% block body %}
 <div class="head"><div><h1>Accounts</h1><div class="sub">Who may open this portal{% if require_2fa %} · two-factor authentication is <strong>required</strong>{% else %} · two-factor authentication is optional (<code>VC_REQUIRE_2FA=1</code> makes it required){% endif %}</div></div></div>
 <div class="grid3">

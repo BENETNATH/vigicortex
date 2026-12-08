@@ -12,7 +12,7 @@
   {% if error %}<div class="notice bad">{{ error }}</div>{% endif %}
   <input type="hidden" name="next" value="{{ nxt }}">
   <label for="u">User name</label>
-  <input id="u" name="username" autocomplete="username" required autofocus maxlength="64">
+  <input id="u" name="username" autocomplete="username" required autofocus maxlength="64" value="{{ username }}">
   <label for="p">Password</label>
   <input id="p" name="password" type="password" autocomplete="current-password" required maxlength="256">
   <button class="primary">Sign in</button>

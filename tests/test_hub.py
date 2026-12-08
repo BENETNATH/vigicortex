@@ -521,7 +521,7 @@ def test_host_logs_page_lists_sources_and_filters(hub):
     assert "Failed password" in page and "payment" not in page.split("<h2>Events")[1].split("Add a log source")[0]
     page = c.get("/hosts/vm1/logs?q=refused&severity=err", headers=basic()).text
     assert "payment" in page.split("<h2>Events")[1]
-    assert c.get("/hosts/nope/logs", headers=basic()).status_code == 200      # not-found page
+    assert c.get("/hosts/nope/logs", headers=basic()).status_code == 404      # not-found page, real 404 (lot P2)
     assert "open the logs of this machine" in c.get("/hosts/vm1", headers=basic()).text
 
 

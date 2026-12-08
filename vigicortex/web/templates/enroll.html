@@ -1,11 +1,12 @@
 {% extends "base.html" %}
+{% block title %}Add a host · VigiCortex{% endblock %}
 {% block body %}
 <div class="head"><div><h1>Add a host</h1><div class="sub">One command to paste in an SSH session on the machine. The hub never connects to your machines.</div></div></div>
 
 {% if not dist.ingest_url %}
 <div class="notice warn"><strong>VC_INGEST_URL is not set</strong> in <code>/etc/vigicortex-hub/hub.env</code>: the address the machines use to reach the hub (e.g. <code>https://192.0.2.10:8780</code>). Re-running <code>install-hub.sh</code> sets it; then restart the hub.</div>
 {% elif not dist.agent_sha256 %}
-<div class="notice warn"><strong>The agent is not published by the hub yet</strong> ({{ 'VC_DIST_DIR' }}). Re-run <code>sudo deploy/install-hub.sh …</code> from your checkout: it publishes the agent and the CA.</div>
+<div class="notice warn"><strong>The agent is not published by the hub yet</strong>. Re-run <code>sudo deploy/install-hub.sh …</code> from your checkout: it publishes the agent and the CA.</div>
 {% else %}
 <div class="grid2">
 <div class="panel">

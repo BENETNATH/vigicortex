@@ -25,7 +25,7 @@
     hide("mfa-choose"); hide("mfa-totp"); hide("mfa-email"); show("mfa-codes");
   }
   function toast(msg, bad) {
-    if (!toastEl) { toastEl = document.createElement("div"); toastEl.className = "toast"; document.body.appendChild(toastEl); }
+    if (!toastEl) { toastEl = document.createElement("div"); toastEl.className = "toast"; document.getElementById("toasts").appendChild(toastEl); }
     toastEl.textContent = msg;
     toastEl.className = "toast on" + (bad ? " bad" : "");
     clearTimeout(toastEl._t);
@@ -110,7 +110,6 @@
       document.querySelectorAll("input[data-fid]").forEach(function (c) { c.checked = t.checked; });
     }
     if (t.matches && t.matches("input[data-fid], input[data-all]")) { syncBulk(); }
-    if (t.matches && t.matches("form.filters select")) { t.form.submit(); }
   });
 
   // ---- forms

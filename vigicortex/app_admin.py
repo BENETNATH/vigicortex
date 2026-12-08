@@ -20,6 +20,7 @@ from fastapi import FastAPI
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
@@ -787,10 +788,19 @@ def create_app(settings: Settings) -> FastAPI:
         return json_error(422, str(out)) if isinstance(out, accounts.AccountError) else {"ok": True}
 
     # -------------------------------------------------------------- portal ----
-    def page(request: Request, template: str, me: Principal | None = None, **ctx) -> HTMLResponse:
+    def page(request: Request, template: str, me: Principal | None = None, status_code: int = 200, **ctx) -> HTMLResponse:
         ctx.update(version=__version__, public_url=settings.public_url, me=me,
                    manual_resolve=fnd.MANUAL_RESOLVE_KINDS)
-        return HTMLResponse(env.get_template(template).render(**ctx))
+        return HTMLResponse(env.get_template(template).render(**ctx), status_code=status_code)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error(request: Request, exc: StarletteHTTPException):
+        # portal 404s get the product page with the real status; /api and non-HTML clients keep the bare JSON
+        if (exc.status_code == 404 and not request.url.path.startswith("/api/")
+                and "text/html" in request.headers.get("accept", "")):
+            return page(request, "notfound.html", None, status_code=404, what="page", nav="")
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code,
+                            headers=getattr(exc, "headers", None))
 
     @app.get("/static/{name}")
     async def static(name: str):
@@ -817,11 +827,14 @@ def create_app(settings: Settings) -> FastAPI:
             form = {k: v[0] for k, v in parse_qs((await read_body(request, 8192)).decode("utf-8", "replace")).items()}
         except BodyTooLarge:
             form = {}
+        uname = form.get("username", "").strip()            # re-filled on the error re-renders only
         nxt = _next(form.get("next", "/"))
         if wait:
-            return page(request, "login.html", nxt=nxt, error=f"Too many failed attempts: wait {wait // 60 + 1} min.")
+            return page(request, "login.html", nxt=nxt, error=f"Too many failed attempts: wait {wait // 60 + 1} min.",
+                        username=uname)
         if not login_cap.allow(form.get("username", "").strip().lower()):   # bounds mails and spraying (F3)
-            return page(request, "login.html", nxt=nxt, error="Too many sign-in attempts. Wait and retry.")
+            return page(request, "login.html", nxt=nxt, error="Too many sign-in attempts. Wait and retry.",
+                        username=uname)
 
         def run():
             with dbm.session(settings.db_path) as c:
@@ -836,7 +849,8 @@ def create_app(settings: Settings) -> FastAPI:
         res, u = await run_in_threadpool(run)
         if not res:
             lock.fail(ip)
-            return page(request, "login.html", nxt=nxt, error="Wrong user name or password, or account disabled.")
+            return page(request, "login.html", nxt=nxt, error="Wrong user name or password, or account disabled.",
+                        username=uname)
         lock.ok(ip)
         if res[0] == "mfa":
             _, handle, code, email = res
@@ -868,7 +882,8 @@ def create_app(settings: Settings) -> FastAPI:
         def run():
             with dbm.reader(settings.db_path) as c:
                 ch, u = accounts.login_challenge(c, handle)
-                return (u["mfa"], accounts.mask_email(u["email"]), accounts.MAX_ATTEMPTS - ch["attempts"]) if ch else None
+                return (u["mfa"], accounts.mask_email(u["email"]), accounts.MAX_ATTEMPTS - ch["attempts"],
+                        u["username"]) if ch else None
         return run_in_threadpool(run)
 
     @app.get("/login/2fa", response_class=HTMLResponse)
@@ -917,7 +932,8 @@ def create_app(settings: Settings) -> FastAPI:
             lock.fail(ip)
             left = ctx[2] - 1
             if left <= 0:
-                return page(request, "login.html", nxt=nxt, error="Too many wrong codes: sign in again.")
+                return page(request, "login.html", nxt=nxt, error="Too many wrong codes: sign in again.",
+                            username=ctx[3])
             return page(request, "login_2fa.html", nxt=nxt, method=ctx[0], email=ctx[1], info="",
                         error=f"Wrong code ({left} {'try' if left == 1 else 'tries'} left).")
         lock.ok(ip)
@@ -958,7 +974,7 @@ def create_app(settings: Settings) -> FastAPI:
         me = await authenticate(request, "read")
         d = await rd(_host_detail, name, settings, q[:64])
         if not d:
-            return page(request, "notfound.html", me, what="host", nav="fleet")
+            return page(request, "notfound.html", me, status_code=404, what="host", nav="fleet")
         return page(request, "host.html", me, h=d, q=q[:64], nav="fleet")
 
     @app.get("/hosts/{name}/logs", response_class=HTMLResponse)
@@ -968,7 +984,7 @@ def create_app(settings: Settings) -> FastAPI:
         hours = hours if hours in (1, 6, 24, 72, 168) else 24
         v = await rd(_host_logs_view, name, source[:64], severity[:5], q.strip()[:100], hours)
         if v is None:
-            return page(request, "notfound.html", me, what="host", nav="fleet")
+            return page(request, "notfound.html", me, status_code=404, what="host", nav="fleet")
         return page(request, "host_logs.html", me, name=name, v=v, source=source[:64], severity=severity[:5],
                     q=q.strip()[:100], hours=hours, nav="fleet")
 
@@ -1002,7 +1018,7 @@ def create_app(settings: Settings) -> FastAPI:
             return _finding(r) if r else None
         f = await rd(run)
         if not f:
-            return page(request, "notfound.html", me, what="finding", nav="findings")
+            return page(request, "notfound.html", me, status_code=404, what="finding", nav="findings")
         return page(request, "finding.html", me, f=f, nav="findings")
 
     @app.get("/cve", response_class=HTMLResponse)

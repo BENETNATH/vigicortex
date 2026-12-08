@@ -41,7 +41,7 @@ Docker: {% if col.docker_detail %}{{ col.docker_detail }}{% else %}{{ {'ok': (co
   <select name="severity" aria-label="level"><option value="">All levels</option>{% for k, l in [('err','errors'),('warn','warnings'),('info','info')] %}<option value="{{ k }}" {{ 'selected' if k == severity }}>{{ l }}</option>{% endfor %}</select>
   <select name="hours" aria-label="period">{% for hh, l in [(1,'last hour'),(6,'last 6 h'),(24,'last 24 h'),(72,'last 3 days'),(168,'last 7 days')] %}<option value="{{ hh }}" {{ 'selected' if hh == hours }}>{{ l }}</option>{% endfor %}</select>
   <input name="q" value="{{ q }}" placeholder="text in the pattern or example" maxlength="100">
-  <button>Filter</button>
+  <button>Apply</button>
   {% if source or severity or q or hours != 24 %}<a href="?">Reset</a>{% endif %}
 </form>
 {% if v.events %}
