@@ -1184,7 +1184,6 @@ def cmd_run(args) -> int:
         return 0
     try:
         hub = Hub(url, cp["hub"].get("ca", "") or (CA_PATH if os.path.exists(CA_PATH) else ""))
-        t0 = now()
         ans = hub.post("/api/v1/report", rep, token)
         if ans.get("want_inventory") and "packages" not in rep:
             rep["packages"] = frag["pkgs"]

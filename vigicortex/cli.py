@@ -9,7 +9,7 @@ import sys
 import time
 import urllib.parse
 
-from . import config, db as dbm, security
+from . import config, db as dbm
 from .security import hash_secret, new_enroll_code, new_token, normalize_code
 
 

@@ -1,7 +1,6 @@
 """Shared HTTP plumbing: client IP, body limits, security headers."""
 from __future__ import annotations
 
-import gzip
 import ipaddress
 import zlib
 
