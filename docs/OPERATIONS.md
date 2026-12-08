@@ -105,7 +105,7 @@ or implicit TLS on 465), and `check` lists any `VC_*` variable it does not know.
 * `security:token-reuse` finding: the token was used from another machine (cloned VM image, or
   stolen token). Revoke the host, investigate, re-enroll.
 * `security:machine-id-absent` finding: the agent could not report any machine identity (no
-  machine-id, no DMI UUID — typical for containers), so its token is not bound to hardware.
+  machine-id, typical for containers), so its token is not bound to hardware.
   Resolves by itself once an identity appears; a report that stops carrying an identity on a
   bound host is refused. If the machine will never have one, revoke it and re-enroll from the
   real machine.

@@ -567,17 +567,19 @@ def test_preflight_validates_options_before_any_code_is_used(agent):
     assert levels(res, "root-equivalent") == ["warn"]
 
 
-def test_machine_hash_falls_back_to_other_identities(agent, monkeypatch):
-    """Audit F5: no machine-id (container) but another stable identity exists: the token stays bound."""
-    files = {"/etc/machine-id": "", "/var/lib/dbus/machine-id": "", "/sys/class/dmi/id/product_uuid": "dmi-uuid-1"}
-
-    def fake_read(path, limit=1 << 20):
-        return files.get(path, "")
-    monkeypatch.setattr(agent, "read_file", fake_read)
+def test_machine_hash_is_the_same_as_root_and_as_the_service_user(agent, monkeypatch):
+    """Enrollment runs as root, reports as the unprivileged service user: a root-only identity
+    source (the DMI product UUID is 0400) would bind the token to a value no report carries."""
+    world = {"/etc/machine-id": "", "/var/lib/dbus/machine-id": ""}       # a container: no machine-id
+    root_only = {"/sys/class/dmi/id/product_uuid": "dmi-uuid-1", "/sys/class/dmi/id/product_serial": "s-1",
+                 "/sys/class/dmi/id/board_serial": "b-1"}
+    monkeypatch.setattr(agent, "read_file", lambda p, limit=1 << 20: {**world, **root_only}.get(p, ""))
+    as_root = agent.machine_hash()
+    monkeypatch.setattr(agent, "read_file", lambda p, limit=1 << 20: world.get(p, ""))
+    assert agent.machine_hash() == as_root == ""
+    world["/etc/machine-id"] = "0123456789abcdef0123456789abcdef"
     h = agent.machine_hash()
-    assert len(h) == 64 and h == agent.machine_hash()                       # stable sha256 hex
-    monkeypatch.setattr(agent, "read_file", lambda p, limit=1 << 20: "")
-    assert agent.machine_hash() == ""                                       # truly nothing: the hub flags it
+    assert len(h) == 64 and h == agent.machine_hash()
 
 
 def test_preflight_warns_without_machine_identity(agent, monkeypatch):

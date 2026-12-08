@@ -68,7 +68,7 @@ def handle_report(conn, host, report: Report, ip: str, settings, now: float | No
     else:
         fnd.upsert(conn, hid, "security", "security:machine-id-absent", "low",
                    "Agent reports no machine identity: its token is not bound to the machine",
-                   {"ip": ip, "note": "no machine-id and no fallback identity (container?); "
+                   {"ip": ip, "note": "no machine-id on the client (container?); "
                                       "revoke and re-enroll from the real machine when one appears"}, now)
     o = report.os
     conn.execute(
