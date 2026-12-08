@@ -285,10 +285,23 @@ EMAIL_RE = re.compile(r"^[^@\s<>\"']{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,}$")
 
 # ---- login, second step
 def start_login(c, u, ip: str, now: float | None = None) -> tuple[str, str]:
-    """Second step of a login. Returns (handle for the cookie, e-mail code to send or '')."""
+    """Second step of a login. Returns (handle for the cookie, e-mail code to send or '').
+    A live challenge of the account is reused (new handle, same row) so repeated sign-ins do
+    not pile up rows or mail: a new code only goes out once RESEND_AFTER passed (audit F3)."""
     now = now or time.time()
     c.execute("DELETE FROM mfa_challenges WHERE created_at<?", (now - CHALLENGE_TTL,))
+    old = c.execute("SELECT * FROM mfa_challenges WHERE user_id=? AND purpose='login' AND created_at>=? "
+                    "AND attempts<? ORDER BY created_at DESC LIMIT 1",
+                    (u["id"], now - CHALLENGE_TTL, MAX_ATTEMPTS)).fetchone()
     handle = secrets.token_urlsafe(32)
+    if old:
+        c.execute("UPDATE mfa_challenges SET id_hash=? WHERE id_hash=?", (hash_secret(handle), old["id_hash"]))
+        if u["mfa"] == "email" and now - old["sent_at"] >= RESEND_AFTER:
+            code = _code6()
+            c.execute("UPDATE mfa_challenges SET code_hash=?, sent_at=? WHERE id_hash=?",
+                      (hash_secret(code), now, hash_secret(handle)))
+            return handle, code
+        return handle, ""
     code = _code6() if u["mfa"] == "email" else ""
     c.execute("INSERT INTO mfa_challenges(id_hash, user_id, purpose, created_at, sent_at, code_hash, ip) "
               "VALUES(?,?,?,?,?,?,?)", (hash_secret(handle), u["id"], "login", now, now if code else 0,

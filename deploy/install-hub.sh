@@ -290,6 +290,21 @@ if [ "\$before" = "\$after" ] && [ "\$force" = 0 ]; then
   exit 0
 fi
 [ "\$before" = "\$after" ] || { echo "New since the last update:"; git log --format='  %h %s' "\$before..\$after"; echo; }
+echo "Resolved revision: \$(git log -1 --format='%H %s (%cr)' "\$after")"
+tag=\$(git tag --points-at "\$after" | head -n1)
+if [ -n "\$tag" ]; then
+  if git verify-tag "\$tag" >/dev/null 2>&1; then
+    echo "Release tag \$tag: signature verified"
+  else
+    echo "WARNING: release tag \$tag is unsigned or its signature is invalid" >&2
+    if [ "\${VC_REQUIRE_SIGNED_TAG:-}" = 1 ]; then
+      echo "REFUSING to install: VC_REQUIRE_SIGNED_TAG=1 and tag \$tag did not verify" >&2
+      exit 1
+    fi
+  fi
+elif [ "\${VC_REQUIRE_SIGNED_TAG:-}" = 1 ]; then
+  echo "WARNING: no release tag on the new revision (VC_REQUIRE_SIGNED_TAG=1)" >&2
+fi
 exec "\$SRC/deploy/install-hub.sh" "\$@"
 UPD
   chmod 0755 /usr/local/bin/vigicortex-update

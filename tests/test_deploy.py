@@ -259,6 +259,29 @@ def test_setup_key_and_restricted_calls(dep, fake_env, monkeypatch, tmp_path):
     assert bad.returncode != 0
 
 
+def test_from_ip_is_rejected_before_any_key_or_ssh(dep, fake_env, monkeypatch, tmp_path):
+    """Audit F7: --from-ip goes inside authorized_keys from="...": only IPs / CIDR prefixes,
+    a quote would inject a second key option. Rejected clearly, before any work."""
+    monkeypatch.setattr(dep, "KEY_DIR", str(tmp_path / "keys"))
+    monkeypatch.setattr(dep, "DEPLOY_KEY", str(tmp_path / "keys" / "deploy"))
+    monkeypatch.setattr(dep, "SIGN_KEY", str(tmp_path / "keys" / "sign"))
+    for bad in ('198.51.100.7",command="id', "198.51.100.1 198.51.100.2", "198.51.100.0/33",
+                "not-an-ip", "198.51.100.0/24,evil"):
+        with pytest.raises(SystemExit) as e:
+            dep.main(["setup-key", "vm-a", "--from-ip", bad])
+        assert "--from-ip" in str(e.value)
+    assert not (tmp_path / "keys").exists()                     # no key created, no SSH attempted
+
+
+def test_setup_key_accepts_ip_and_cidr_list_for_from_ip(dep, fake_env, monkeypatch, tmp_path):
+    monkeypatch.setattr(dep, "KEY_DIR", str(tmp_path / "keys"))
+    monkeypatch.setattr(dep, "DEPLOY_KEY", str(tmp_path / "keys" / "deploy"))
+    monkeypatch.setattr(dep, "SIGN_KEY", str(tmp_path / "keys" / "sign"))
+    assert dep.main(["setup-key", "vm-a", "--from-ip", "198.51.100.7,2001:db8::1/64"]) == 0
+    key_line = (fake_env["files"] / "key").read_text()
+    assert 'from="198.51.100.7,2001:db8::1/64"' in key_line
+
+
 def test_helper_refuses_other_verbs(tmp_path):
     env = dict(os.environ, SSH_ORIGINAL_COMMAND="bash -c 'id'")
     helper = str(ROOT / "client" / "vc-deploy-helper")

@@ -293,7 +293,11 @@ def sanitize(value: str, rx, maxlen: int) -> str:
 
 
 def machine_hash() -> str:
-    mid = read_file("/etc/machine-id", 256).strip() or read_file("/var/lib/dbus/machine-id", 256).strip()
+    # stable identity: machine-id (systemd, then dbus), then the DMI product UUID — containers
+    # often have none of these, and then the hub flags the token as not machine-bound (audit F5)
+    mid = (read_file("/etc/machine-id", 256).strip()
+           or read_file("/var/lib/dbus/machine-id", 256).strip()
+           or read_file("/sys/class/dmi/id/product_uuid", 256).strip())
     if not mid:
         return ""
     return hashlib.sha256((mid + "vigicortex").encode()).hexdigest()
@@ -1509,6 +1513,9 @@ def preflight(args, need_root: bool = True) -> list:
         ": found %s; run deploy/cleanup/cleanup-v1.sh (or vc-deploy cleanup-v1) first" % ", ".join(v1) if v1 else ""))
     if os.path.exists(TOKEN_PATH):
         add("warn", "already enrolled here: use `upgrade`; a new install needs the host revoked on the hub first")
+    if not machine_hash():
+        add("warn", "machine identity: no machine-id or DMI UUID on this machine (container?): the token "
+                    "will not be bound to the hardware and the hub will flag it")
     logs_ok = bool(shutil.which("journalctl")) or os.path.exists("/var/log/auth.log") or os.path.exists("/var/log/syslog")
     add("ok" if logs_ok else "warn", "system logs available (journald or /var/log)")
     mem = {}
@@ -1896,7 +1903,8 @@ def main(argv=None) -> int:
                             "as its own user vc-docker-proxy")
         p.add_argument("--log", action="append", help="custom log source name:type:value[:match]")
         if name == "install":
-            p.add_argument("--code", help="one-time enrollment code (or env VC_ENROLL_CODE)")
+            p.add_argument("--code", help="one-time enrollment code (or env VC_ENROLL_CODE); "
+                                          "prefer --code-file: argv is visible in ps")
             p.add_argument("--code-file", help="read the enrollment code from this file (vc-deploy uses it)")
             p.add_argument("--dry-run", action="store_true")
     p = sub.add_parser("uninstall", help="remove everything (root)")

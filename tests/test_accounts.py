@@ -191,6 +191,8 @@ def test_enroll_page_gives_a_pinned_one_line_install(s):
     ca_sha = hashlib.sha256((s.dist_dir / "ca.pem").read_bytes()).hexdigest()
     assert agent_sha in page and ca_sha in page and 'U="https://192.0.2.10:8780"' in page
     assert 'cafile="ca.pem"' in page and "curl" not in page.split("cmd-template")[1] and "@CODE@" in page
+    assert "--code-file code" in page and "--code @CODE@" not in page        # audit F8: the code goes to a 0600 file
+    assert "(umask 077; printf '%s\\n' '@CODE@' > code)" in page
 
 
 def test_ingest_serves_only_the_two_public_files(s, monkeypatch):
@@ -330,6 +332,65 @@ def test_email_2fa(s, monkeypatch):
     login_code = [w for w in sent[-1][1].split() if w.isdigit() and len(w) == 6][0]
     assert "b***@example.org" in n.get("/login/2fa").text
     assert n.post("/login/2fa", data={"code": login_code}, follow_redirects=False).status_code == 303
+
+
+def test_repeated_signins_reuse_the_mfa_challenge_and_one_mail(s, monkeypatch):
+    """Audit F3: sign-ins with the right password must not flood the mailbox: the live
+    challenge is reused and a new code goes out only after RESEND_AFTER."""
+    from vigicortex import notify
+    sent = []
+    monkeypatch.setattr(notify, "email_ready", lambda st: True)
+    monkeypatch.setattr(notify, "send_email_to", lambda st, to, subj, body: sent.append((to, body)))
+    c = TestClient(app_admin.create_app(s))
+    login(c)
+    assert c.post("/api/v1/me/2fa/email", json={"password": PW, "email": "ops@example.org"},
+                  headers=CSRF).status_code == 200
+    code = [w for w in sent[-1][1].split() if w.isdigit() and len(w) == 6][0]
+    assert c.post("/api/v1/me/2fa/confirm", json={"kind": "email", "code": code}, headers=CSRF).json()["ok"]
+    sent.clear()
+    for _ in range(3):
+        r = login(TestClient(app_admin.create_app(s)))
+        assert r.status_code == 303 and r.headers["location"].startswith("/login/2fa")
+        assert "vc_2fa=" in r.headers.get("set-cookie", "")
+    assert len(sent) == 1                                                  # 3 logins = 1 mail
+    with dbm.reader(s.db_path) as d:
+        assert d.execute("SELECT COUNT(*) FROM mfa_challenges WHERE purpose='login'").fetchone()[0] == 1
+    with dbm.session(s.db_path) as d:                                      # past RESEND_AFTER: a new code
+        d.execute("UPDATE mfa_challenges SET sent_at=sent_at-%d" % (accounts.RESEND_AFTER + 5,))
+    login(TestClient(app_admin.create_app(s)))
+    assert len(sent) == 2
+    with dbm.reader(s.db_path) as d:
+        assert d.execute("SELECT COUNT(*) FROM mfa_challenges WHERE purpose='login'").fetchone()[0] == 1
+
+
+def test_wrong_password_creates_no_mfa_challenge(s, monkeypatch):
+    """Audit F3: the wrong-password path is unchanged: no challenge, no mail."""
+    from vigicortex import notify
+    sent = []
+    monkeypatch.setattr(notify, "email_ready", lambda st: True)
+    monkeypatch.setattr(notify, "send_email_to", lambda st, to, subj, body: sent.append((to, body)))
+    c = TestClient(app_admin.create_app(s))
+    login(c)
+    c.post("/api/v1/me/2fa/email", json={"password": PW, "email": "ops@example.org"}, headers=CSRF)
+    code = [w for w in sent[-1][1].split() if w.isdigit() and len(w) == 6][0]
+    c.post("/api/v1/me/2fa/confirm", json={"kind": "email", "code": code}, headers=CSRF)
+    sent.clear()
+    r = login(TestClient(app_admin.create_app(s)), pw="wrong password here")
+    assert r.status_code == 200 and "Wrong user name or password" in r.text
+    assert sent == []
+    with dbm.reader(s.db_path) as d:
+        assert d.execute("SELECT COUNT(*) FROM mfa_challenges WHERE purpose='login'").fetchone()[0] == 0
+
+
+def test_login_is_capped_per_account(s):
+    """Audit F3: a per-account cap on /login bounds mails and code spraying, right passwords or not."""
+    add_user(s, "vera", "viewer")
+    c = TestClient(app_admin.create_app(s))
+    for _ in range(10):
+        assert login(c).status_code == 303
+    r = login(c)
+    assert r.status_code == 200 and "Too many sign-in attempts" in r.text and "set-cookie" not in r.headers
+    assert login(c, "vera").status_code == 303                                 # other accounts unaffected
 
 
 def test_required_2fa_limits_new_accounts_to_set_up(s, monkeypatch):

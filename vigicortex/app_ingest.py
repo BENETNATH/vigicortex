@@ -47,14 +47,20 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/healthz")
     async def healthz(request: Request):
         # same source filter as enroll/report, so a client's preflight sees a refusal BEFORE enrolling
-        if not ip_allowed(client_ip(request, settings.trusted_proxies), settings.ingest_allow_cidrs):
+        ip = client_ip(request, settings.trusted_proxies)
+        if not ip_allowed(ip, settings.ingest_allow_cidrs):
             return json_error(403, "forbidden")
+        if not ip_rate.allow(ip):                                      # shares the report limiter (audit F4)
+            return json_error(429, "rate limited", {"Retry-After": "60"})
         return {"ok": True, "server_time": int(time.time())}   # lets clients check their clock
 
     @app.get("/dist/{name}")
     async def dist(request: Request, name: str):
-        if not ip_allowed(client_ip(request, settings.trusted_proxies), settings.ingest_allow_cidrs):
+        ip = client_ip(request, settings.trusted_proxies)
+        if not ip_allowed(ip, settings.ingest_allow_cidrs):
             return json_error(403, "forbidden")
+        if not ip_rate.allow(ip):                                      # before any disk read (audit F4)
+            return json_error(429, "rate limited", {"Retry-After": "60"})
         if name not in ("vc-agent", "ca.pem"):
             return json_error(404, "not found")
         try:

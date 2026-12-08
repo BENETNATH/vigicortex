@@ -399,6 +399,71 @@ def test_healthz_obeys_ingest_allowlist(tmp_path, monkeypatch):
     assert c.get("/healthz").status_code == 403                                # refused before any enrollment
 
 
+def test_healthz_and_dist_are_rate_limited(hub):
+    """Audit F4: /healthz and /dist/* share the ip_rate of /api/v1/report (600/h per source IP)."""
+    c = TestClient(app_ingest.create_app(hub))
+    assert c.get("/healthz").status_code == 200
+    for _ in range(599):
+        assert c.get("/healthz").status_code == 200
+    r = c.get("/healthz")
+    assert r.status_code == 429 and r.headers["retry-after"] == "60"
+    assert c.get("/dist/vc-agent").status_code == 429                         # same limiter, file not even read
+    assert c.get("/dist/nope").status_code == 429
+
+
+def enroll_plain(s, name, machine):
+    code = security.new_enroll_code()
+    with dbm.session(s.db_path) as c:
+        c.execute("INSERT INTO enroll_codes(code_hash, label, created_at, expires_at) VALUES(?,?,?,?)",
+                  (security.hash_secret(security.normalize_code(code)), name, time.time(), time.time() + 600))
+    return TestClient(app_ingest.create_app(s)).post("/api/v1/enroll", json={"code": code, "hostname": name,
+                                                                            "machine": machine})
+
+
+def test_enrollment_without_machine_identity_is_flagged(hub):
+    """Audit F5: a machine with no identity (container without machine-id) can enroll, but the
+    hub records that its token is not machine-bound (finding security:machine-id-absent)."""
+    r = enroll_plain(hub, "box-01", "")
+    assert r.status_code == 200, r.text
+    ing = TestClient(app_ingest.create_app(hub))
+    tok = {"Authorization": "Bearer " + r.json()["token"]}
+    rep = {"hostname": "box-01", "machine": "", "os": {"id": "debian", "codename": "bookworm"},
+           "inventory_hash": "ab" * 32, "packages": bash("5.2.15-2")}
+    assert ing.post("/api/v1/report", json=rep, headers=tok).status_code == 200
+    with dbm.reader(hub.db_path) as c:
+        row = c.execute("SELECT kind, severity, status FROM findings "
+                        "WHERE key='security:machine-id-absent'").fetchone()
+    assert tuple(row) == ("security", "low", "open")
+
+
+def test_bound_host_losing_its_machine_identity_is_refused(hub):
+    """Audit F5: an empty identity from an already-bound host must not silently disable the
+    token binding: the report is refused and the stored identity is kept."""
+    tok = enroll(hub, "vm1", bash("5.2.15-2"))                                # enrolled and bound to "a"*64
+    rep = {"hostname": "vm1", "machine": "", "os": {"id": "debian", "codename": "bookworm"}}
+    r = TestClient(app_ingest.create_app(hub)).post("/api/v1/report", json=rep,
+                                                    headers={"Authorization": "Bearer " + tok})
+    assert r.status_code == 403 and "machine identity" in r.text
+    with dbm.reader(hub.db_path) as c:
+        assert c.execute("SELECT machine_hash FROM hosts WHERE name='vm1'").fetchone()[0] == "a" * 64
+
+
+def test_machine_identity_learned_later_clears_the_finding(hub):
+    """Audit F5: when an identity appears later the hub learns it and resolves the finding."""
+    r = enroll_plain(hub, "box-02", "")
+    assert r.status_code == 200, r.text
+    ing = TestClient(app_ingest.create_app(hub))
+    tok = {"Authorization": "Bearer " + r.json()["token"]}
+    rep = {"hostname": "box-02", "machine": "", "os": {"id": "debian", "codename": "bookworm"}}
+    assert ing.post("/api/v1/report", json=rep, headers=tok).status_code == 200     # flagged
+    rep["machine"] = "ff" * 32
+    assert ing.post("/api/v1/report", json=rep, headers=tok).status_code == 200     # identity appears
+    with dbm.reader(hub.db_path) as c:
+        assert c.execute("SELECT machine_hash FROM hosts WHERE name='box-02'").fetchone()[0] == "ff" * 32
+        row = c.execute("SELECT status FROM findings WHERE key='security:machine-id-absent'").fetchone()
+    assert row[0] == "resolved"
+
+
 def test_ntfy_errors_are_explained(settings):
     import urllib.error
     from vigicortex import notify

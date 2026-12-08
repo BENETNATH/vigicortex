@@ -39,10 +39,10 @@ hashlib.sha256(a).hexdigest()=="{{ dist.ca_sha256 }}" or sys.exit("hub CA: wrong
 open("ca.pem","wb").write(a)
 b=r.urlopen(U+"/dist/vc-agent",context=ssl.create_default_context(cafile="ca.pem"),timeout=60).read()
 hashlib.sha256(b).hexdigest()=="{{ dist.agent_sha256 }}" or sys.exit("agent: wrong fingerprint, stopped")
-open("vc-agent","wb").write(b)' && sudo python3 vc-agent install --hub {{ dist.ingest_url }} --ca-file ca.pem --code @CODE@; cd / && rm -rf "$d"{% else %}d=$(mktemp -d) && cd "$d" && python3 -c 'import hashlib,ssl,sys,urllib.request as r
+open("vc-agent","wb").write(b)' && (umask 077; printf '%s\n' '@CODE@' > code) && sudo python3 vc-agent install --hub {{ dist.ingest_url }} --ca-file ca.pem --code-file code; cd / && rm -rf "$d"{% else %}d=$(mktemp -d) && cd "$d" && python3 -c 'import hashlib,ssl,sys,urllib.request as r
 b=r.urlopen("{{ dist.ingest_url }}/dist/vc-agent",context=ssl.create_default_context(),timeout=60).read()
 hashlib.sha256(b).hexdigest()=="{{ dist.agent_sha256 }}" or sys.exit("agent: wrong fingerprint, stopped")
-open("vc-agent","wb").write(b)' && sudo python3 vc-agent install --hub {{ dist.ingest_url }} --code @CODE@; cd / && rm -rf "$d"{% endif %}</pre>
+open("vc-agent","wb").write(b)' && (umask 077; printf '%s\n' '@CODE@' > code) && sudo python3 vc-agent install --hub {{ dist.ingest_url }} --code-file code; cd / && rm -rf "$d"{% endif %}</pre>
 {% endif %}
 
 {% if recent %}

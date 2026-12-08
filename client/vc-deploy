@@ -22,6 +22,7 @@ import argparse
 import atexit
 import concurrent.futures
 import getpass
+import ipaddress
 import json
 import os
 import re
@@ -486,6 +487,16 @@ def sign_agent() -> bytes:
             os.unlink(sig)
 
 
+def check_from_ip(value: str) -> None:
+    """--from-ip ends up inside authorized_keys from="...": a quote would inject a second key
+    option, so only comma-separated IPs / CIDR prefixes are accepted (audit F7)."""
+    for part in value.split(","):
+        try:
+            ipaddress.ip_network(part, strict=False)
+        except ValueError:
+            raise SystemExit("invalid --from-ip %r: comma-separated IPs or CIDR prefixes only" % value)
+
+
 def setup_key_one(h: dict, creds: Credentials, args) -> bool:
     """Install the restricted deploy key (forced command + sudoers entries + allowed_signers)."""
     r = Remote(h, creds, args)
@@ -574,6 +585,8 @@ def main(argv=None) -> int:
     hosts = parse_hosts(args.hosts, args.hosts_file or "") if not use_enrolled or args.hosts or args.hosts_file else []
     if args.jump and not HOST_RE.match(args.jump):
         raise SystemExit("invalid --jump host: %r" % args.jump)
+    if args.from_ip:
+        check_from_ip(args.from_ip)      # before any key is created or SSH attempted (audit F7)
     if on_hub():
         if args.mode == "setup-key":
             raise SystemExit(

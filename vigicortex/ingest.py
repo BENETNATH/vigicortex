@@ -57,6 +57,19 @@ def handle_report(conn, host, report: Report, ip: str, settings, now: float | No
             return {"reject": (403, "machine identity mismatch")}
         if not host["machine_hash"]:
             conn.execute("UPDATE hosts SET machine_hash=? WHERE id=?", (report.machine, hid))
+            row = conn.execute("SELECT id FROM findings WHERE host_id=? AND key=? "
+                               "AND status IN ('open','acked')", (hid, "security:machine-id-absent")).fetchone()
+            if row:
+                fnd.set_status(conn, row["id"], "resolve", now=now)
+    elif host["machine_hash"]:
+        # token bound to an identity the agent no longer reports: dropping the field must not
+        # silently disable the binding (audit F5 — a copied token in a machine-id-less container)
+        return {"reject": (403, "machine identity missing")}
+    else:
+        fnd.upsert(conn, hid, "security", "security:machine-id-absent", "low",
+                   "Agent reports no machine identity: its token is not bound to the machine",
+                   {"ip": ip, "note": "no machine-id and no fallback identity (container?); "
+                                      "revoke and re-enroll from the real machine when one appears"}, now)
     o = report.os
     conn.execute(
         "UPDATE hosts SET last_seen=?, last_ip=?, client_version=?, os_id=?, os_like=?, os_version=?, "

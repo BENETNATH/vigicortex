@@ -26,7 +26,7 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Re
 from . import __version__, accounts, agent_alerts, db as dbm, findings as fnd, notify, analysis
 from .cve import store
 from .config import Settings
-from .security import (ip_allowed, Lockout, clean_text, hash_secret, new_enroll_code, new_token,
+from .security import (ip_allowed, Lockout, RateLimiter, clean_text, hash_secret, new_enroll_code, new_token,
                        normalize_code, parse_basic, parse_bearer)
 from .web_common import BodyTooLarge, add_security_headers, client_ip, json_error, read_body
 
@@ -139,6 +139,7 @@ def create_app(settings: Settings) -> FastAPI:
     env.filters["ago"] = _ago
     env.filters["ts"] = _ts
     lock = Lockout(max_fail=5, window=600, block=900)
+    login_cap = RateLimiter(limit=10, window=3600)     # POST /login per account name, per hour (audit F3)
     # cookies marked Secure and HSTS when the BROWSER talks HTTPS: to the hub itself, or to a TLS
     # reverse proxy in front of a plain-HTTP admin listener (VC_ADMIN_TLS=0)
     https = (bool(settings.tls_cert) and settings.admin_tls) or settings.public_url.startswith("https://")
@@ -819,6 +820,8 @@ def create_app(settings: Settings) -> FastAPI:
         nxt = _next(form.get("next", "/"))
         if wait:
             return page(request, "login.html", nxt=nxt, error=f"Too many failed attempts: wait {wait // 60 + 1} min.")
+        if not login_cap.allow(form.get("username", "").strip().lower()):   # bounds mails and spraying (F3)
+            return page(request, "login.html", nxt=nxt, error="Too many sign-in attempts. Wait and retry.")
 
         def run():
             with dbm.session(settings.db_path) as c:

@@ -567,6 +567,29 @@ def test_preflight_validates_options_before_any_code_is_used(agent):
     assert levels(res, "root-equivalent") == ["warn"]
 
 
+def test_machine_hash_falls_back_to_other_identities(agent, monkeypatch):
+    """Audit F5: no machine-id (container) but another stable identity exists: the token stays bound."""
+    files = {"/etc/machine-id": "", "/var/lib/dbus/machine-id": "", "/sys/class/dmi/id/product_uuid": "dmi-uuid-1"}
+
+    def fake_read(path, limit=1 << 20):
+        return files.get(path, "")
+    monkeypatch.setattr(agent, "read_file", fake_read)
+    h = agent.machine_hash()
+    assert len(h) == 64 and h == agent.machine_hash()                       # stable sha256 hex
+    monkeypatch.setattr(agent, "read_file", lambda p, limit=1 << 20: "")
+    assert agent.machine_hash() == ""                                       # truly nothing: the hub flags it
+
+
+def test_preflight_warns_without_machine_identity(agent, monkeypatch):
+    """Audit F5: the preflight lists a missing machine identity as a warning, never a failure."""
+    monkeypatch.setattr(agent, "machine_hash", lambda: "")
+    res = agent.preflight(pf_args(hub="https://127.0.0.1:1"), need_root=False)
+    assert levels(res, "machine identity") == ["warn"]
+    monkeypatch.setattr(agent, "machine_hash", lambda: "ab" * 32)
+    res = agent.preflight(pf_args(hub="https://127.0.0.1:1"), need_root=False)
+    assert levels(res, "machine identity") == []
+
+
 def test_preflight_detects_v1_leftovers_space_and_existing_install(agent, monkeypatch):
     with open(agent.CONF_PATH, "w") as f:
         f.write("VIGICORTEX_HUB=https://x\nTOKEN=abc\n")                         # v1 key=value format

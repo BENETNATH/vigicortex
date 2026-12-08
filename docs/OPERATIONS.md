@@ -65,8 +65,11 @@ hub asks for them).
 
 ## Upgrades
 
-* Hub: `sudo vigicortex-update`. It pulls the checkout the hub was installed from, lists the new
-  commits, and re-runs `install-hub.sh` with the remembered options (`/etc/vigicortex-hub/install.conf`
+* Hub: `sudo vigicortex-update`. It pulls the checkout the hub was installed from (`--ff-only`),
+  lists the new commits, logs the resolved revision and checks the release tag pointing at it
+  (`git verify-tag`): an unsigned or invalid tag is a warning, and `sudo VC_REQUIRE_SIGNED_TAG=1
+  vigicortex-update` refuses to install on an unverified tag (or on no tag at all). It then re-runs
+  `install-hub.sh` with the remembered options (`/etc/vigicortex-hub/install.conf`
   for the TLS address and name, `hub.env` for the data directory); configuration and data are
   kept, the database schema is migrated, the service restarted and checked. Nothing new: it says
   so and stops (`--force` re-installs anyway). Other options pass through (`--dry-run`).
@@ -101,6 +104,11 @@ or implicit TLS on 465), and `check` lists any `VC_*` variable it does not know.
   agent, enroll again. A revoked name can be re-enrolled immediately.
 * `security:token-reuse` finding: the token was used from another machine (cloned VM image, or
   stolen token). Revoke the host, investigate, re-enroll.
+* `security:machine-id-absent` finding: the agent could not report any machine identity (no
+  machine-id, no DMI UUID — typical for containers), so its token is not bound to hardware.
+  Resolves by itself once an identity appears; a report that stops carrying an identity on a
+  bound host is refused. If the machine will never have one, revoke it and re-enroll from the
+  real machine.
 * `host:silent`: no report for longer than `VC_STALE_AFTER_MIN`. On the client:
   `vc-agent status`, `systemctl list-timers vigicortex-agent.timer`,
   `journalctl -u vigicortex-agent -n 50`.
