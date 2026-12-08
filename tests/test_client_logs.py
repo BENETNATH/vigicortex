@@ -583,7 +583,7 @@ def test_machine_hash_is_the_same_as_root_and_as_the_service_user(agent, monkeyp
 
 
 def test_preflight_warns_without_machine_identity(agent, monkeypatch):
-    """Audit F5: the preflight lists a missing machine identity as a warning, never a failure."""
+    """The preflight lists a missing machine identity as a warning, never a failure."""
     monkeypatch.setattr(agent, "machine_hash", lambda: "")
     res = agent.preflight(pf_args(hub="https://127.0.0.1:1"), need_root=False)
     assert levels(res, "machine identity") == ["warn"]

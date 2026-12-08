@@ -260,7 +260,7 @@ def test_setup_key_and_restricted_calls(dep, fake_env, monkeypatch, tmp_path):
 
 
 def test_from_ip_is_rejected_before_any_key_or_ssh(dep, fake_env, monkeypatch, tmp_path):
-    """Audit F7: --from-ip goes inside authorized_keys from="...": only IPs / CIDR prefixes,
+    """--from-ip goes inside authorized_keys from="...": only IPs / CIDR prefixes,
     a quote would inject a second key option. Rejected clearly, before any work."""
     monkeypatch.setattr(dep, "KEY_DIR", str(tmp_path / "keys"))
     monkeypatch.setattr(dep, "DEPLOY_KEY", str(tmp_path / "keys" / "deploy"))

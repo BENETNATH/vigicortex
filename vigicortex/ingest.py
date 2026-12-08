@@ -63,7 +63,7 @@ def handle_report(conn, host, report: Report, ip: str, settings, now: float | No
                 fnd.set_status(conn, row["id"], "resolve", now=now)
     elif host["machine_hash"]:
         # token bound to an identity the agent no longer reports: dropping the field must not
-        # silently disable the binding (audit F5 — a copied token in a machine-id-less container)
+        # silently disable the binding (a copied token in a container without machine-id)
         return {"reject": (403, "machine identity missing")}
     else:
         fnd.upsert(conn, hid, "security", "security:machine-id-absent", "low",

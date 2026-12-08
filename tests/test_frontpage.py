@@ -1,6 +1,5 @@
-"""Lot C 2026-12-08: the approved frontpage (specs/mockups/2026-12-08-frontpage, reference
-validated by the maintainer): Collect column, degraded-collection banner, digest subtitle,
-Action needed panel and its KPI card."""
+"""The Fleet frontpage: Collect column, degraded-collection banner, digest subtitle, Action
+needed panel and its KPI card."""
 import base64
 import re
 import time
@@ -168,10 +167,10 @@ def test_action_needed_panel_ranks_and_caps(hub):
     assert "Client hygiene issue: slow-disk" not in panel and "Reboot required" not in panel
     assert panel.count("<tr>") == 8                                       # cap
     assert '<span class="sev sev-critical">critical</span>' in panel
-    assert '<span class="sev sev-medium">med</span>' in panel             # mockup label, not "medium"
+    assert '<span class="sev sev-medium">med</span>' in panel             # short label, not "medium"
     assert '<span class="faint">h1</span>' in panel and '<span class="faint">h2</span>' in panel
     assert '<span class="faint">hub</span>' in panel                      # hostless finding
-    # one informational anchor per row: update -> host, command/docs -> docs anchors (lot D refines them)
+    # one informational anchor per row: update -> host, command/docs -> docs anchors
     assert '<a class="btn small primary" href="/hosts/h2">update</a>' in panel
     assert '<a class="btn small" href="/help#collect">command</a>' in panel
     assert '<a class="btn small" href="/help#tasks">docs</a>' in panel

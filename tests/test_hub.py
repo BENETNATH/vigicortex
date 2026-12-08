@@ -403,7 +403,7 @@ def test_healthz_obeys_ingest_allowlist(tmp_path, monkeypatch):
 
 
 def test_healthz_and_dist_are_rate_limited(hub):
-    """Audit F4: /healthz and /dist/* share the ip_rate of /api/v1/report (600/h per source IP)."""
+    """/healthz and /dist/* share the ip_rate of /api/v1/report (600/h per source IP)."""
     c = TestClient(app_ingest.create_app(hub))
     assert c.get("/healthz").status_code == 200
     for _ in range(599):
@@ -424,7 +424,7 @@ def enroll_plain(s, name, machine):
 
 
 def test_enrollment_without_machine_identity_is_flagged(hub):
-    """Audit F5: a machine with no identity (container without machine-id) can enroll, but the
+    """A machine with no identity (container without machine-id) can enroll, but the
     hub records that its token is not machine-bound (finding security:machine-id-absent)."""
     r = enroll_plain(hub, "box-01", "")
     assert r.status_code == 200, r.text
@@ -440,7 +440,7 @@ def test_enrollment_without_machine_identity_is_flagged(hub):
 
 
 def test_bound_host_losing_its_machine_identity_is_refused(hub):
-    """Audit F5: an empty identity from an already-bound host must not silently disable the
+    """An empty identity from an already-bound host must not silently disable the
     token binding: the report is refused and the stored identity is kept."""
     tok = enroll(hub, "vm1", bash("5.2.15-2"))                                # enrolled and bound to "a"*64
     rep = {"hostname": "vm1", "machine": "", "os": {"id": "debian", "codename": "bookworm"}}
@@ -452,7 +452,7 @@ def test_bound_host_losing_its_machine_identity_is_refused(hub):
 
 
 def test_machine_identity_learned_later_clears_the_finding(hub):
-    """Audit F5: when an identity appears later the hub learns it and resolves the finding."""
+    """When an identity appears later the hub learns it and resolves the finding."""
     r = enroll_plain(hub, "box-02", "")
     assert r.status_code == 200, r.text
     ing = TestClient(app_ingest.create_app(hub))
@@ -548,7 +548,7 @@ def test_enrollment_name_check_is_clear_and_tolerant(hub):
 
 
 def test_docs_page_has_the_collect_section(hub):
-    """Lot D: the Fleet banner of degraded hosts links to /help#collect; the section must exist."""
+    """The Fleet banner of degraded hosts links to /help#collect; the section must exist."""
     page = TestClient(app_admin.create_app(hub)).get("/help", headers=basic()).text
     assert '<section class="doc" id="collect"' in page
     assert "--docker-proxy" in page

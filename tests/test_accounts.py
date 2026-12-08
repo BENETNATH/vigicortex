@@ -191,7 +191,7 @@ def test_enroll_page_gives_a_pinned_one_line_install(s):
     ca_sha = hashlib.sha256((s.dist_dir / "ca.pem").read_bytes()).hexdigest()
     assert agent_sha in page and ca_sha in page and 'U="https://192.0.2.10:8780"' in page
     assert 'cafile="ca.pem"' in page and "curl" not in page.split("cmd-template")[1] and "@CODE@" in page
-    assert "--code-file code" in page and "--code @CODE@" not in page        # audit F8: the code goes to a 0600 file
+    assert "--code-file code" in page and "--code @CODE@" not in page        # the code goes to a 0600 file, not argv
     assert "(umask 077; printf '%s\\n' '@CODE@' > code)" in page
 
 
@@ -335,7 +335,7 @@ def test_email_2fa(s, monkeypatch):
 
 
 def test_repeated_signins_reuse_the_mfa_challenge_and_one_mail(s, monkeypatch):
-    """Audit F3: sign-ins with the right password must not flood the mailbox: the live
+    """Sign-ins with the right password must not flood the mailbox: the live
     challenge is reused and a new code goes out only after RESEND_AFTER."""
     from vigicortex import notify
     sent = []
@@ -364,7 +364,7 @@ def test_repeated_signins_reuse_the_mfa_challenge_and_one_mail(s, monkeypatch):
 
 
 def test_wrong_password_creates_no_mfa_challenge(s, monkeypatch):
-    """Audit F3: the wrong-password path is unchanged: no challenge, no mail."""
+    """The wrong-password path is unchanged: no challenge, no mail."""
     from vigicortex import notify
     sent = []
     monkeypatch.setattr(notify, "email_ready", lambda st: True)

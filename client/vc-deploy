@@ -489,7 +489,7 @@ def sign_agent() -> bytes:
 
 def check_from_ip(value: str) -> None:
     """--from-ip ends up inside authorized_keys from="...": a quote would inject a second key
-    option, so only comma-separated IPs / CIDR prefixes are accepted (audit F7)."""
+    option, so only comma-separated IPs / CIDR prefixes are accepted."""
     for part in value.split(","):
         try:
             ipaddress.ip_network(part, strict=False)
@@ -586,7 +586,7 @@ def main(argv=None) -> int:
     if args.jump and not HOST_RE.match(args.jump):
         raise SystemExit("invalid --jump host: %r" % args.jump)
     if args.from_ip:
-        check_from_ip(args.from_ip)      # before any key is created or SSH attempted (audit F7)
+        check_from_ip(args.from_ip)      # before any key is created or SSH attempted
     if on_hub():
         if args.mode == "setup-key":
             raise SystemExit(

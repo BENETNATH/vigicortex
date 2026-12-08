@@ -50,7 +50,7 @@ def create_app(settings: Settings) -> FastAPI:
         ip = client_ip(request, settings.trusted_proxies)
         if not ip_allowed(ip, settings.ingest_allow_cidrs):
             return json_error(403, "forbidden")
-        if not ip_rate.allow(ip):                                      # shares the report limiter (audit F4)
+        if not ip_rate.allow(ip):                                      # shares the report limiter
             return json_error(429, "rate limited", {"Retry-After": "60"})
         return {"ok": True, "server_time": int(time.time())}   # lets clients check their clock
 
@@ -59,7 +59,7 @@ def create_app(settings: Settings) -> FastAPI:
         ip = client_ip(request, settings.trusted_proxies)
         if not ip_allowed(ip, settings.ingest_allow_cidrs):
             return json_error(403, "forbidden")
-        if not ip_rate.allow(ip):                                      # before any disk read (audit F4)
+        if not ip_rate.allow(ip):                                      # before any disk read
             return json_error(429, "rate limited", {"Retry-After": "60"})
         if name not in ("vc-agent", "ca.pem"):
             return json_error(404, "not found")
