@@ -27,6 +27,8 @@ ROOT = Path(__file__).resolve().parent.parent
 def load_proxy():
     loader = importlib.machinery.SourceFileLoader("vc_docker_proxy", str(ROOT / "client" / "vc-docker-proxy"))
     spec = importlib.util.spec_from_loader("vc_docker_proxy", loader)
+    if spec is None:
+        pytest.fail("spec_from_loader returned no spec for vc_docker_proxy")
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
     return mod
@@ -44,7 +46,7 @@ class FakeDocker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 def start_fake_docker(path, bodies, requests):
     """A minimal daemon stand-in: bodies maps an exact path to response bytes; anything else 404s."""
     class H(http.server.BaseHTTPRequestHandler):
-        def log_message(self, *a):
+        def log_message(self, format, *args):
             pass
 
         def address_string(self):
@@ -101,7 +103,11 @@ def docker_proxy():
         threading.Thread(target=lambda: proxy.serve_forever(0.05), daemon=True).start()
 
         class Stack:
-            pass
+            mod: object
+            url: str
+            bodies: dict
+            requests: list
+            proxy: object
         s = Stack()
         s.mod, s.url = mod, "http://127.0.0.1:%d" % proxy.server_address[1]
         s.bodies, s.requests, s.proxy = bodies, requests, proxy

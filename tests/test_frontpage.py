@@ -62,7 +62,10 @@ def collect_of(s):
 def test_collection_model_carries_docker_state():
     from vigicortex.models import Report
     r = Report.model_validate({"collection": {"docker": "rootless", "docker_detail": PERM_DETAIL}})
-    assert (r.collection.docker, r.collection.docker_detail) == ("rootless", PERM_DETAIL)
+    col = r.collection
+    if col is None:
+        pytest.fail("collection should survive model_validate")
+    assert (col.docker, col.docker_detail) == ("rootless", PERM_DETAIL)
     with pytest.raises(ValidationError):
         Report.model_validate({"collection": {"docker": "bogus"}})
 

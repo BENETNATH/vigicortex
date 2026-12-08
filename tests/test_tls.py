@@ -112,7 +112,7 @@ def test_hub_flags_expiring_certificate(settings, tmp_path, monkeypatch):
     with dbm.session(st.db_path) as c:
         hygiene.self_checks(c, st)
         assert c.execute("SELECT severity FROM findings WHERE key='hub:tls'").fetchone()["severity"] == "high"
-    assert hygiene.cert_expiry(str(d / "hub.pem")) > time.time()
+    assert (hygiene.cert_expiry(str(d / "hub.pem")) or 0.0) > time.time()
 
 
 def test_portal_install_command_runs_without_curl(tls, settings, tmp_path):
@@ -149,7 +149,10 @@ def test_portal_install_command_runs_without_curl(tls, settings, tmp_path):
         c = TestClient(app_admin.create_app(s))
         auth = {"Authorization": "Basic " + base64.b64encode(b"ops:a long enough password").decode()}
         page = c.get("/enroll", headers=auth).text
-        cmd = html.unescape(re.search(r'id="cmd-template">(.*?)</pre>', page, re.S).group(1)).strip()
+        m = re.search(r'id="cmd-template">(.*?)</pre>', page, re.S)
+        if m is None:
+            pytest.fail("cmd-template block missing from the enroll page")
+        cmd = html.unescape(m.group(1)).strip()
         assert "curl" not in cmd
         run = cmd.replace("@CODE@", "VC-AAAA-BBBB-CCCC-DDDD").replace(
             "sudo python3 vc-agent install", "python3 vc-agent --help >/dev/null && echo FETCHED-OK && true")

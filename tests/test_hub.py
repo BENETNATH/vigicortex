@@ -484,9 +484,10 @@ def test_machine_identity_learned_later_clears_the_finding(hub):
 
 
 def test_ntfy_errors_are_explained(settings):
+    import email.message
     import urllib.error
     from vigicortex import notify
-    e = urllib.error.HTTPError("https://ntfy.sh/x", 401, "Unauthorized", {}, None)
+    e = urllib.error.HTTPError("https://ntfy.sh/x", 401, "Unauthorized", email.message.Message(), None)
     msg = notify.explain_error(e, "ntfy")
     assert "HTTP 401" in msg and "leave VC_NTFY_TOKEN empty" in msg and "cannot reach" not in msg
     assert "cannot reach" in notify.explain_error(urllib.error.URLError("Name or service not known"), "ntfy")

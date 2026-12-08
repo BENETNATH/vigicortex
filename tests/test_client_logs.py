@@ -6,6 +6,7 @@ import stat
 import struct
 import threading
 import http.server
+from datetime import datetime, timezone
 
 import pytest
 
@@ -215,7 +216,7 @@ class FakeDocker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 
 def start_fake_docker(path, containers, logs, requests):
     class H(http.server.BaseHTTPRequestHandler):
-        def log_message(self, *a):
+        def log_message(self, format, *args):
             pass
 
         def address_string(self):
@@ -264,7 +265,7 @@ def test_docker_scans_all_containers(agent, tmp_path):
     sock = str(tmp_path / "d.sock")
     reqs = []
     now = agent.now()
-    ts = lambda dt: __import__("datetime").datetime.utcfromtimestamp(now + dt).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    ts = lambda dt: datetime.fromtimestamp(now + dt, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     cs = [{"id": "a" * 12, "name": "web"}, {"id": "b" * 12, "name": "db", "tty": True},
           {"id": "c" * 12, "name": "jd", "driver": "journald"}, {"id": "d" * 12, "name": "skipme"},
           {"id": "e" * 12, "name": "stopped", "restarts": 3}]
@@ -295,7 +296,7 @@ def test_docker_scans_all_containers(agent, tmp_path):
 def test_docker_custom_rule_all_lines(agent, tmp_path):
     sock = str(tmp_path / "d.sock")
     now = agent.now()
-    ts = __import__("datetime").datetime.utcfromtimestamp(now - 1).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    ts = datetime.fromtimestamp(now - 1, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     srv = start_fake_docker(sock, [{"id": "a" * 12, "name": "billing-api"}],
                             {"a" * 12: frame(1, ts + " order 42 paid\n") + frame(1, ts + " heartbeat\n")}, [])
     custom = [{"name": "bill", "type": "docker", "container": "billing-*", "match": "order", "all": True,
@@ -312,7 +313,7 @@ def test_docker_cursor_skips_seen_lines(agent, tmp_path):
     sock = str(tmp_path / "d.sock")
     now = agent.now()
     t1 = now - 10
-    ts = lambda t: __import__("datetime").datetime.utcfromtimestamp(t).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    ts = lambda t: datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     srv = start_fake_docker(sock, [{"id": "a" * 12, "name": "x"}], {"a" * 12: frame(1, ts(t1) + " ERROR once\n")}, [])
     try:
         api = agent.DockerAPI(sock)
