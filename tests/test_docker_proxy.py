@@ -16,6 +16,7 @@ import struct
 import subprocess
 import tempfile
 import threading
+import time
 
 import pytest
 
@@ -153,6 +154,54 @@ def test_responses_are_bounded_like_the_agent(docker_proxy, monkeypatch):
     docker_proxy.bodies["/containers/json"] = b"x" * 200
     status, _, body = raw_request(docker_proxy.mod, docker_proxy.url, "GET", "/containers/json")
     assert status == 200 and body == b"x" * 64                           # truncated where the agent truncates
+
+
+@pytest.mark.parametrize("query", ["follow=1", "stdout=1&follow=true", "filters=%7B%7D", "size=1",
+                                   "tail=1;follow=1", "since=-1", "stdout=yes"])
+def test_query_parameters_outside_the_allow_list_are_refused(docker_proxy, query):
+    """Only what the agent sends: follow=1 would hold a thread on an endless stream."""
+    cid = "a" * 64
+    docker_proxy.bodies["/containers/%s/logs" % cid] = b"x"
+    status, _, body = raw_request(docker_proxy.mod, docker_proxy.url, "GET",
+                                  "/containers/%s/logs?%s" % (cid, query))
+    assert status == 403 and json.loads(body)["message"]
+    assert docker_proxy.requests == []
+
+
+def test_allowed_queries_reach_the_daemon_as_checked(docker_proxy):
+    cid = "a" * 64
+    docker_proxy.bodies["/containers/%s/logs" % cid] = b"x"
+    status, _, _ = raw_request(docker_proxy.mod, docker_proxy.url, "GET",
+                               "/containers/%s/logs?stdout=%%31&tail=all" % cid)
+    assert status == 200 and docker_proxy.requests == ["/containers/%s/logs?stdout=1&tail=all" % cid]
+
+
+def test_clients_are_bounded(agent, monkeypatch):
+    """Each client holds a thread: past PROXY_MAX_CLIENTS the next one waits for a free slot."""
+    monkeypatch.setattr(agent, "PROXY_MAX_CLIENTS", 1)
+    with short_dir() as d:
+        sock, listen = os.path.join(d, "docker.sock"), os.path.join(d, "proxy.sock")
+        daemon = start_fake_docker(sock, {"/_ping": b"OK"}, [])
+        proxy = agent.make_proxy_server(listen, sock)
+        threading.Thread(target=lambda: proxy.serve_forever(0.05), daemon=True).start()
+        idle = socket.socket(socket.AF_UNIX)
+        try:
+            idle.connect(listen)                                         # takes the only slot, says nothing
+            time.sleep(0.2)
+            done = []
+            t = threading.Thread(target=lambda: done.append(raw_request(agent, listen, "GET", "/_ping")[0]))
+            t.start()
+            t.join(0.5)
+            assert done == []                                            # queued, not served
+            idle.close()
+            t.join(10)
+            assert done == [200]
+        finally:
+            idle.close()
+            proxy.shutdown()
+            proxy.server_close()
+            daemon.shutdown()
+            daemon.server_close()
 
 
 def test_missing_daemon_socket_answers_clean_502(agent):

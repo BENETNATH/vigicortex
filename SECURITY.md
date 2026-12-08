@@ -99,8 +99,9 @@ period (5 min critical, 15 min otherwise) is sent raw by the hub; agent messages
 * It reads logs through the `adm` and `systemd-journal` groups. Docker access is opt-in: the
   `docker` group is root-equivalent and is reported as a hygiene finding; prefer a read-only
   docker-socket-proxy — one ships with the agent: `vc-agent install --docker-proxy` installs
-  `vigicortex-docker-proxy.service`, GET only on a fixed allow-list, running as its own system
-  user `vc-docker-proxy`, the sole member of the `docker` group. What it relays is still
+  `vigicortex-docker-proxy.service`: GET only on a fixed allow-list of paths and query
+  parameters (no `follow`), at most 4 clients at a time, answers streamed and capped at 8 MiB,
+  running as its own system user `vc-docker-proxy`, the sole member of the `docker` group. What it relays is still
   sensitive: container details carry their environment variables (often secrets) and their
   logs. So it has no TCP port, which every local user and any container on the host network
   could reach: it serves the unix socket `/run/vigicortex-docker-proxy/docker.sock`, mode 0660,

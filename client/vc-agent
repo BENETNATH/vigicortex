@@ -37,6 +37,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -55,6 +56,11 @@ PROXY_USER = "vc-docker-proxy"           # the collect proxy's own user: the ONL
 # where the collect proxy listens: a unix socket (0660) in the unit's RuntimeDirectory, owned by
 # PROXY_USER's own group, which only the agent user joins
 PROXY_SOCKET = "/run/vigicortex-docker-proxy/docker.sock"
+PROXY_MAX_CLIENTS = 4                    # the agent sends one request at a time
+# the query parameters the agent sends, and nothing else (no follow=1: a stream held open)
+PROXY_QUERY = {"all": re.compile(r"^[01]$"), "stdout": re.compile(r"^[01]$"), "stderr": re.compile(r"^[01]$"),
+               "timestamps": re.compile(r"^[01]$"), "since": re.compile(r"^[0-9]{1,12}(\.[0-9]{1,9})?$"),
+               "tail": re.compile(r"^([0-9]{1,9}|all)$")}
 PROXY_UNIT_NAME = "vigicortex-docker-proxy.service"
 DOCKER_SOCKET = "/var/run/docker.sock"   # the standard rootful daemon socket
 UNIT_DIR = "/etc/systemd/system"
@@ -1372,34 +1378,44 @@ class _ProxyHandler(http.server.BaseHTTPRequestHandler):
         raise AttributeError(name)
 
     def do_GET(self):
-        path = self.path.split("?", 1)[0]
+        path, _, query = self.path.partition("?")
         if not DOCKER_ALLOWED.match(path):
             self._refuse(403, "path not allowed (read-only allow-list): %s" % path[:120])
             return
+        pairs = urllib.parse.parse_qsl(query, keep_blank_values=True)
+        bad = [k for k, v in pairs if k not in PROXY_QUERY or not PROXY_QUERY[k].match(v)]
+        if bad:
+            self._refuse(403, "query parameter not allowed: %s" % bad[0][:40])
+            return
+        # re-encoded from what was checked, so the daemon parses exactly what was allowed
+        url = path + ("?" + urllib.parse.urlencode(pairs) if pairs else "")
         conn = _UnixConn(self.socket_path)
         try:
-            conn.request("GET", self.path, headers={"Host": "docker"})
-            r = conn.getresponse()
-            body, headers, status = r.read(MAX_BODY + 1), r.getheaders(), r.status
-        except (OSError, http.client.HTTPException) as e:
-            self._refuse(502, "docker daemon unreachable at %s: %s" % (self.socket_path, e))
-            return
+            try:
+                conn.request("GET", url, headers={"Host": "docker"})
+                r = conn.getresponse()
+            except (OSError, http.client.HTTPException) as e:
+                self._refuse(502, "docker daemon unreachable at %s: %s" % (self.socket_path, e))
+                return
+            # streamed, so memory stays small whatever the answer; the end of the answer is the
+            # end of the connection (HTTP/1.0), cut where the agent itself would cut it
+            self.send_response(r.status)
+            for k, v in r.getheaders():
+                if k.lower() not in ("transfer-encoding", "connection", "keep-alive", "content-length",
+                                     "date", "server", "upgrade"):
+                    self.send_header(k, v)
+            self.end_headers()
+            left = MAX_BODY
+            while left > 0:
+                chunk = r.read(min(65536, left))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                left -= len(chunk)
+        except (OSError, http.client.HTTPException):
+            pass                  # either side went away mid-answer
         finally:
             conn.close()
-        # a chunked logs stream is de-chunked and re-sent with its length; the body is truncated
-        # where the agent itself would truncate it
-        body = body[:MAX_BODY]
-        self.send_response(status)
-        for k, v in headers:
-            if k.lower() not in ("transfer-encoding", "connection", "keep-alive", "content-length",
-                                 "date", "server", "upgrade"):
-                self.send_header(k, v)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        try:
-            self.wfile.write(body)
-        except OSError:
-            pass                  # the client went away mid-answer
 
     def _not_allowed(self):
         self._refuse(405, "read-only proxy: GET only")
@@ -1427,7 +1443,27 @@ class _ProxyHandler(http.server.BaseHTTPRequestHandler):
 
 
 class _ProxyServer(socketserver.ThreadingUnixStreamServer):
+    """At most PROXY_MAX_CLIENTS clients at a time; the next ones wait in the listen backlog."""
+
     daemon_threads = True         # a stuck client must never block a restart
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._slots = threading.BoundedSemaphore(PROXY_MAX_CLIENTS)
+
+    def process_request(self, request, client_address):
+        self._slots.acquire()
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
 
 
 def make_proxy_server(listen: str, socket_path: str) -> _ProxyServer:
