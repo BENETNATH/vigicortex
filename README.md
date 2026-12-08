@@ -311,7 +311,7 @@ need adjusting.
 
 ```bash
 sudo python3 vc-agent preflight --hub https://hub.example.org [--ca-file ca.pem]   # optional, changes nothing
-umask 077 && printf '%s\n' 'VC-XXXX-XXXX-XXXX-XXXX' > code    # the code: keep it out of the shell history/ps
+(umask 077; printf '%s\n' 'VC-XXXX-XXXX-XXXX-XXXX' > code)    # a 0600 file keeps the code out of ps (not out of the shell history)
 sudo python3 vc-agent install --hub https://hub.example.org --code-file code \
      [--ca-file ca.pem] [--docker | --docker-endpoint http://127.0.0.1:2375 | --docker-proxy] [--log ...]
 rm -f code
