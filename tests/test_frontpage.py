@@ -108,7 +108,31 @@ def test_fleet_subtitle_next_digest(hub):
     with dbm.session(hub.db_path) as c:
         c.execute("INSERT INTO hosts(name, token_hash, created_at) VALUES('never-2','tok-never-2',?)", (time.time(),))
     page = TestClient(app_admin.create_app(hub)).get("/", headers=basic()).text
-    assert re.search(r"2 hosts enrolled · 1 reporting · next digest (today|tomorrow) \d{2}:\d{2}", page)
+    assert re.search(r"2 hosts enrolled · 1 reporting · next digest (today|tomorrow) \d{2}:00 UTC", page)
+
+
+@pytest.mark.parametrize("utc_time,expected", [("05:59", "today 06:00 UTC"), ("06:30", "tomorrow 06:00 UTC"),
+                                               ("23:30", "tomorrow 06:00 UTC")])
+def test_next_digest_follows_the_utc_clock_whatever_the_hub_time_zone(hub, monkeypatch, utc_time, expected):
+    """The scheduler decides by UTC; a hub in Europe/Paris (UTC+1) must not shift the day."""
+    import calendar
+    import types
+    monkeypatch.setenv("TZ", "Europe/Paris")
+    time.tzset()
+    try:
+        h, m = map(int, utc_time.split(":"))
+        frozen = calendar.timegm((2026, 12, 8, h, m, 0))
+        fake = types.SimpleNamespace(**{k: getattr(time, k) for k in dir(time) if not k.startswith("_")})
+        fake.time = lambda: frozen
+        fake.localtime = lambda t=None: time.localtime(frozen if t is None else t)
+        fake.gmtime = lambda t=None: time.gmtime(frozen if t is None else t)
+        monkeypatch.setattr(app_admin, "time", fake)
+        assert hub.digest_hour_utc == 6                                  # the default
+        page = TestClient(app_admin.create_app(hub)).get("/", headers=basic()).text
+        assert "next digest " + expected in page
+    finally:
+        monkeypatch.undo()
+        time.tzset()
 
 
 def test_action_needed_panel_ranks_and_caps(hub):

@@ -959,11 +959,7 @@ def create_app(settings: Settings) -> FastAPI:
         summ = await rd(fnd.summary)
         states = {k: sum(1 for h in rows if h["state"] == k) for k in ("ok", "silent", "down", "never")}
         items = await rd(_action_items)
-        # the daily digest runs on the first cycle after VC_DIGEST_HOUR_UTC: shown in the hub's
-        # local time, "tomorrow" once that hour has passed today
-        lt = time.localtime()
-        digest_when = ("today" if lt.tm_hour < settings.digest_hour_utc else "tomorrow") + \
-            f" {settings.digest_hour_utc:02d}:00"
+        digest_when = _next_digest(time.time(), settings.digest_hour_utc)
         return page(request, "fleet.html", me, hosts=rows, summary=summ, states=states,
                     updates=sum(1 for h in rows if h["pending_updates"]), items=items,
                     action_total=sum(summ.values()),
@@ -1195,6 +1191,12 @@ def _finding(r) -> dict:
 # fixed wording vc-agent puts in docker_detail (client/vc-agent); revisit if the agent sends a
 # distinct state instead.
 _PROXY_HINT = "may not use the Docker socket"
+
+
+def _next_digest(now: float, hour_utc: int) -> str:
+    """When the daily digest goes out: the scheduler runs it on the first cycle past hour_utc,
+    by the UTC clock, so the day and the hour are both told in UTC."""
+    return "%s %02d:00 UTC" % ("today" if time.gmtime(now).tm_hour < hour_utc else "tomorrow", hour_utc)
 
 
 def _collect_chip(col) -> dict:
