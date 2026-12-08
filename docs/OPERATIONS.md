@@ -65,10 +65,12 @@ hub asks for them).
 
 ## Upgrades
 
-* Hub: `sudo vigicortex-update`. It pulls the checkout the hub was installed from (`--ff-only`),
-  lists the new commits, logs the resolved revision and checks the release tag pointing at it
-  (`git verify-tag`): an unsigned or invalid tag is a warning, and `sudo VC_REQUIRE_SIGNED_TAG=1
-  vigicortex-update` refuses to install on an unverified tag (or on no tag at all). It then re-runs
+* Hub: `sudo vigicortex-update`. It fetches the checkout the hub was installed from, lists the
+  new commits, logs the resolved revision and checks the release tag pointing at it
+  (`git verify-tag`) before moving the checkout (fast-forward only): an unsigned or invalid tag
+  is a warning, and `sudo VC_REQUIRE_SIGNED_TAG=1 vigicortex-update` refuses a revision without a
+  verified tag (unsigned, invalid or no tag at all). A refused revision is not applied, so the
+  next run refuses it again. It then re-runs
   `install-hub.sh` with the remembered options (`/etc/vigicortex-hub/install.conf`
   for the TLS address and name, `hub.env` for the data directory); configuration and data are
   kept, the database schema is migrated, the service restarted and checked. Nothing new: it says

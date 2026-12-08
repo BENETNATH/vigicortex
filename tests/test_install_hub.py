@@ -3,6 +3,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "deploy" / "install-hub.sh"
 
@@ -95,9 +97,9 @@ def test_options_are_remembered_and_read_without_a_shell(tmp_path, monkeypatch):
     assert "options remembered" not in r.stdout
 
 
-# ------------------------------------------------- vigicortex-update (audit F10): signed release tags
-# No local git automation for the installer itself: the generated wrapper is checked at the config
-# level in the script source, then materialized and run against fake `git` / `id` on PATH.
+# ------------------------------------------------- vigicortex-update: signed release tags
+# The generated wrapper is materialized and run against fake `git` / `id` on PATH; the fake git
+# records every call, so a test can tell whether the checkout was ever moved.
 
 FAKE_GIT = r'''#!/usr/bin/env python3
 import os, sys
@@ -106,10 +108,13 @@ while a and a[0] in ("-c", "-C"):
     a = a[2:]
 cmd = a[0] if a else ""
 st = os.environ["FAKE_GIT_STATE"]
-if cmd == "pull":
-    open(st, "w").write("pulled")
+with open(os.environ["FAKE_GIT_CALLS"], "a") as f:
+    f.write(" ".join(a) + "\n")
+if cmd == "merge":
+    open(st, "w").write("merged")
 elif cmd == "rev-parse":
-    print(os.environ["FAKE_HEAD_NEW" if os.path.exists(st) else "FAKE_HEAD_OLD"])
+    moved = a[1] != "HEAD" or os.path.exists(st)
+    print(os.environ["FAKE_HEAD_NEW" if moved else "FAKE_HEAD_OLD"])
 elif cmd == "tag":
     print(os.environ.get("FAKE_TAGS", ""))
 elif cmd == "verify-tag":
@@ -139,48 +144,56 @@ def materialize_update_wrapper(tmp_path):
 
 
 def run_update_wrapper(tmp_path, **env):
-    w = materialize_update_wrapper(tmp_path)
+    """One run of the wrapper; the fake checkout state persists across runs in tmp_path."""
+    w = materialize_update_wrapper(tmp_path) if not (tmp_path / "vigicortex-update").exists() \
+        else tmp_path / "vigicortex-update"
     b = tmp_path / "bin"
     b.mkdir(exist_ok=True)
     for name, text in (("git", FAKE_GIT), ("id", FAKE_ID)):
         (b / name).write_text(text)
         (b / name).chmod(0o755)
-    state = tmp_path / "gitstate"
-    state.unlink(missing_ok=True)
+    calls = tmp_path / "git-calls"
+    calls.write_text("")
     e = dict(os.environ)
-    e.update(PATH=str(b) + os.pathsep + os.environ["PATH"], FAKE_GIT_STATE=str(state),
-             FAKE_HEAD_OLD="1111111111111", FAKE_HEAD_NEW="2222222222222", FAKE_TAGS="v2.1.0")
+    e.update(PATH=str(b) + os.pathsep + os.environ["PATH"], FAKE_GIT_STATE=str(tmp_path / "gitstate"),
+             FAKE_GIT_CALLS=str(calls), FAKE_HEAD_OLD="1111111111111", FAKE_HEAD_NEW="2222222222222",
+             FAKE_TAGS="v2.1.0")
     e.update(env)
-    return subprocess.run(["sh", str(w)], capture_output=True, text=True, env=e)
+    r = subprocess.run(["sh", str(w)], capture_output=True, text=True, env=e)
+    r.git = calls.read_text().splitlines()
+    return r
 
 
-def test_update_wrapper_config_verifies_signed_tags():
-    """F10: the generated wrapper verifies the release tag, honours VC_REQUIRE_SIGNED_TAG,
-    and keeps the --ff-only guard."""
-    text = SCRIPT.read_text()
-    assert "git verify-tag" in text and "VC_REQUIRE_SIGNED_TAG" in text and "pull --ff-only" in text
+def merged(r):
+    return any(c.startswith("merge ") for c in r.git)
 
 
 def test_update_wrapper_proceeds_when_the_tag_verifies(tmp_path):
-    r = run_update_wrapper(tmp_path, FAKE_VERIFY_RC="0")
+    r = run_update_wrapper(tmp_path, FAKE_VERIFY_RC="0", VC_REQUIRE_SIGNED_TAG="1")
     out = r.stdout + r.stderr
     assert r.returncode == 0 and "signature verified" in out and "INSTALL-RAN" in out
     assert "2222222222222" in r.stdout                                    # the resolved revision is logged
+    verify = next(i for i, c in enumerate(r.git) if c.startswith("verify-tag"))
+    move = next(i for i, c in enumerate(r.git) if c.startswith("merge "))
+    assert verify < move                                                  # checked before applied
 
 
-def test_update_wrapper_refuses_an_unverified_tag_when_required(tmp_path):
-    r = run_update_wrapper(tmp_path, FAKE_VERIFY_RC="1", VC_REQUIRE_SIGNED_TAG="1")
-    out = r.stdout + r.stderr
-    assert r.returncode != 0 and "REFUSING" in out and "INSTALL-RAN" not in out
+@pytest.mark.parametrize("tags,rc", [("v2.1.0", "1"), ("", "0")])
+def test_update_wrapper_refuses_an_unverified_revision_when_required(tmp_path, tags, rc):
+    """A bad tag or no tag at all: nothing is applied, and the next run refuses again."""
+    for _ in range(2):
+        r = run_update_wrapper(tmp_path, FAKE_TAGS=tags, FAKE_VERIFY_RC=rc, VC_REQUIRE_SIGNED_TAG="1")
+        out = r.stdout + r.stderr
+        assert r.returncode != 0 and "REFUSING" in out and "INSTALL-RAN" not in out
+        assert not merged(r) and "Already up to date" not in out
 
 
 def test_update_wrapper_warns_but_proceeds_by_default(tmp_path):
     r = run_update_wrapper(tmp_path, FAKE_VERIFY_RC="1")
     out = r.stdout + r.stderr
-    assert r.returncode == 0 and "WARNING" in out and "INSTALL-RAN" in out
+    assert r.returncode == 0 and "WARNING" in out and "INSTALL-RAN" in out and merged(r)
 
 
-def test_update_wrapper_no_tag_is_only_a_warning_even_when_required(tmp_path):
-    r = run_update_wrapper(tmp_path, FAKE_TAGS="", VC_REQUIRE_SIGNED_TAG="1")
-    out = r.stdout + r.stderr
-    assert r.returncode == 0 and "WARNING" in out and "INSTALL-RAN" in out
+def test_update_wrapper_untagged_revision_is_quiet_by_default(tmp_path):
+    r = run_update_wrapper(tmp_path, FAKE_TAGS="")
+    assert r.returncode == 0 and "WARNING" not in r.stderr and "INSTALL-RAN" in r.stdout and merged(r)

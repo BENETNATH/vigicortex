@@ -274,7 +274,7 @@ if (( ! DRY )); then
   chmod 0644 "$SAVED"
   cat > /usr/local/bin/vigicortex-update <<UPD
 #!/bin/sh
-# Update the VigiCortex hub: pull $SRC, show what changed, re-run the installer with the
+# Update the VigiCortex hub: fetch $SRC, show what changed, re-run the installer with the
 # remembered options (TLS address and name, data directory). --force: re-install even if nothing changed.
 set -e
 [ "\$(id -u)" = 0 ] || exec sudo "\$0" "\$@"
@@ -282,9 +282,12 @@ SRC='$SRC'
 git() { command git -c safe.directory="\$SRC" -C "\$SRC" "\$@"; }
 force=0
 if [ "\${1:-}" = "--force" ]; then force=1; shift; fi
+# fetch, check, and only then move the checkout: a refused revision is never applied, so the
+# next run fetches it again and refuses it again
 before=\$(git rev-parse HEAD)
-git pull --ff-only --quiet
-after=\$(git rev-parse HEAD)
+git fetch --quiet --tags
+after=\$(git rev-parse '@{upstream}')
+git merge-base --is-ancestor "\$before" "\$after" || { echo "REFUSING: \$after is not a fast-forward of \$before" >&2; exit 1; }
 if [ "\$before" = "\$after" ] && [ "\$force" = 0 ]; then
   echo "Already up to date: \$(git log -1 --format='%h %s (%cr)'). Use --force to re-install anyway."
   exit 0
@@ -292,19 +295,17 @@ fi
 [ "\$before" = "\$after" ] || { echo "New since the last update:"; git log --format='  %h %s' "\$before..\$after"; echo; }
 echo "Resolved revision: \$(git log -1 --format='%H %s (%cr)' "\$after")"
 tag=\$(git tag --points-at "\$after" | head -n1)
-if [ -n "\$tag" ]; then
-  if git verify-tag "\$tag" >/dev/null 2>&1; then
-    echo "Release tag \$tag: signature verified"
-  else
-    echo "WARNING: release tag \$tag is unsigned or its signature is invalid" >&2
-    if [ "\${VC_REQUIRE_SIGNED_TAG:-}" = 1 ]; then
-      echo "REFUSING to install: VC_REQUIRE_SIGNED_TAG=1 and tag \$tag did not verify" >&2
-      exit 1
-    fi
+if [ -n "\$tag" ] && git verify-tag "\$tag" >/dev/null 2>&1; then
+  echo "Release tag \$tag: signature verified"
+else
+  if [ -n "\$tag" ]; then why="release tag \$tag is unsigned or its signature is invalid"; else why="no release tag on this revision"; fi
+  if [ "\${VC_REQUIRE_SIGNED_TAG:-}" = 1 ]; then
+    echo "REFUSING to install: VC_REQUIRE_SIGNED_TAG=1 and \$why; the checkout was left at \$before" >&2
+    exit 1
   fi
-elif [ "\${VC_REQUIRE_SIGNED_TAG:-}" = 1 ]; then
-  echo "WARNING: no release tag on the new revision (VC_REQUIRE_SIGNED_TAG=1)" >&2
+  [ -z "\$tag" ] || echo "WARNING: \$why" >&2
 fi
+git merge --ff-only --quiet "\$after"
 exec "\$SRC/deploy/install-hub.sh" "\$@"
 UPD
   chmod 0755 /usr/local/bin/vigicortex-update
