@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Forced-command helper for the optional restricted deploy key.
+
+Installed by `vc-deploy setup-key`. The key in ~/.ssh/authorized_keys is pinned to this
+program (command=..., restrict). It understands exactly four verbs sent as the SSH command:
+
+  check | status | run   run the already-installed agent command as the unprivileged agent user
+  upgrade                read  <siglen>\\n<signature><agent file>  on stdin, verify the detached
+                         ssh-keygen signature against /etc/vigicortex/allowed_signers, then
+                         replace the agent program atomically.
+
+Everything else is refused. One sudoers entry per verb lets it escalate (see setup-key)."""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+AGENT = "/usr/local/lib/vigicortex/vc-agent"
+SIGNERS = "/etc/vigicortex/allowed_signers"
+VERBS = ("check", "status", "run", "upgrade")
+MAX_AGENT = 2 * 1024 * 1024
+
+
+def main() -> int:
+    if os.geteuid() != 0:                      # forced command: validate, then escalate with the exact verb
+        verb = os.environ.get("SSH_ORIGINAL_COMMAND", "").strip()
+        if verb not in VERBS:
+            sys.stderr.write("refused\n")
+            return 126
+        os.execv("/usr/bin/sudo", ["sudo", "-n", os.path.abspath(__file__), verb])
+    verb = sys.argv[1] if len(sys.argv) == 2 else ""
+    if verb not in VERBS:
+        return 126
+    if verb == "run":     # inside its systemd sandbox, exactly like the timer does
+        return subprocess.call(["systemctl", "start", "--wait", "vigicortex-agent.service"])
+    if verb in ("check", "status"):
+        return subprocess.call(["runuser", "-u", "vigicortex", "--", "/usr/bin/python3", AGENT, verb])
+    return upgrade()
+
+
+def upgrade() -> int:
+    data = sys.stdin.buffer.read(MAX_AGENT + 65536)
+    head, _, rest = data.partition(b"\n")
+    try:
+        n = int(head)
+    except ValueError:
+        sys.stderr.write("bad payload\n")
+        return 2
+    sig, agent = rest[:n], rest[n:]
+    if not (0 < n < 8192) or not agent.startswith(b"#!/usr/bin/env python3") or len(agent) > MAX_AGENT:
+        sys.stderr.write("bad payload\n")
+        return 2
+    with tempfile.TemporaryDirectory(prefix="vc-up-") as d:
+        sp, ap = os.path.join(d, "agent.sig"), os.path.join(d, "vc-agent")
+        open(sp, "wb").write(sig)
+        open(ap, "wb").write(agent)
+        with open(ap, "rb") as f:
+            ok = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", SIGNERS, "-I", "vigicortex",
+                                 "-n", "vigicortex", "-s", sp], stdin=f, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL).returncode == 0
+        if not ok:
+            sys.stderr.write("signature verification failed\n")
+            return 3
+        if subprocess.run(["/usr/bin/python3", "-m", "py_compile", ap], stderr=subprocess.DEVNULL).returncode:
+            sys.stderr.write("agent does not compile\n")
+            return 4
+        try:   # a full disk must never leave a truncated agent: the swap happens only after a full copy
+            shutil.copyfile(ap, AGENT + ".new")
+            os.chmod(AGENT + ".new", 0o755)
+            os.chown(AGENT + ".new", 0, 0)
+            shutil.copy2(AGENT, AGENT + ".prev")
+            os.replace(AGENT + ".new", AGENT)
+        except OSError as e:
+            if os.path.exists(AGENT + ".new"):
+                os.unlink(AGENT + ".new")
+            sys.stderr.write("upgrade aborted, previous agent kept: %s\n" % e)
+            return 5
+    subprocess.call(["systemctl", "start", "--no-block", "vigicortex-agent.service"])
+    print("agent upgraded")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

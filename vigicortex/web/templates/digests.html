@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block body %}
+<div class="head"><div><h1>Digests</h1><div class="sub">Daily summaries, written by the hub or by your AI agent</div></div></div>
+<div class="grid2 digests">
+<div class="tablewrap"><ul class="list">{% for d in digests %}<li class="{{ 'on' if current and current.id == d.id }}"><a href="/digests?id={{ d.id }}">{{ d.title }}</a><br><span class="faint">{{ d.ts|ts }} · {{ d.author }}</span></li>{% else %}<li class="empty">No digest yet.</li>{% endfor %}</ul></div>
+<div>{% if current %}<div class="panel"><h2>{{ current.title }}</h2><pre>{{ current.body }}</pre></div>{% endif %}</div>
+</div>
+{% endblock %}

@@ -1,0 +1,29 @@
+# Portal (admin listener 8781) behind HAProxy, reachable from your internal network only.
+# Add these parts to your existing HAProxy configuration. Replace:
+#   vigicortex.example.org  the name you give the portal (resolved by your internal DNS or hosts file)
+#   10.0.0.0/8          the internal networks allowed to open the portal
+#   192.0.2.10         the hub address; hub-01 = a name in the hub certificate (--tls-name)
+#
+# HAProxy -> hub stays encrypted and the hub certificate is CHECKED with the hub's private CA:
+#   copy /etc/vigicortex-hub/ca.pem (public, not secret) to /etc/haproxy/vigicortex-ca.pem
+#
+# On the hub (/etc/vigicortex-hub/hub.env), then `sudo systemctl restart vigicortex-hub`:
+#   VC_ADMIN_BIND=0.0.0.0
+#   VC_TRUSTED_PROXIES=<HAProxy address>
+#   VC_ADMIN_ALLOW_CIDRS=127.0.0.1/32,10.0.0.0/8
+#   VC_PUBLIC_URL=https://vigicortex.example.org
+# The hub then applies the same restriction (on the real client address given by HAProxy),
+# so the portal stays closed even if a future HAProxy change forgets the ACL.
+# Never route this name from the Internet: keep the ACL below.
+
+frontend https_in
+    # ... your existing bind *:443 ssl crt ... lines ...
+    acl vc_portal   hdr(host) -i vigicortex.example.org
+    acl internal    src 10.0.0.0/8
+    http-request deny if vc_portal !internal
+    use_backend vigicortex_portal if vc_portal
+
+backend vigicortex_portal
+    option forwardfor
+    http-request set-header X-Forwarded-Proto https
+    server hub 192.0.2.10:8781 ssl verify required ca-file /etc/haproxy/vigicortex-ca.pem verifyhost hub-01 sni str(hub-01) check check-ssl

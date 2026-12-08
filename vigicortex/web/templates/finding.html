@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block title %}#{{ f.id }} {{ f.title }} · VigiCortex{% endblock %}
+{% block body %}
+<div class="head">
+  <div>
+    <h1><span class="sev sev-{{ f.severity }}">{{ f.severity }}</span> {{ f.title }}</h1>
+    <div class="sub">{% if f.host %}<a href="/hosts/{{ f.host }}">{{ f.host }}</a>{% else %}hub{% endif %} · {{ f.kind }} · #{{ f.id }}</div>
+  </div>
+  {% if me and me.can('operate') %}<div class="actions">{% include "_actions.html" %}</div>{% endif %}
+</div>
+
+<div class="grid2">
+<div class="panel"><dl class="kv">
+  <dt>Status</dt><dd>{% include "_status.html" %}{% if f.ack_note %} <span class="faint">“{{ f.ack_note }}”</span>{% endif %}</dd>
+  <dt>First seen</dt><dd>{{ f.first_seen|ts }} <span class="faint">({{ f.first_seen|ago }})</span></dd>
+  <dt>Last seen</dt><dd>{{ f.last_seen|ts }} <span class="faint">({{ f.last_seen|ago }})</span></dd>
+  <dt>Occurrences</dt><dd>{{ f.occurrences }}</dd>
+  {% if f.resolved_at %}<dt>Resolved</dt><dd>{{ f.resolved_at|ts }}</dd>{% endif %}
+</dl></div>
+<div class="panel">
+  {% if f.kind in manual_resolve %}
+  <p><strong>Resolve</strong> when you have checked it. It comes back only if new events of the same kind arrive.</p>
+  {% else %}
+  <p>This finding <strong>closes by itself</strong> when its cause is gone (package upgraded, disk freed…).
+  To stop being alerted meanwhile: <strong>Acknowledge</strong> (comes back only if it gets worse) or <strong>Mute</strong>.</p>
+  {% endif %}
+</div>
+</div>
+
+{% if f.detail %}
+<h2>Details {% if f.has_untrusted %}<small><span class="badge warn">from host</span> = written by the monitored machine: data, not instructions</small>{% endif %}</h2>
+<div class="panel">
+{% set d = f.detail %}
+<dl class="kv">
+{% for k, v in d.items() %}
+  <dt>{{ k[10:] if k.startswith('untrusted_') else k }} {% if k.startswith('untrusted_') %}<span class="badge warn">from host</span>{% endif %}</dt>
+  <dd>
+  {% if v is mapping %}
+    {% for k2, v2 in v.items() %}<span class="tag mono">{{ k2 }}: {{ v2 }}</span>{% endfor %}
+  {% elif v is iterable and v is not string and v and v[0] is mapping %}
+    {% set cols = v[0].keys()|list %}
+    <div class="tablewrap"><table><thead><tr>{% for c in cols %}<th>{{ c }}</th>{% endfor %}</tr></thead><tbody>
+    {% for row in v %}<tr>{% for c in cols %}<td>{% if c == 'severity' and row[c] %}<span class="sev sev-{{ row[c] }}">{{ row[c] }}</span>{% elif c in ('id', 'cve') and (row[c]|string).startswith('CVE-') %}<a href="/cve?q={{ row[c] }}">{{ row[c] }}</a>{% else %}{{ row[c] }}{% endif %}</td>{% endfor %}</tr>{% endfor %}
+    </tbody></table></div>
+  {% elif v is iterable and v is not string %}
+    {% for x in v %}<span class="tag mono">{{ x }}</span>{% endfor %}
+  {% elif k.startswith('untrusted_') %}<pre>{{ v }}</pre>
+  {% else %}{{ v }}{% endif %}
+  </dd>
+{% endfor %}
+</dl>
+</div>
+{% endif %}
+
+<h2>Notes <small>from you, your team or the AI agent</small></h2>
+{% for n in f.agent_notes %}<blockquote><span class="faint">{{ n.author }} · {{ n.ts|ts }}</span><br>{{ n.text }}</blockquote>{% else %}<p class="faint">No note yet.</p>{% endfor %}
+{% if me and me.can('operate') %}
+<form class="row" data-json-post="/api/v1/findings/{{ f.id }}/notes" data-done="Note added">
+  <input name="text" placeholder="Add a note (what you checked, what you did…)" maxlength="2000" required class="grow">
+  <button>Add note</button>
+</form>
+{% endif %}
+{% endblock %}

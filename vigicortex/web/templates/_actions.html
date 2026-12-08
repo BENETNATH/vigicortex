@@ -1,0 +1,4 @@
+{% if f.status == 'open' %}<button class="small" data-post="/api/v1/findings/{{ f.id }}/ack" data-done="Acknowledged">Ack</button>
+<button class="small" data-post="/api/v1/findings/{{ f.id }}/mute" data-body='{"hours":168}' data-done="Muted for 7 days">Mute 7d</button>{% endif %}
+{% if f.status != 'resolved' and f.kind in manual_resolve %}<button class="small" data-post="/api/v1/findings/{{ f.id }}/resolve" data-done="Resolved">Resolve</button>{% endif %}
+{% if f.status in ('acked', 'muted', 'resolved') %}<button class="small" data-post="/api/v1/findings/{{ f.id }}/reopen" data-done="Reopened">Reopen</button>{% endif %}

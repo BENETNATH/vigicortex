@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block body %}
+<div class="head"><div><h1>Hub status</h1><div class="sub">Last analysis cycle {{ last_cycle|ago }}</div></div></div>
+<div class="cards">
+  <div class="card {{ 'ok' if channels else 'high' }}"><div class="k">Notification channels</div><div class="v">{{ channels|join(', ') if channels else 'none' }}</div></div>
+  <div class="card"><div class="k">AI agent alerts</div><div class="v">{{ 'on' if agent_alerts else 'off' }}</div></div>
+  <div class="card {{ 'ok' if feeds and feeds|selectattr('ok')|list|length == feeds|length else 'high' }}"><div class="k">Vulnerability feeds OK</div><div class="v">{{ feeds|selectattr('ok')|list|length }}<span class="of"> / {{ feeds|length }}</span></div></div>
+</div>
+<h2>Vulnerability feeds</h2>
+<div class="tablewrap"><table><thead><tr><th>Feed</th><th>Last download</th><th>Status</th><th>Detail</th></tr></thead><tbody>
+{% for f in feeds %}<tr><td>{{ f.name }}</td><td>{{ f.fetched_at|ago }}</td><td>{% if f.ok %}<span class="badge ok">ok</span>{% else %}<span class="badge bad">failed</span>{% endif %}</td><td class="faint">{{ f.detail }}</td></tr>{% else %}<tr><td colspan="4" class="empty">No feed loaded yet.</td></tr>{% endfor %}
+</tbody></table></div>
+<h2>Audit trail <small>who did what (last 60)</small></h2>
+<div class="tablewrap"><table><thead><tr><th>When</th><th>Who</th><th>Action</th><th>Detail</th></tr></thead><tbody>
+{% for a in audit %}<tr><td class="nowrap">{{ a.ts|ts }}</td><td class="nowrap">{{ a.actor }}</td><td class="nowrap">{{ a.action }}</td><td class="faint">{{ a.detail }}</td></tr>{% endfor %}
+</tbody></table></div>
+{% endblock %}

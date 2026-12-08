@@ -1,0 +1,1 @@
+{% if f.status == 'open' %}<span class="badge bad">open</span>{% elif f.status == 'acked' %}<span class="badge info">acknowledged</span>{% elif f.status == 'muted' %}<span class="badge" title="until {{ f.muted_until|ts }}">muted</span>{% else %}<span class="badge ok">resolved</span>{% endif %}

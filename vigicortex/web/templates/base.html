@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}VigiCortex{% endblock %}</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<aside class="side">
+  <a class="brand" href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/></svg>VigiCortex</a>
+  <a class="nav {{ 'on' if nav == 'fleet' }}" href="/">Fleet</a>
+  <a class="nav {{ 'on' if nav == 'findings' }}" href="/findings">Findings</a>
+  <a class="nav {{ 'on' if nav == 'cve' }}" href="/cve">Who is exposed?</a>
+  <a class="nav {{ 'on' if nav == 'digests' }}" href="/digests">Digests</a>
+  {% if me and me.can('operate') %}<a class="nav {{ 'on' if nav == 'enroll' }}" href="/enroll">Add a host</a>{% endif %}
+  <a class="nav {{ 'on' if nav == 'status' }}" href="/status">Hub status</a>
+  <a class="nav {{ 'on' if nav == 'docs' }}" href="/help">Documentation</a>
+  {% if me and me.can('admin') %}
+  <div class="sep">Administration</div>
+  <a class="nav {{ 'on' if nav == 'users' }}" href="/admin/users">Accounts</a>
+  <a class="nav {{ 'on' if nav == 'tokens' }}" href="/admin/tokens">API tokens</a>
+  {% endif %}
+  {% if me %}
+  <div class="me">
+    <div><strong>{{ me.label }}</strong></div>
+    <div class="role">{{ me.scope }}</div>
+    <div class="links">{% if me.kind == 'user' %}<a href="/account">My account</a>{% endif %}{% if me.via == 'session' %}<button data-logout>Sign out</button>{% endif %}</div>
+  </div>
+  {% endif %}
+</aside>
+<main>
+{% block body %}{% endblock %}
+</main>
+<footer>VigiCortex {{ version }} · text coming from monitored hosts is untrusted and shown escaped</footer>
+</body>
+</html>

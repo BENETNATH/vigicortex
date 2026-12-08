@@ -1,0 +1,60 @@
+<?xml version="1.0"?>
+<oval_definitions xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5">
+  <definitions>
+    <definition id="oval:t:def:usn" class="patch" version="1">
+      <metadata><title>usn multi</title>
+        <reference source="CVE" ref_id="CVE-USN-B"/>
+        <reference source="CVE" ref_id="CVE-USN-A"/>
+        <reference source="CVE" ref_id="CVE-USN-B"/>
+      </metadata>
+      <criteria operator="AND">
+        <criterion test_ref="oval:t:tst:multi"/>
+      </criteria>
+    </definition>
+    <definition id="oval:t:def:single" class="patch" version="1">
+      <metadata><title>single</title>
+        <reference source="CVE" ref_id="CVE-SINGLE-1"/>
+      </metadata>
+      <criteria operator="AND">
+        <criterion test_ref="oval:t:tst:single"/>
+      </criteria>
+    </definition>
+  </definitions>
+  <tests>
+    <dpkginfo_test xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                   id="oval:t:tst:multi" version="1">
+      <object object_ref="oval:t:obj:multi"/><state state_ref="oval:t:ste:multi"/></dpkginfo_test>
+    <dpkginfo_test xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                   id="oval:t:tst:single" version="1">
+      <object object_ref="oval:t:obj:single"/><state state_ref="oval:t:ste:single"/></dpkginfo_test>
+  </tests>
+  <objects>
+    <dpkginfo_object xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                     id="oval:t:obj:multi" comment="two packages">
+      <name var_ref="oval:t:var:twopkgs"/>
+    </dpkginfo_object>
+    <dpkginfo_object xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                     id="oval:t:obj:single" comment="one package">
+      <name var_ref="oval:t:var:onepkg"/>
+    </dpkginfo_object>
+  </objects>
+  <states>
+    <dpkginfo_state xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                    id="oval:t:ste:multi" version="1">
+      <evr datatype="debian_evr_string" operation="less than">9.9.9</evr>
+    </dpkginfo_state>
+    <dpkginfo_state xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                    id="oval:t:ste:single" version="1">
+      <evr datatype="debian_evr_string" operation="less than">8.8.8</evr>
+    </dpkginfo_state>
+  </states>
+  <variables>
+    <constant_variable id="oval:t:var:twopkgs" datatype="string">
+      <value>libfoo1</value>
+      <value>libfoo2</value>
+    </constant_variable>
+    <constant_variable id="oval:t:var:onepkg" datatype="string">
+      <value>bar</value>
+    </constant_variable>
+  </variables>
+</oval_definitions>

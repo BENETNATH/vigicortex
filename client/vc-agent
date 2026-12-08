@@ -1,0 +1,1821 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""VigiCortex client agent: one file, Python standard library only (>= 3.8).
+
+Every 15 minutes it pushes a small report to the hub: OS and kernel, package
+inventory, metrics, listening ports, containers, and *reduced* log events
+(templates with counters, never raw logs). It never opens a listening socket,
+never executes anything it receives, and only parses a tiny whitelisted JSON
+answer. It runs as an unprivileged user under a hardened systemd unit.
+
+Commands:  install | uninstall | run | status | check | logs add|list|remove|test
+"""
+import argparse
+import configparser
+import fnmatch
+import glob
+import gzip
+import hashlib
+import http.client
+import io
+import ipaddress
+import json
+import os
+import pwd
+import re
+import shutil
+import socket
+import ssl
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections import Counter
+
+VERSION = "2.0.0"
+
+ETC = os.environ.get("VC_AGENT_ETC", "/etc/vigicortex")
+STATE_DIR = os.environ.get("VC_AGENT_STATE", "/var/lib/vigicortex-agent")
+INSTALL_DIR = "/usr/local/lib/vigicortex"
+INSTALL_PATH = INSTALL_DIR + "/vc-agent"
+BIN_LINK = "/usr/local/bin/vc-agent"
+SERVICE_USER = "vigicortex"
+UNIT_DIR = "/etc/systemd/system"
+CONF_PATH = os.path.join(ETC, "agent.conf")
+TOKEN_PATH = os.path.join(ETC, "token")
+CA_PATH = os.path.join(ETC, "ca.pem")
+STATE_PATH = os.path.join(STATE_DIR, "state.json")
+
+# Limits that mirror the hub's strict ingest schema (a single invalid field makes
+# the hub reject the whole report, so everything is sanitised here first).
+MAX_PACKAGES = 20000
+MAX_EVENTS = 300
+MAX_PORTS = 200
+MAX_CONTAINERS = 200
+FULL_INVENTORY_EVERY = 24 * 3600
+FIRST_WINDOW = 20 * 60          # first run looks back 20 minutes
+MAX_BODY = 8 * 1024 * 1024
+
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+._:~-]{0,127}$")
+VER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+.~:_-]{0,127}$")
+SRC_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9+._:~-]*)?$")
+ARCH_RE = re.compile(r"^[A-Za-z0-9_-]*$")
+HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
+SRCNAME_RE = re.compile(r"[^A-Za-z0-9._:-]")
+SECTION_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+
+# Copy of vigicortex.logs.WEB_PROBE_PATTERN (tests/test_client_logs.py asserts equality).
+WEB_PROBE_PATTERN = (
+    r"(\.\./|%2e%2e%2f|/etc/passwd|/\.env|/\.git/|wp-login\.php|xmlrpc\.php|phpmyadmin|"
+    r"union(\s|%20|\+)+select|\$\{jndi:|/cgi-bin/|/vendor/phpunit|/actuator|/boaform|"
+    r"/HNAP1|/shell\?cd)")
+WEB_PROBE = re.compile(WEB_PROBE_PATTERN, re.I)
+
+# Identifiers whose lines are always shipped, whatever their priority.
+SECURITY_IDS = re.compile(
+    r"^(sshd|sudo|su|su-l|login|passwd|chpasswd|useradd|userdel|usermod|groupadd|gpasswd|"
+    r"polkitd|pkexec|fail2ban.*|auditd|unix_chkpwd)$")
+
+# Web access-log line (nginx/apache combined format). Non-probe lines are collapsed to
+# "HTTP <METHOD> status=<code>" so a 404/500 flood is ONE counted template, not thousands.
+ACCESS_LINE = re.compile(r'"(GET|POST|HEAD|PUT|DELETE|PATCH|OPTIONS|CONNECT|TRACE|PROPFIND)\s+\S+\s+HTTP/[0-9.]+"'
+                         r'\s+([1-5][0-9][0-9])\b')
+
+ERR_WORDS = re.compile(r"\b(error|fatal|panic|critical|crit|exception|traceback|segfault|oom|"
+                       r"killed|abort(ed)?|emerg|alert)\b", re.I)
+WARN_WORDS = re.compile(r"\b(warn(ing)?|retry|timeout|timed out|denied|refused|failed|failure|"
+                        r"unauthori[sz]ed|forbidden)\b", re.I)
+
+
+def now() -> float:
+    return time.time()
+
+
+def log(msg: str) -> None:
+    sys.stderr.write("vc-agent: %s\n" % msg)
+
+
+# --------------------------------------------------------------------------- config
+
+DEFAULTS = {
+    "hub": {"url": "", "ca": ""},
+    "collect": {"docker": "auto", "journal": "auto", "syslog_files": "auto",
+                "exclude_containers": "", "max_lines": "20000", "ports": "on"},
+}
+
+
+def load_config(path: str = None) -> configparser.ConfigParser:
+    cp = configparser.ConfigParser(interpolation=None)
+    for sec, kv in DEFAULTS.items():
+        cp[sec] = dict(kv)
+    cp.read(path or CONF_PATH)
+    return cp
+
+
+def is_v1_config(path: str = None) -> bool:
+    """VigiCortex v1 wrote a shell-style KEY=VALUE agent.conf (no INI section)."""
+    text = read_file(path or CONF_PATH, 1 << 16)
+    return bool(text.strip()) and not re.search(r"^\s*\[[^\]]+\]", text, re.M)
+
+
+def custom_sources(cp: configparser.ConfigParser) -> list:
+    """Validated [log:<name>] sections. Invalid ones are ignored (and reported by `check`)."""
+    out = []
+    for sec in cp.sections():
+        if not sec.startswith("log:"):
+            continue
+        name = sec[4:]
+        s = cp[sec]
+        src = {"name": name, "type": s.get("type", "").strip().lower(),
+               "path": s.get("path", "").strip(), "unit": s.get("unit", "").strip(),
+               "identifier": s.get("identifier", "").strip(),
+               "container": s.get("container", "").strip(),
+               "match": s.get("match", "").strip(),
+               "all": s.get("all", "false").strip().lower() in ("1", "true", "yes", "on"),
+               "label": s.get("label", "").strip() or name,
+               "max_lines": int(s.get("max_lines", "5000") or 5000), "error": ""}
+        src["error"] = validate_source(src)
+        out.append(src)
+    return out
+
+
+def validate_source(src: dict) -> str:
+    if not SECTION_RE.match(src["name"]):
+        return "name must match [a-z0-9][a-z0-9_-]{0,31}"
+    t = src["type"]
+    if t == "file":
+        if not src["path"] or not os.path.isabs(src["path"]):
+            return "type=file needs an absolute 'path' (globs allowed)"
+    elif t == "journal":
+        if not (src["unit"] or src["identifier"]):
+            return "type=journal needs 'unit' or 'identifier'"
+    elif t == "docker":
+        if not src["container"]:
+            return "type=docker needs 'container' (name or glob)"
+    else:
+        return "type must be file, journal or docker"
+    if src["match"]:
+        try:
+            re.compile(src["match"])
+        except re.error as e:
+            return "invalid match regex: %s" % e
+    if not 1 <= src["max_lines"] <= 200000:
+        return "max_lines out of range"
+    return ""
+
+
+# --------------------------------------------------------------------------- state
+
+def load_state() -> dict:
+    try:
+        with open(STATE_PATH) as f:
+            s = json.load(f)
+        return s if isinstance(s, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+MIN_FREE_KB = 5 * 1024     # the agent needs ~100 KB; keep a margin so a nearly full disk is refused early
+
+
+def free_kb(path: str) -> int:
+    """Free KB (for unprivileged writes) on the filesystem that holds `path` or its nearest existing parent."""
+    p = os.path.abspath(path)
+    while not os.path.exists(p) and p != "/":
+        p = os.path.dirname(p)
+    st = os.statvfs(p)
+    return st.f_bavail * st.f_frsize // 1024
+
+
+def mount_point(path: str) -> str:
+    """Mount point holding `path` (or its nearest existing parent)."""
+    p = os.path.realpath(path)
+    while not os.path.exists(p) and p != "/":
+        p = os.path.dirname(p)
+    while not os.path.ismount(p) and p != "/":
+        p = os.path.dirname(p)
+    return p
+
+
+def install_locations() -> tuple:
+    return (INSTALL_DIR, ETC, STATE_DIR, UNIT_DIR)
+
+
+def partition_report() -> list:
+    """[(level, message)] for EVERY real partition, marking the ones that will receive the agent."""
+    targets = {}
+    for path in install_locations():
+        try:
+            targets.setdefault(mount_point(path), []).append(path)
+        except OSError:
+            pass
+    out, listed = [], set()
+    for d in collect_disks():
+        listed.add(d["mount"])
+        what = targets.get(d["mount"])
+        level = "warn" if d["used_pct"] >= 90 else "ok"
+        out.append((level, "partition %s: %d MB free, %.0f%% used%s%s" % (
+            d["mount"], d["avail_mb"], d["used_pct"],
+            " <- agent goes here (%s)" % ", ".join(what) if what else "",
+            " (above 90%: the hub will raise a disk finding)" if level == "warn" else "")))
+    for mnt, paths in targets.items():         # e.g. an install location on a filesystem type we do not list
+        if mnt not in listed:
+            try:
+                out.append(("ok", "partition %s: %d MB free <- agent goes here (%s)" % (
+                    mnt, free_kb(mnt) // 1024, ", ".join(paths))))
+            except OSError as e:
+                out.append(("fail", "partition %s: cannot be inspected (%s)" % (mnt, e)))
+    if len(targets) == 1:
+        out.append(("ok", "all install locations are on the same partition (%s)" % next(iter(targets))))
+    return out
+
+
+def space_problems(need_kb: int = MIN_FREE_KB) -> list:
+    """One line per install location (program, configuration, state) with too little free space."""
+    out, seen = [], set()
+    for path in install_locations():
+        try:
+            p = os.path.abspath(path)
+            while not os.path.exists(p) and p != "/":
+                p = os.path.dirname(p)
+            dev = os.stat(p).st_dev
+            if dev in seen:
+                continue
+            seen.add(dev)
+            kb = free_kb(path)
+        except OSError as e:
+            out.append("%s: cannot check free space (%s)" % (path, e))
+            continue
+        if kb < need_kb:
+            out.append("%s: %d KB free, %d KB needed" % (path, kb, need_kb))
+    return out
+
+
+def save_state(state: dict) -> None:
+    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    tmp = STATE_PATH + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(state, f)
+    os.replace(tmp, STATE_PATH)
+
+
+# --------------------------------------------------------------------------- helpers
+
+def read_file(path: str, limit: int = 1 << 20) -> str:
+    try:
+        with open(path, "r", errors="replace") as f:
+            return f.read(limit)
+    except OSError:
+        return ""
+
+
+def run_cmd(argv: list, timeout: int = 60, limit: int = 64 << 20) -> str:
+    try:
+        p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           timeout=timeout, check=False)
+        return p.stdout[:limit].decode("utf-8", "replace") if p.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def sanitize(value: str, rx, maxlen: int) -> str:
+    value = (value or "").strip()[:maxlen]
+    return value if rx.match(value) else ""
+
+
+def machine_hash() -> str:
+    mid = read_file("/etc/machine-id", 256).strip() or read_file("/var/lib/dbus/machine-id", 256).strip()
+    if not mid:
+        return ""
+    return hashlib.sha256((mid + "vigicortex").encode()).hexdigest()
+
+
+def hostname() -> str:
+    h = socket.gethostname().split(".")[0]
+    return h if HOST_RE.match(h) else ""
+
+
+# --------------------------------------------------------------------------- collectors
+
+def collect_os() -> dict:
+    kv = {}
+    for line in read_file("/etc/os-release").splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            kv[k.strip()] = v.strip().strip('"').strip("'")
+    kernel = os.uname().release
+    return {
+        "id": sanitize(kv.get("ID", ""), re.compile(r"^[A-Za-z0-9._-]*$"), 32),
+        "id_like": sanitize(kv.get("ID_LIKE", ""), re.compile(r"^[A-Za-z0-9._ -]*$"), 64),
+        "version": sanitize(kv.get("VERSION_ID", ""), re.compile(r"^[A-Za-z0-9._-]*$"), 32),
+        "codename": sanitize(kv.get("VERSION_CODENAME") or kv.get("UBUNTU_CODENAME", ""),
+                             re.compile(r"^[A-Za-z0-9._-]*$"), 32),
+        "pretty": (kv.get("PRETTY_NAME", "") or "")[:100],
+        "kernel": sanitize(kernel, re.compile(r"^[A-Za-z0-9._+~-]*$"), 64),
+        "reboot_required": os.path.exists("/var/run/reboot-required"),
+    }
+
+
+def collect_packages() -> list:
+    out = run_cmd(["dpkg-query", "-W", "-f",
+                   "${db:Status-Abbrev}\t${Package}\t${Version}\t${Source}\t${Architecture}\n"])
+    pkgs, seen = [], set()
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 5 or not parts[0].startswith("ii"):
+            continue
+        _, name, ver, source, arch = parts[:5]
+        srcname, srcver = name, ""
+        if source.strip():
+            m = re.match(r"^(\S+)(?:\s+\((\S+)\))?$", source.strip())
+            if m:
+                srcname, srcver = m.group(1), m.group(2) or ""
+        if not (NAME_RE.match(name) and VER_RE.match(ver)):
+            continue
+        if not SRC_RE.match(srcname) or len(srcname) > 128:
+            srcname = name
+        if srcver and not VER_RE.match(srcver):
+            srcver = ""
+        if not ARCH_RE.match(arch) or len(arch) > 16:
+            arch = ""
+        key = (name, arch)
+        if key in seen:
+            continue
+        seen.add(key)
+        pkgs.append({"name": name, "version": ver, "source": srcname, "srcversion": srcver, "arch": arch})
+        if len(pkgs) >= MAX_PACKAGES:
+            break
+    pkgs.sort(key=lambda p: (p["name"], p["arch"]))
+    return pkgs
+
+
+def inventory_hash(pkgs: list) -> str:
+    h = hashlib.sha256()
+    for p in pkgs:
+        h.update(("%s\t%s\t%s\t%s\n" % (p["name"], p["version"], p["source"], p["arch"])).encode())
+    return h.hexdigest()
+
+
+def collect_metrics() -> dict:
+    m = {}
+    try:
+        l1, l5, l15 = os.getloadavg()
+        m.update(load1=round(l1, 2), load5=round(l5, 2), load15=round(l15, 2))
+    except OSError:
+        pass
+    mem = {}
+    for line in read_file("/proc/meminfo").splitlines():
+        k, _, v = line.partition(":")
+        try:
+            mem[k] = int(v.split()[0])
+        except (ValueError, IndexError):
+            pass
+    if mem.get("MemTotal"):
+        avail = mem.get("MemAvailable", mem.get("MemFree", 0))
+        m["mem_pct"] = round(max(0.0, min(100.0, 100.0 * (mem["MemTotal"] - avail) / mem["MemTotal"])), 1)
+    if mem.get("SwapTotal"):
+        m["swap_pct"] = round(max(0.0, min(100.0, 100.0 * (mem["SwapTotal"] - mem.get("SwapFree", 0))
+                                           / mem["SwapTotal"])), 1)
+    try:
+        m["uptime_s"] = int(float(read_file("/proc/uptime", 128).split()[0]))
+    except (ValueError, IndexError):
+        pass
+    m["cpu_count"] = max(1, min(4096, os.cpu_count() or 1))
+    return m
+
+
+REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "vfat", "jfs", "reiserfs", "exfat"}
+
+
+def collect_disks() -> list:
+    """Every real partition (all of them, not only the install locations). The root filesystem is
+    always included whatever its type (LVM, ZFS, overlay on some VPS images...)."""
+    disks, seen_dev, seen_mount = [], set(), set()
+    for line in read_file("/proc/mounts").splitlines():
+        p = line.split()
+        if len(p) < 3:
+            continue
+        mount = p[1].replace("\\040", " ")[:64]
+        if p[2] == "rootfs" or mount in seen_mount or (p[2] not in REAL_FS and mount != "/"):
+            continue
+        if p[0] in seen_dev and mount != "/":
+            continue                       # same device mounted twice (bind mounts, btrfs subvolumes)
+        seen_dev.add(p[0])
+        seen_mount.add(mount)
+        try:
+            st = os.statvfs(mount)
+        except OSError:
+            continue
+        total = st.f_blocks * st.f_frsize
+        if total <= 0:
+            continue
+        avail = st.f_bavail * st.f_frsize
+        used_pct = 100.0 * (1.0 - float(st.f_bfree) / st.f_blocks) if st.f_blocks else 0.0
+        disks.append({"mount": mount, "used_pct": round(max(0.0, min(100.0, used_pct)), 1),
+                      "avail_mb": max(0, min(10 ** 9, avail // (1024 * 1024)))})
+        if len(disks) >= 32:
+            break
+    return disks
+
+
+def _hex_ip(h: str, v6: bool) -> str:
+    try:
+        if not v6:
+            return socket.inet_ntoa(struct.pack("<I", int(h, 16)))
+        words = [h[i:i + 8] for i in range(0, 32, 8)]
+        raw = b"".join(struct.pack("<I", int(w, 16)) for w in words)
+        return str(ipaddress.IPv6Address(raw))
+    except (ValueError, struct.error, OSError):
+        return ""
+
+
+def collect_ports() -> list:
+    ports, seen = [], set()
+    for proto, path, v6 in (("tcp", "/proc/net/tcp", False), ("tcp6", "/proc/net/tcp6", True),
+                            ("udp", "/proc/net/udp", False), ("udp6", "/proc/net/udp6", True)):
+        for line in read_file(path).splitlines()[1:]:
+            f = line.split()
+            if len(f) < 4:
+                continue
+            local, remote, state = f[1], f[2], f[3]
+            listening = (state == "0A") if proto.startswith("tcp") else (remote.split(":")[0].strip("0") == "")
+            if not listening:
+                continue
+            h, _, p = local.rpartition(":")
+            addr, port = _hex_ip(h, v6), int(p, 16)
+            if not addr or port == 0 or (proto, addr, port) in seen:
+                continue
+            seen.add((proto, addr, port))
+            ports.append({"proto": proto, "addr": addr, "port": port, "proc": ""})
+    ports.sort(key=lambda x: (x["port"], x["proto"], x["addr"]))
+    return ports[:MAX_PORTS]
+
+
+# --------------------------------------------------------------------------- log normalisation
+
+_UUID = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
+_IPV4 = re.compile(r"(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\d.])")
+_IPV6 = re.compile(r"(?<![0-9A-Za-z:.])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![0-9A-Za-z:.])")
+_TS_ISO = re.compile(r"\b\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?")
+_TS_SYSLOG = re.compile(r"\b[A-Z][a-z]{2}\s+\d{1,2}\s\d\d:\d\d:\d\d\b")
+_TS_TIME = re.compile(r"\b\d\d:\d\d:\d\d(?:[.,]\d+)?\b")
+_HEX = re.compile(r"\b0x[0-9a-fA-F]+\b|\b[0-9a-f]{16,}\b")
+_NUM = re.compile(r"(?<![A-Za-z_<])\d+")
+_KMSG_TS = re.compile(r"^\[\s*\d+\.\d+\]\s*")
+_USER_FROM = re.compile(r"\b(for (?:invalid user )?)(\S+)( from )")
+_INVALID_USER = re.compile(r"\b(Invalid user |invalid user )(\S+)")
+_USER_KV = re.compile(r"\b(logname|ruser|user|USER)=(\S*)")
+_SUDO_LEAD = re.compile(r"^\s*(\S+)( : )(?=(TTY=|\d+ incorrect|user NOT|command not allowed))")
+_SPACES = re.compile(r"\s+")
+
+
+def normalize(line: str) -> tuple:
+    """Return (template, {ip: count}). Numbers, ids, timestamps and IPs become placeholders."""
+    ips = Counter()
+
+    def ip_sub(m):
+        txt = m.group(0)
+        try:
+            ipaddress.ip_address(txt)
+        except ValueError:
+            return txt
+        ips[txt] += 1
+        return "<ip>"
+
+    s = _KMSG_TS.sub("", line.strip())
+    s = _UUID.sub("<uuid>", s)
+    s = _TS_ISO.sub("<ts>", s)
+    s = _TS_SYSLOG.sub("<ts>", s)
+    s = _IPV4.sub(ip_sub, s)
+    s = _IPV6.sub(ip_sub, s)
+    s = _TS_TIME.sub("<ts>", s)
+    s = _USER_FROM.sub(r"\1<u>\3", s)
+    s = _INVALID_USER.sub(r"\1<u>", s)
+    s = _USER_KV.sub(lambda m: m.group(1) + "=<u>", s)
+    s = _SUDO_LEAD.sub(r"<u>\2", s)
+    s = _HEX.sub("<hex>", s)
+    s = _NUM.sub("<n>", s)
+    s = _SPACES.sub(" ", s).strip()
+    return s[:300], dict(ips)
+
+
+def severity_from_priority(p) -> str:
+    try:
+        p = int(p)
+    except (TypeError, ValueError):
+        return "info"
+    return "err" if p <= 3 else "warn" if p == 4 else "info"
+
+
+def severity_from_text(text: str) -> str:
+    if ERR_WORDS.search(text):
+        return "err"
+    if WARN_WORDS.search(text):
+        return "warn"
+    return "info"
+
+
+class Reducer:
+    """Aggregates records into (src, template, severity) events."""
+
+    def __init__(self, cap: int = MAX_EVENTS):
+        self.cap = cap
+        self.ev = {}
+        self.read = Counter()   # lines READ per source this run (shipped or not): proves a source is alive
+
+    def add(self, src: str, sev: str, msg: str, ts: float, force: bool = False,
+            all_lines: bool = False) -> None:
+        msg = msg.replace("\x00", "")
+        if not msg.strip():
+            return
+        rk = SRCNAME_RE.sub("_", src)[:64] or "unknown"
+        if rk in self.read or len(self.read) < 200:
+            self.read[rk] += 1
+        probe = bool(WEB_PROBE.search(msg))
+        access = None if probe else ACCESS_LINE.search(msg)
+        if access:
+            code = access.group(2)
+            sev = "err" if code[0] == "5" else "warn" if code[0] == "4" else "info"
+        keep = all_lines or force or sev in ("err", "warn") or probe
+        if not keep:
+            return
+        tpl, ips = normalize(msg)
+        if access:
+            tpl = "HTTP %s status=%s" % (access.group(1), access.group(2))
+        if not tpl:
+            return
+        src = SRCNAME_RE.sub("_", src)[:64] or "unknown"
+        key = (src, tpl, sev)
+        e = self.ev.get(key)
+        if e is None:
+            e = self.ev[key] = {"src": src, "tpl": tpl, "sev": sev, "n": 0, "ips": Counter(),
+                                "sample": msg.strip()[:300], "first": ts, "last": ts}
+        e["n"] += 1
+        e["first"] = min(e["first"], ts)
+        e["last"] = max(e["last"], ts)
+        for ip, c in ips.items():
+            e["ips"][ip] += c
+
+    def events(self) -> list:
+        rank = {"err": 0, "warn": 1, "info": 2}
+        ordered = sorted(self.ev.values(), key=lambda e: (rank[e["sev"]], -e["n"]))[:self.cap]
+        out = []
+        for e in ordered:
+            out.append({"src": e["src"], "tpl": e["tpl"], "sev": e["sev"], "n": e["n"],
+                        "ips": dict(e["ips"].most_common(5)), "sample": e["sample"],
+                        "first": round(e["first"], 3), "last": round(e["last"], 3)})
+        return out
+
+
+# --------------------------------------------------------------------------- log sources
+# Each source reads new lines since the cursor kept in `state["cursors"]`, feeds a Reducer,
+# and returns the cursor to commit ONLY after the hub acknowledged the report.
+
+SYSLOG_LINE = re.compile(
+    r"^(?:\w{3}\s+\d+\s[\d:]{8}|\d{4}-\d\d-\d\dT[\d:.,+Z-]+)\s+\S+\s+([^\s:\[]+)(?:\[\d+\])?:\s*(.*)$")
+
+
+class JournalSource:
+    def __init__(self, available: bool = None):
+        self.available = available if available is not None else bool(shutil.which("journalctl"))
+
+    def read(self, cursor, reducer: Reducer, max_lines: int, opts: dict, all_lines: bool = False,
+             match: str = "", label: str = "") -> object:
+        """opts: {'unit': ..., 'identifier': ...}. Returns the new cursor (or the old one)."""
+        argv = ["journalctl", "-o", "json", "--no-pager", "-q"]
+        if opts.get("unit"):
+            argv += ["-u", opts["unit"]]
+        if opts.get("identifier"):
+            argv += ["-t", opts["identifier"]]
+        argv += ["--after-cursor=%s" % cursor] if cursor else ["--since=-%dmin" % (FIRST_WINDOW // 60)]
+        rx = re.compile(match) if match else None
+        try:
+            p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except OSError:
+            return cursor
+        last, n, truncated = cursor, 0, False
+        try:
+            for raw in p.stdout:
+                n += 1
+                if n > max_lines:
+                    truncated = True
+                    break
+                try:
+                    e = json.loads(raw)
+                except ValueError:
+                    continue
+                last = e.get("__CURSOR", last)
+                msg = e.get("MESSAGE")
+                if isinstance(msg, list):  # binary message
+                    msg = bytes(msg).decode("utf-8", "replace")
+                if not isinstance(msg, str):
+                    continue
+                if rx and not rx.search(msg):
+                    continue
+                ident = str(e.get("SYSLOG_IDENTIFIER") or e.get("_COMM") or "journal")
+                src = label or ("docker:%s" % e["CONTAINER_NAME"] if e.get("CONTAINER_NAME") else ident)
+                try:
+                    ts = int(e.get("__REALTIME_TIMESTAMP", 0)) / 1e6 or now()
+                except (TypeError, ValueError):
+                    ts = now()
+                sev = severity_from_priority(e.get("PRIORITY"))
+                if e.get("CONTAINER_NAME") and sev == "info":
+                    sev = severity_from_text(msg)
+                reducer.add(src, sev, msg, ts, force=bool(SECURITY_IDS.match(ident)), all_lines=all_lines)
+        finally:
+            try:
+                p.kill()
+            except OSError:
+                pass
+            p.wait()
+        self.truncated = truncated
+        if truncated:
+            # More new lines than one run may read: jump to the end instead of falling further
+            # behind every run (a lagging agent reports hours-old events as if they were new).
+            tail = self.tail_cursor(opts)
+            if tail:
+                reducer.add("vigicortex-agent", "warn",
+                            "journal too busy: <n> lines skipped to stay current (raise max_lines)",
+                            now(), force=True)
+                last = tail
+        return last
+
+    @staticmethod
+    def tail_cursor(opts: dict) -> str:
+        argv = ["journalctl", "-o", "json", "--no-pager", "-q", "-n", "1"]
+        if opts.get("unit"):
+            argv += ["-u", opts["unit"]]
+        if opts.get("identifier"):
+            argv += ["-t", opts["identifier"]]
+        try:
+            out = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30).stdout
+            return json.loads(out.decode("utf-8", "replace").strip().splitlines()[-1]).get("__CURSOR", "")
+        except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+            return ""
+
+
+class FileSource:
+    """Tails files with (inode, offset) cursors; survives rotation and truncation."""
+    CHUNK = 4 * 1024 * 1024
+    FIRST = 256 * 1024
+
+    def read(self, cursors: dict, paths: list, reducer: Reducer, max_lines: int, all_lines: bool = False,
+             match: str = "", label: str = "", syslog_format: bool = False) -> dict:
+        rx = re.compile(match) if match else None
+        new = dict(cursors)
+        budget = max_lines
+        for path in paths:
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            if not os.path.isfile(path):
+                continue
+            cur = cursors.get(path) or {}
+            ino, off = st.st_ino, int(cur.get("offset", -1))
+            if cur and cur.get("inode") != ino:
+                # rotated: finish the old file if it is still around as <path>.1, then start the new one
+                old = path + ".1"
+                try:
+                    if os.stat(old).st_ino == cur.get("inode"):
+                        _, budget = self._tail(old, int(cur.get("offset", 0)), reducer, budget, all_lines,
+                                               rx, label, syslog_format, path)
+                except OSError:
+                    pass
+                off = 0
+            elif cur and st.st_size < off:
+                off = 0
+            elif not cur:
+                off = max(0, st.st_size - self.FIRST)
+            end, budget = self._tail(path, off, reducer, budget, all_lines, rx, label, syslog_format, path)
+            new[path] = {"inode": ino, "offset": end}
+            if budget <= 0:
+                break
+        return new
+
+    def _tail(self, path, offset, reducer, budget, all_lines, rx, label, syslog_format, shown):
+        try:
+            with open(path, "rb") as f:
+                f.seek(offset)
+                data = f.read(self.CHUNK)
+        except OSError:
+            return offset, budget
+        cut = data.rfind(b"\n")
+        if cut < 0:
+            return (offset + len(data) if len(data) >= self.CHUNK else offset), budget
+        consumed = offset + cut + 1
+        base = os.path.basename(shown)
+        default_src = label or re.sub(r"\.log$", "", base)
+        ts = now()
+        for line in data[:cut].decode("utf-8", "replace").splitlines():
+            if budget <= 0:
+                break
+            budget -= 1
+            if rx and not rx.search(line):
+                continue
+            src, msg, force = default_src, line, False
+            if syslog_format:
+                m = SYSLOG_LINE.match(line)
+                if m:
+                    src, msg = m.group(1), m.group(2)
+                    force = bool(SECURITY_IDS.match(src))
+            reducer.add(src, severity_from_text(msg), msg, ts, force=force, all_lines=all_lines)
+        return consumed, budget
+
+
+# ---- Docker: GET-only client over the local socket (or a loopback socket-proxy)
+
+DOCKER_ALLOWED = re.compile(r"^/(v[0-9.]+/)?(_ping|containers/json|containers/[0-9a-f]{12,64}/(json|logs))$")
+
+
+class _UnixConn(http.client.HTTPConnection):
+    def __init__(self, path: str, timeout: int = 20):
+        super().__init__("localhost", timeout=timeout)
+        self._path = path
+
+    def connect(self):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(self.timeout)
+        s.connect(self._path)
+        self.sock = s
+
+
+class DockerAPI:
+    """The only method that talks to the daemon issues GET on an allow-listed path."""
+
+    def __init__(self, target: str):
+        self.target = target
+        if target.startswith("http://"):
+            u = urllib.parse.urlparse(target)
+            if u.hostname not in ("127.0.0.1", "::1", "localhost"):
+                raise ValueError("docker endpoint over TCP must be loopback")
+            self._tcp = (u.hostname, u.port or 2375)
+        else:
+            self._tcp = None
+
+    def _conn(self):
+        if self._tcp:
+            return http.client.HTTPConnection(self._tcp[0], self._tcp[1], timeout=20)
+        return _UnixConn(self.target)
+
+    def get(self, path: str, query: dict = None, limit: int = MAX_BODY) -> bytes:
+        if not DOCKER_ALLOWED.match(path):
+            raise ValueError("docker path not allowed")
+        url = path + ("?" + urllib.parse.urlencode(query) if query else "")
+        c = self._conn()
+        try:
+            c.request("GET", url, headers={"Host": "docker"})
+            r = c.getresponse()
+            body = r.read(limit + 1)
+            if r.status != 200:
+                raise OSError("docker API status %d" % r.status)
+            return body[:limit]
+        finally:
+            c.close()
+
+    def containers(self) -> list:
+        data = json.loads(self.get("/containers/json", {"all": "1"}))
+        return data if isinstance(data, list) else []
+
+    def inspect(self, cid: str) -> dict:
+        data = json.loads(self.get("/containers/%s/json" % cid))
+        return data if isinstance(data, dict) else {}
+
+    def logs(self, cid: str, since: float, tail: int) -> bytes:
+        return self.get("/containers/%s/logs" % cid,
+                        {"stdout": "1", "stderr": "1", "timestamps": "1",
+                         "since": "%.6f" % since, "tail": str(tail)})
+
+
+def docker_target(setting: str) -> str:
+    setting = (setting or "auto").strip()
+    if setting == "off":
+        return ""
+    if setting == "auto":
+        return "/var/run/docker.sock" if os.path.exists("/var/run/docker.sock") else ""
+    return setting
+
+
+def demux(body: bytes, tty: bool) -> list:
+    """Docker multiplexed stream -> list of text lines (TTY streams are raw)."""
+    if tty:
+        return body.decode("utf-8", "replace").splitlines()
+    bufs = {1: b"", 2: b""}
+    lines, i = [], 0
+    while i + 8 <= len(body):
+        stream, size = body[i], struct.unpack(">I", body[i + 4:i + 8])[0]
+        payload = body[i + 8:i + 8 + size]
+        i += 8 + size
+        buf = bufs.get(stream, b"") + payload
+        parts = buf.split(b"\n")
+        bufs[stream if stream in bufs else 1] = parts[-1]
+        lines += [p.decode("utf-8", "replace") for p in parts[:-1]]
+    lines += [b.decode("utf-8", "replace") for b in bufs.values() if b]
+    return lines
+
+
+_RFC3339 = re.compile(r"^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.(\d+))?Z?\s?(.*)$", re.S)
+
+
+def split_docker_ts(line: str) -> tuple:
+    m = _RFC3339.match(line)
+    if not m:
+        return None, line
+    y, mo, d, h, mi, s = (int(m.group(i)) for i in range(1, 7))
+    frac = float("0." + m.group(7)) if m.group(7) else 0.0
+    try:
+        import calendar
+        return calendar.timegm((y, mo, d, h, mi, s)) + frac, m.group(8)
+    except (ValueError, OverflowError):
+        return None, line
+
+
+def container_view(c: dict, info: dict) -> dict:
+    names = c.get("Names") or [c.get("Id", "")[:12]]
+    name = str(names[0]).lstrip("/")[:64]
+    health = ((info.get("State") or {}).get("Health") or {}).get("Status", "")
+    return {"name": name, "image": str(c.get("Image", ""))[:128], "state": str(c.get("State", ""))[:16],
+            "status": str(c.get("Status", ""))[:64], "restarts": int(info.get("RestartCount") or 0),
+            "health": str(health)[:16]}
+
+
+def read_docker(api: DockerAPI, state: dict, reducer: Reducer, excludes: list, custom: list,
+                max_lines: int, journal_active: bool) -> tuple:
+    """Scan ALL containers. Returns (container inventory, new per-container cursors)."""
+    cursors = dict(state.get("docker", {}))
+    new_cursors, view = {}, []
+    per_container = max(100, min(5000, max_lines // 4))
+    customs = [c for c in custom if c["type"] == "docker" and not c["error"]]
+    seen_ids = set()
+    for c in api.containers()[:MAX_CONTAINERS]:
+        cid = str(c.get("Id", ""))
+        if not re.match(r"^[0-9a-f]{12,64}$", cid):
+            continue
+        try:
+            info = api.inspect(cid)
+        except (OSError, ValueError):
+            info = {}
+        v = container_view(c, info)
+        view.append(v)
+        seen_ids.add(cid)
+        if any(fnmatch.fnmatch(v["name"], g) for g in excludes):
+            continue
+        driver = ((info.get("HostConfig") or {}).get("LogConfig") or {}).get("Type", "json-file")
+        if driver in ("none",) or (driver == "journald" and journal_active):
+            continue  # journald-driver containers are read through the journal (docker:<name>)
+        rule = next((s for s in customs if fnmatch.fnmatch(v["name"], s["container"])), None)
+        since = float(cursors.get(cid, now() - FIRST_WINDOW))
+        tty = bool((info.get("Config") or {}).get("Tty"))
+        try:
+            body = api.logs(cid, since, per_container)
+        except (OSError, ValueError):
+            new_cursors[cid] = since   # unreadable driver: retry next time, never crash
+            continue
+        rx = re.compile(rule["match"]) if rule and rule["match"] else None
+        last = since
+        for raw in demux(body, tty):
+            ts, msg = split_docker_ts(raw)
+            if ts is not None:
+                if ts <= since:
+                    continue
+                last = max(last, ts)
+            if rx and not rx.search(msg):
+                continue
+            src = "docker:%s" % (rule["label"] if rule else v["name"])
+            reducer.add(src, severity_from_text(msg), msg, ts or now(),
+                        all_lines=bool(rule and rule["all"]))
+        new_cursors[cid] = last
+    return view, new_cursors
+
+
+# --------------------------------------------------------------------------- report
+
+def _dockerd_running() -> str:
+    """'rootless' / 'rootful' / '' from the process list (works without any Docker access)."""
+    kind = ""
+    for comm in glob.glob("/proc/[0-9]*/comm")[:5000]:
+        try:
+            with open(comm) as f:
+                c = f.read().strip()
+        except OSError:
+            continue
+        if c == "rootlesskit":
+            return "rootless"
+        if c == "dockerd":
+            kind = "rootful"
+    return kind
+
+
+def collection_status(cp, use_journal: bool, jsrc, docker_state: str, docker_detail: str,
+                      containers: list, custom: list, red, syslog_paths: list) -> dict:
+    """What the agent could read this run, sent with the report: the hub shows it per host and
+    flags what is NOT collected (a silent source and a broken one look the same otherwise)."""
+    sec = cp["collect"]
+    sources = []
+    for s in custom[:50]:
+        target = s["path"] or s["unit"] or s["identifier"] or s["container"]
+        state = "ok"
+        if s["error"]:
+            state = "invalid"
+        elif s["type"] == "file":
+            files = sorted(glob.glob(s["path"]))[:50]
+            if not files:
+                state = "no-file"
+            elif not all(os.access(p, os.R_OK) for p in files):
+                state = "unreadable"
+        elif s["type"] == "journal" and not use_journal:
+            state = "unavailable"
+        elif s["type"] == "docker" and docker_state != "ok":
+            state = "unavailable"
+        sources.append({"name": s["name"], "type": s["type"], "target": target[:200], "state": state})
+    return {
+        "journal": "off" if sec.get("journal", "auto") == "off" else ("ok" if use_journal else "unavailable"),
+        "journal_skipped": bool(getattr(jsrc, "truncated", False)),
+        "syslog_files": syslog_paths[:10],
+        "docker": docker_state, "docker_detail": docker_detail[:200],
+        "containers": len(containers),
+        "sources": sources,
+        "read": dict(red.read.most_common(200)),
+    }
+
+
+def collect_logs(cp, state: dict, journal_works: bool, dry: bool = False, status: dict = None) -> tuple:
+    """Run every log source. Returns (events, containers, new_cursors); fills `status` if given."""
+    sec = cp["collect"]
+    max_lines = max(100, min(500000, int(sec.get("max_lines", "100000") or 100000)))
+    red = Reducer()
+    cur = {"journal": dict(state.get("journal", {})), "files": dict(state.get("files", {})),
+           "docker": dict(state.get("docker", {}))}
+    custom = custom_sources(cp)
+    jsrc = JournalSource()
+    use_journal = sec.get("journal", "auto") != "off" and jsrc.available and journal_works
+    if use_journal:
+        cur["journal"]["system"] = jsrc.read(cur["journal"].get("system"), red, max_lines, {})
+    files_mode = sec.get("syslog_files", "auto")
+    paths = []
+    if files_mode == "on" or (files_mode == "auto" and not use_journal):
+        paths = [p for p in ("/var/log/auth.log", "/var/log/syslog", "/var/log/kern.log",
+                             "/var/log/messages", "/var/log/secure") if os.path.exists(p)]
+        cur["files"] = FileSource().read(cur["files"], paths, red, max_lines, syslog_format=True)
+    containers = []
+    target = docker_target(sec.get("docker", "auto"))
+    d_state, d_detail = "off", ""
+    if target:
+        try:
+            api = DockerAPI(target)
+            excl = [g.strip() for g in sec.get("exclude_containers", "").split(",") if g.strip()]
+            containers, cur["docker"] = read_docker(api, state, red, excl, custom, max_lines, use_journal)
+            d_state = "ok"
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            log("docker unavailable: %s" % e)
+            d_state = "error"
+            d_detail = ("the agent may not use the Docker socket (on purpose: that is root access). Container "
+                        "logs still arrive with the journald log driver, or give a read-only socket proxy "
+                        "(--docker-endpoint)" if isinstance(e, PermissionError) else str(e))
+    elif sec.get("docker", "auto") != "off":
+        kind = _dockerd_running()
+        d_state = {"rootless": "rootless", "rootful": "no-socket"}.get(kind, "none")
+        if kind == "rootless":
+            d_detail = ("Docker runs rootless: its socket is out of the agent's reach. Container logs arrive "
+                        "when the containers use the journald log driver")
+        elif kind:
+            d_detail = "dockerd runs but /var/run/docker.sock is missing: set [collect] docker = <socket or URL>"
+    for s in custom:
+        if s["error"]:
+            continue
+        if s["type"] == "file":
+            paths = sorted(glob.glob(s["path"]))[:50]
+            cur["files"] = FileSource().read(cur["files"], paths, red, s["max_lines"], s["all"],
+                                             s["match"], s["label"])
+        elif s["type"] == "journal" and use_journal:
+            key = "custom:" + s["name"]
+            cur["journal"][key] = jsrc.read(cur["journal"].get(key), red, s["max_lines"],
+                                            {"unit": s["unit"], "identifier": s["identifier"]},
+                                            s["all"], s["match"], s["label"])
+    # bounded state: forget cursors of files that no longer exist
+    cur["files"] = {p: c for p, c in cur["files"].items() if os.path.exists(p)}
+    if status is not None:
+        status.update(collection_status(cp, use_journal, jsrc, d_state, d_detail, containers, custom, red, paths))
+    return red.events(), containers, cur
+
+
+def build_report(cp, state: dict, want_full: bool = False) -> tuple:
+    """Returns (report dict, new_state fragment). Does not touch disk."""
+    pkgs = collect_packages()
+    inv_hash = inventory_hash(pkgs)
+    send_full = (want_full or state.get("inv_hash") != inv_hash
+                 or now() - float(state.get("inv_sent", 0)) > FULL_INVENTORY_EVERY)
+    journal_works = True
+    collection = {}
+    events, containers, cursors = collect_logs(cp, state, journal_works, status=collection)
+    rep = {
+        "client_version": VERSION, "hostname": hostname(), "machine": machine_hash(),
+        "os": collect_os(), "inventory_hash": inv_hash,
+        "metrics": collect_metrics(), "disks": collect_disks(),
+        "ports": collect_ports() if cp["collect"].get("ports", "on") != "off" else [],
+        "containers": containers, "logs": events, "hygiene": self_checks(cp, state),
+        "collection": collection,
+    }
+    if send_full:
+        rep["packages"] = pkgs
+    return rep, {"cursors": cursors, "inv_hash": inv_hash, "send_full": send_full, "pkgs": pkgs}
+
+
+# --------------------------------------------------------------------------- self hygiene
+
+def mode_of(path: str) -> int:
+    try:
+        return os.stat(path).st_mode & 0o777
+    except OSError:
+        return -1
+
+
+def self_checks(cp, state: dict) -> list:
+    out = []
+    if os.geteuid() == 0:
+        out.append("agent runs as root (expected an unprivileged user)")
+    for p in (TOKEN_PATH, CONF_PATH):
+        m = mode_of(p)
+        if m >= 0 and m & 0o007:
+            out.append("%s is world-accessible (mode %o)" % (p, m))
+    try:
+        st = os.stat(INSTALL_PATH)
+        if st.st_uid != 0 or st.st_mode & 0o022:
+            out.append("agent program file is not root-owned or is writable by others")
+    except OSError:
+        pass
+    try:
+        if "docker" in [g.gr_name for g in __import__("grp").getgrall() if SERVICE_USER in g.gr_mem]:
+            out.append("agent user can read the Docker socket (root-equivalent access)")
+    except (KeyError, OSError):
+        pass
+    skew = state.get("clock_skew")
+    if isinstance(skew, (int, float)) and abs(skew) > 120:
+        out.append("clock skew vs hub: %ds" % skew)
+    return out[:20]
+
+
+# --------------------------------------------------------------------------- hub transport
+
+class Hub:
+    def __init__(self, url: str, ca: str = ""):
+        u = urllib.parse.urlparse(url)
+        loopback = u.hostname in ("127.0.0.1", "::1", "localhost")
+        if u.scheme != "https" and not (u.scheme == "http" and (loopback or
+                                                                 os.environ.get("VC_ALLOW_INSECURE_HTTP") == "1")):
+            raise ValueError("hub URL must be https:// (plain http only for loopback)")
+        self.url = url.rstrip("/")
+        self.ctx = ssl.create_default_context(cafile=ca) if ca and os.path.exists(ca) \
+            else ssl.create_default_context()
+
+    def get(self, path: str, timeout: int = 15) -> dict:
+        req = urllib.request.Request(self.url + path, headers={"User-Agent": "vc-agent/" + VERSION})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout, context=self.ctx) as r:
+                return parse_answer(r.read(4096))
+        except urllib.error.HTTPError as e:
+            raise HubError(e.code, "unexpected answer")
+        except (urllib.error.URLError, OSError) as e:
+            raise HubError(0, "hub unreachable: %s" % (getattr(e, "reason", None) or e,))
+
+    def post(self, path: str, body: dict, token: str = "", timeout: int = 30) -> dict:
+        data = gzip.compress(json.dumps(body, separators=(",", ":")).encode())
+        headers = {"Content-Type": "application/json", "Content-Encoding": "gzip",
+                   "User-Agent": "vc-agent/" + VERSION}
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        req = urllib.request.Request(self.url + path, data=data, headers=headers, method="POST")
+        last = None
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(req, timeout=timeout, context=self.ctx) as r:
+                    raw = r.read(65536)
+                break
+            except urllib.error.HTTPError as e:
+                if e.code in (429, 502, 503, 504) and attempt < 2:
+                    time.sleep(2 * (attempt + 1))
+                    last = e
+                    continue
+                msg = ""
+                try:
+                    msg = json.loads(e.read(2048)).get("error", "")
+                except (ValueError, OSError, AttributeError):
+                    pass
+                raise HubError(e.code, str(msg)[:400])
+            except (urllib.error.URLError, OSError) as e:
+                last = e
+                time.sleep(2 * (attempt + 1))
+        else:
+            raise HubError(0, "hub unreachable: %s" % (last,))
+        return parse_answer(raw)
+
+
+class HubError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__("%s (HTTP %s)" % (message, status))
+        self.status, self.message = status, message
+
+
+def parse_answer(raw: bytes) -> dict:
+    """Whitelist: only these keys, with these types, are ever read from the hub."""
+    try:
+        d = json.loads(raw)
+    except ValueError:
+        return {}
+    if not isinstance(d, dict):
+        return {}
+    out = {}
+    if isinstance(d.get("ok"), bool):
+        out["ok"] = d["ok"]
+    if isinstance(d.get("want_inventory"), bool):
+        out["want_inventory"] = d["want_inventory"]
+    if isinstance(d.get("interval"), int) and not isinstance(d["interval"], bool):
+        out["interval"] = max(60, min(86400, d["interval"]))
+    if isinstance(d.get("server_time"), int) and not isinstance(d["server_time"], bool):
+        out["server_time"] = d["server_time"]
+    tok = d.get("token")
+    if isinstance(tok, str) and re.match(r"^vct_[A-Za-z0-9_-]{20,128}$", tok):
+        out["token"] = tok
+    return out
+
+
+# --------------------------------------------------------------------------- commands
+
+def cmd_run(args) -> int:
+    cp = load_config()
+    url = cp["hub"].get("url", "")
+    token = read_file(TOKEN_PATH, 256).strip()
+    if not url or not token:
+        log("not enrolled (run `vc-agent install --hub URL --code CODE` as root)")
+        return 2
+    state = load_state()
+    rep, frag = build_report(cp, state, want_full=args.full)
+    if args.dry_run:
+        shown = dict(rep)
+        shown["packages"] = "<%d packages>" % len(frag["pkgs"]) if "packages" in rep else None
+        print(json.dumps(shown, indent=2, sort_keys=True))
+        return 0
+    try:
+        hub = Hub(url, cp["hub"].get("ca", "") or (CA_PATH if os.path.exists(CA_PATH) else ""))
+        t0 = now()
+        ans = hub.post("/api/v1/report", rep, token)
+        if ans.get("want_inventory") and "packages" not in rep:
+            rep["packages"] = frag["pkgs"]
+            ans = hub.post("/api/v1/report", rep, token)
+            frag["send_full"] = True
+    except (HubError, ValueError) as e:
+        log("report failed: %s" % e)
+        state["last_error"] = str(e)[:200]
+        state["last_error_at"] = now()
+        try:
+            save_state(state)
+        except OSError:
+            pass
+        return 1
+    state.update(cursors_from(frag["cursors"]))
+    state["inv_hash"] = frag["inv_hash"]
+    if "packages" in rep:
+        state["inv_sent"] = now()
+    state["last_ok"] = now()
+    state.pop("last_error", None)
+    if "server_time" in ans:
+        state["clock_skew"] = int(now() - ans["server_time"])
+    state["last_events"] = len(rep["logs"])
+    try:
+        save_state(state)
+    except OSError as e:   # e.g. /var full: the report went through, the hub already flags the disk
+        log("cannot save state (%s); log lines may be sent twice next run" % e)
+        return 1
+    return 0
+
+
+def cursors_from(c: dict) -> dict:
+    return {"journal": c["journal"], "files": c["files"], "docker": c["docker"]}
+
+
+def cmd_status(args) -> int:
+    cp = load_config()
+    st = load_state()
+    print("vc-agent %s" % VERSION)
+    print("hub:        %s" % (cp["hub"].get("url") or "(not configured)"))
+    print("enrolled:   %s" % ("yes" if os.path.exists(TOKEN_PATH) else "no"))
+    if st.get("last_ok"):
+        print("last ok:    %ds ago (%d log events)" % (now() - st["last_ok"], st.get("last_events", 0)))
+    if st.get("last_error"):
+        print("last error: %s" % st["last_error"])
+    print("custom log sources: %d" % len([1 for s in custom_sources(cp)]))
+    return 0
+
+
+def cmd_check(args) -> int:
+    cp = load_config()
+    problems = 0
+
+    def row(ok, text):
+        nonlocal problems
+        problems += 0 if ok else 1
+        print("[%s] %s" % ("ok" if ok else "!!", text))
+
+    row(sys.version_info >= (3, 8), "python %d.%d" % sys.version_info[:2])
+    low = space_problems()
+    row(not low, "free disk space for the agent" + ("" if not low else ": " + "; ".join(low)))
+    row(bool(shutil.which("dpkg-query")), "dpkg-query available (Debian/Ubuntu)")
+    jr = bool(shutil.which("journalctl"))
+    row(jr or bool(glob.glob("/var/log/auth.log")), "system logs readable (journal or /var/log files)")
+    t = docker_target(cp["collect"].get("docker", "auto"))
+    if t:
+        try:
+            n = len(DockerAPI(t).containers())
+            row(True, "docker reachable: %d containers will be scanned" % n)
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            row(False, "docker configured but not reachable: %s" % e)
+    for s in custom_sources(cp):
+        row(not s["error"], "custom log source '%s' (%s)%s" % (s["name"], s["type"],
+                                                               (": " + s["error"]) if s["error"] else ""))
+    for w in self_checks(cp, load_state()):
+        row(False, w)
+    return 1 if problems else 0
+
+
+def _write_conf(cp) -> None:
+    os.makedirs(ETC, exist_ok=True)
+    buf = io.StringIO()
+    cp.write(buf)
+    tmp = CONF_PATH + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
+    with os.fdopen(fd, "w") as f:
+        f.write(buf.getvalue())
+    os.replace(tmp, CONF_PATH)
+    try:
+        shutil.chown(CONF_PATH, "root", SERVICE_USER)
+    except (LookupError, OSError):
+        pass
+
+
+def cmd_logs(args) -> int:
+    cp = load_config()
+    if args.action == "list":
+        for s in custom_sources(cp):
+            print("%-20s type=%-7s %s%s" % (s["name"], s["type"], s["path"] or s["unit"] or s["identifier"]
+                                           or s["container"], "  [INVALID: %s]" % s["error"] if s["error"] else ""))
+        return 0
+    if os.geteuid() != 0 and args.action != "test":
+        log("this command needs root")
+        return 1
+    if args.action == "add":
+        if args.spec:
+            try:
+                name = _apply_log_spec(cp, args.spec)
+            except SystemExit as e:
+                log(str(e))
+                return 2
+        else:
+            if not (args.name and args.type):
+                log("give NAME --type ..., or --spec name:type:value[:match]")
+                return 2
+            name = args.name
+            src = {"name": name, "type": args.type, "path": args.path or "", "unit": args.unit or "",
+                   "identifier": args.identifier or "", "container": args.container or "",
+                   "match": args.match or "", "all": args.all, "label": args.label or name, "max_lines": 5000}
+            err = validate_source(src)
+            if err:
+                log(err)
+                return 2
+            cp["log:" + name] = {k: str(v).lower() if isinstance(v, bool) else str(v)
+                                 for k, v in src.items() if k not in ("name", "error") and v not in ("", None, False)}
+        _write_conf(cp)
+        print("added log source '%s' (takes effect at the next run)" % name)
+        for w in source_readability(cp["log:" + name]):
+            print("warning: " + w)
+        return 0
+    if args.action == "remove":
+        if not cp.remove_section("log:" + (args.name or "")):
+            log("no such source")
+            return 1
+        _write_conf(cp)
+        return 0
+    if args.action == "test":
+        found = [s for s in custom_sources(cp) if s["name"] == args.name]
+        if not found:
+            log("no such source")
+            return 1
+        sub = configparser.ConfigParser(interpolation=None)
+        for sec, kv in DEFAULTS.items():
+            sub[sec] = dict(kv)
+        sub["collect"]["journal"] = cp["collect"].get("journal", "auto")
+        sub["collect"]["docker"] = cp["collect"].get("docker", "auto")
+        sub["collect"]["syslog_files"] = "off"
+        sub["log:" + args.name] = cp["log:" + args.name]
+        ev, _, _ = collect_logs_single(sub, found[0])
+        print(json.dumps(ev, indent=2))
+        for w in source_readability(cp["log:" + args.name]):
+            print("warning: " + w)
+        print("%d event templates (nothing was sent, no cursor was saved)" % len(ev))
+        return 0
+    return 2
+
+
+def collect_logs_single(cp, src) -> tuple:
+    """Dry run of one custom source from scratch (used by `logs test`)."""
+    red = Reducer()
+    if src["type"] == "file":
+        FileSource().read({}, sorted(glob.glob(src["path"]))[:50], red, src["max_lines"], src["all"],
+                          src["match"], src["label"])
+    elif src["type"] == "journal":
+        JournalSource().read(None, red, src["max_lines"], {"unit": src["unit"], "identifier": src["identifier"]},
+                             src["all"], src["match"], src["label"])
+    elif src["type"] == "docker":
+        t = docker_target(cp["collect"].get("docker", "auto"))
+        if t:
+            read_docker(DockerAPI(t), {}, red, [], [src], src["max_lines"], False)
+    return red.events(), [], {}
+
+
+# ---- install / uninstall
+
+SERVICE_UNIT = """[Unit]
+Description=VigiCortex client agent (push-only report)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User={user}
+ExecStart=/usr/bin/python3 {path} run
+StateDirectory=vigicortex-agent
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+MemoryMax=64M
+CPUQuota=25%
+TasksMax=32
+TimeoutStartSec=300
+"""
+
+TIMER_UNIT = """[Unit]
+Description=VigiCortex client agent every 15 minutes
+
+[Timer]
+OnCalendar=*:0/15
+RandomizedDelaySec=120
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+"""
+
+
+def sh(argv: list, dry: bool, check: bool = True) -> int:
+    print("+ " + " ".join(argv))
+    if dry:
+        return 0
+    r = subprocess.run(argv, check=False)
+    if check and r.returncode != 0:
+        raise SystemExit("command failed: %s" % " ".join(argv))
+    return r.returncode
+
+
+V1_MARKERS = ("/opt/vigicortex", "/etc/systemd/system/vigicortex-collect.timer",
+              "/etc/systemd/system/vigicortex-alloy.service", "/etc/systemd/system/vigicortex-sync.timer",
+              "/usr/local/bin/alloy")
+
+
+def writable_problems() -> list:
+    """Prove that each install location can really be written (read-only or full filesystems, immutable dirs)."""
+    out, seen = [], set()
+    for path in (INSTALL_DIR, ETC, STATE_DIR, UNIT_DIR, "/usr/local/bin"):
+        p = os.path.abspath(path)
+        while not os.path.exists(p) and p != "/":
+            p = os.path.dirname(p)
+        if p in seen:
+            continue
+        seen.add(p)
+        try:
+            fd, probe = tempfile.mkstemp(prefix=".vc-probe-", dir=p)
+            os.close(fd)
+            os.unlink(probe)
+        except OSError as e:
+            out.append("%s: not writable (%s)" % (p, e.strerror or e))
+    return out
+
+
+def preflight(args, need_root: bool = True) -> list:
+    """Every check that must pass BEFORE an enrollment code is used or a file is written.
+    Returns [(level, message)] with level in ok | warn | fail."""
+    res = []
+
+    def add(level, msg):
+        res.append((level, msg))
+
+    add("ok" if sys.version_info >= (3, 8) else "fail", "python %d.%d (>= 3.8 required)" % sys.version_info[:2])
+    osr = collect_os()
+    family = osr["id"] in ("debian", "ubuntu") or "debian" in osr["id_like"].split()
+    add("ok" if family else "fail", "operating system: %s" % (osr["pretty"] or osr["id"] or "unknown"))
+    add("ok" if shutil.which("dpkg-query") else "fail", "dpkg-query available (package inventory)")
+    systemd = bool(shutil.which("systemctl")) and os.path.isdir("/run/systemd/system")
+    add("ok" if systemd else "fail", "systemd is the running init (agent timer)")
+    tools = [t for t in ("useradd", "usermod", "id") if not shutil.which(t)]
+    add("fail" if tools else "ok", "user management tools" + (": missing " + ", ".join(tools) if tools else ""))
+    if need_root:
+        add("ok" if os.geteuid() == 0 else "fail", "running as root")
+    for level, line in partition_report():
+        add(level, line)
+    for line in space_problems():
+        add("fail", "disk space: " + line)
+    if not space_problems():
+        add("ok", "free disk space on every install location (>= %d KB each)" % MIN_FREE_KB)
+    if os.geteuid() == 0:
+        wp = writable_problems()
+        for line in wp:
+            add("fail", line)
+        if not wp:
+            add("ok", "install locations writable")
+    v1 = [m for m in V1_MARKERS if os.path.exists(m)]
+    if is_v1_config():
+        v1.append(CONF_PATH + " (v1 format)")
+    add("fail" if v1 else "ok", "no VigiCortex v1 leftovers" + (
+        ": found %s; run deploy/cleanup/cleanup-v1.sh (or vc-deploy cleanup-v1) first" % ", ".join(v1) if v1 else ""))
+    if os.path.exists(TOKEN_PATH):
+        add("warn", "already enrolled here: use `upgrade`; a new install needs the host revoked on the hub first")
+    logs_ok = bool(shutil.which("journalctl")) or os.path.exists("/var/log/auth.log") or os.path.exists("/var/log/syslog")
+    add("ok" if logs_ok else "warn", "system logs available (journald or /var/log)")
+    mem = {}
+    for line in read_file("/proc/meminfo").splitlines():
+        k, _, v = line.partition(":")
+        if v.split():
+            mem[k] = v.split()[0]
+    try:
+        avail_mb = int(mem.get("MemAvailable", "0")) // 1024
+        add("ok" if avail_mb >= 64 else "warn", "available memory %d MB (agent capped at 64 MB)" % avail_mb)
+    except ValueError:
+        pass
+    # options validated here so a typo never wastes an enrollment code
+    probe = configparser.ConfigParser(interpolation=None)
+    for sec, kv in DEFAULTS.items():
+        probe[sec] = dict(kv)
+    for spec in getattr(args, "log", None) or []:
+        try:
+            _apply_log_spec(probe, spec)
+            add("ok", "custom log source %s" % spec.split(":", 1)[0])
+        except SystemExit as e:
+            add("fail", str(e))
+    ep = getattr(args, "docker_endpoint", None)
+    if ep:
+        try:
+            if ep.startswith("http"):
+                DockerAPI(ep)
+            elif not ep.startswith("/"):
+                raise ValueError("expected a socket path or http://127.0.0.1:PORT")
+            add("ok", "docker endpoint %s" % ep)
+        except ValueError as e:
+            add("fail", "docker endpoint: %s" % e)
+    if getattr(args, "docker", False):
+        add("warn", "--docker: the agent user joins the 'docker' group, which is root-equivalent")
+    # the hub, exactly as the agent will reach it
+    url, ca = getattr(args, "hub", None) or "", getattr(args, "ca_file", None) or ""
+    if not url:
+        add("fail", "--hub URL is required")
+        return res
+    if ca:
+        pem = read_file(ca, 1 << 18)
+        if "-----BEGIN CERTIFICATE-----" not in pem:
+            add("fail", "CA file %s is not a PEM certificate" % ca)
+            return res
+    try:
+        t0 = now()
+        ans = Hub(url, ca).get("/healthz")
+        if ans.get("ok") is not True:
+            raise HubError(0, "unexpected answer from %s/healthz" % url)
+        add("ok", "hub reachable over %s (%d ms)" % (urllib.parse.urlparse(url).scheme.upper(), (now() - t0) * 1000))
+        if "server_time" in ans:
+            skew = int(now() - ans["server_time"])
+            add("ok" if abs(skew) <= 120 else "warn", "clock offset vs hub %+ds%s" % (
+                skew, "" if abs(skew) <= 120 else " (fix NTP: log times and TLS depend on it)"))
+    except ValueError as e:
+        add("fail", "hub URL: %s" % e)
+    except (HubError, ssl.SSLError) as e:
+        hint = " (wrong or missing --ca-file?)" if "CERTIFICATE" in str(e).upper() else \
+            " (this address is not in the hub's VC_INGEST_ALLOW_CIDRS)" if "403" in str(e) else \
+            " (is port 8780 open on the hub's firewall, and VC_INGEST_BIND set?)" if "refused" in str(e).lower() else ""
+        add("fail", "hub not reachable from this machine: %s%s" % (e, hint))
+    return res
+
+
+def print_preflight(res) -> bool:
+    for level, msg in res:
+        print("[%s] %s" % ({"ok": "ok  ", "warn": "warn", "fail": "FAIL"}[level], msg))
+    bad = [m for lv, m in res if lv == "fail"]
+    print("preflight: %s" % ("PASSED" if not bad else "FAILED (%d blocking problem%s)" % (len(bad), "s" if len(bad) > 1 else "")))
+    return not bad
+
+
+def cmd_preflight(args) -> int:
+    return 0 if print_preflight(preflight(args)) else 3
+
+
+def cmd_install(args) -> int:
+    dry = args.dry_run
+    if os.geteuid() != 0 and not dry:
+        log("install needs root")
+        return 1
+    cp = load_config() if not is_v1_config() else load_config("/nonexistent")
+    args.hub = args.hub or cp["hub"].get("url", "")
+    args.ca_file = args.ca_file or (CA_PATH if os.path.exists(CA_PATH) else "")
+    code = args.code or os.environ.pop("VC_ENROLL_CODE", "")
+    if args.code_file:
+        code = read_file(args.code_file, 256).strip()   # a 0600 file never shows up in `ps`
+    token = read_file(TOKEN_PATH, 256).strip()
+    if not code and not token:
+        log("--code (or --code-file) is required for a first install")
+        return 2
+    # 1. preflight: nothing is written and no code is used unless every blocking check passes
+    if not print_preflight(preflight(args, need_root=not dry)):
+        if not dry:
+            log("nothing was changed on this machine and the enrollment code was not used")
+            return 3
+    if dry:
+        print("+ create user %s, groups adm,systemd-journal%s" % (SERVICE_USER, ",docker" if args.docker else ""))
+        print("+ install %s -> %s (root:root 0755), symlink %s" % (os.path.abspath(sys.argv[0]), INSTALL_PATH, BIN_LINK))
+        print("+ write %s (0640 root:%s)%s" % (CONF_PATH, SERVICE_USER, ", " + CA_PATH if args.ca_file else ""))
+        print("+ enroll with %s as %s, write %s" % (args.hub, hostname(), TOKEN_PATH))
+        print("+ install systemd units, enable timer, run a first report and check it was accepted")
+        return 0
+    if code and os.path.exists(TOKEN_PATH):
+        log("this machine (%s) is ALREADY enrolled: nothing was changed and the code was not used. "
+            "Run this command on the machine the code was made for; to update this one: vc-deploy upgrade; "
+            "to enroll it again: revoke it in the portal, `sudo vc-agent uninstall`, then install" % hostname())
+        return 3
+    # 2. everything that can fail locally, BEFORE enrolling
+    try:
+        if subprocess.run(["id", SERVICE_USER], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+            # a group of that name may remain from VigiCortex v1: reuse it instead of failing
+            group_opt = ["--gid", SERVICE_USER] if _group_exists(SERVICE_USER) else []
+            sh(["useradd", "--system", "--no-create-home", "--home-dir", "/nonexistent",
+                "--shell", "/usr/sbin/nologin"] + group_opt + [SERVICE_USER], False)
+        groups = [g for g in ("adm", "systemd-journal") if _group_exists(g)]
+        if args.docker and _group_exists("docker"):
+            groups.append("docker")
+            print("! WARNING: membership of the 'docker' group is root-equivalent on this host.")
+            print("!          Prefer a read-only docker-socket-proxy and `--docker-endpoint http://127.0.0.1:PORT`.")
+        if groups:
+            sh(["usermod", "-aG", ",".join(groups), SERVICE_USER], False)
+        os.makedirs(INSTALL_DIR, mode=0o755, exist_ok=True)
+        src = os.path.abspath(sys.argv[0])
+        if src != INSTALL_PATH:
+            shutil.copyfile(src, INSTALL_PATH + ".new")
+            os.chmod(INSTALL_PATH + ".new", 0o755)
+            os.chown(INSTALL_PATH + ".new", 0, 0)
+            os.replace(INSTALL_PATH + ".new", INSTALL_PATH)
+        if os.path.lexists(BIN_LINK):
+            os.unlink(BIN_LINK)
+        os.symlink(INSTALL_PATH, BIN_LINK)
+        os.makedirs(ETC, mode=0o750, exist_ok=True)
+        gid = grp_gid(SERVICE_USER)
+        os.chown(ETC, 0, gid)
+        os.chmod(ETC, 0o750)
+        cp["hub"]["url"] = args.hub
+        if args.ca_file and os.path.abspath(args.ca_file) != CA_PATH:
+            _write_secret(CA_PATH, read_file(args.ca_file, 1 << 18), 0o644, 0, 0)
+        if args.ca_file:
+            cp["hub"]["ca"] = CA_PATH
+        if args.docker_endpoint:
+            cp["collect"]["docker"] = args.docker_endpoint
+        for spec in args.log or []:
+            _apply_log_spec(cp, spec)
+        _write_conf(cp)
+        os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+        pw = pwd.getpwnam(SERVICE_USER)
+        os.chown(STATE_DIR, pw.pw_uid, pw.pw_gid)
+        for name, text in (("vigicortex-agent.service", SERVICE_UNIT.format(user=SERVICE_USER, path=INSTALL_PATH)),
+                           ("vigicortex-agent.timer", TIMER_UNIT)):
+            _write_secret(os.path.join(UNIT_DIR, name), text, 0o644, 0, 0)
+    except (OSError, KeyError, SystemExit) as e:
+        log("local installation failed before enrollment: %s" % e)
+        log("the enrollment code was NOT used; fix the problem, run `vc-agent uninstall`, then install again")
+        return 4
+    # 3. enroll (consumes the one-time code) and store the token
+    if code:
+        try:
+            ans = Hub(args.hub, CA_PATH if args.ca_file else "").post("/api/v1/enroll", {
+                "code": code, "hostname": hostname(), "machine": machine_hash(), "client_version": VERSION})
+        except (HubError, ValueError) as e:
+            log("enrollment refused by the hub: %s" % e)
+            return 1
+        token = ans.get("token", "")
+        if not token:
+            log("hub did not return a valid token")
+            return 1
+        try:
+            _write_secret(TOKEN_PATH, token + "\n", 0o640, 0, grp_gid(SERVICE_USER))
+        except OSError as e:
+            log("enrolled, but the token could not be saved (%s): revoke this host on the hub and reinstall" % e)
+            return 4
+    # 4. activate, then prove the whole chain with a first real report from inside the sandbox
+    sh(["systemctl", "daemon-reload"], False)
+    sh(["systemctl", "enable", "vigicortex-agent.timer"], False)
+    first = subprocess.run(["systemctl", "start", "--wait", "vigicortex-agent.service"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=330).returncode
+    sh(["systemctl", "start", "vigicortex-agent.timer"], False, check=False)
+    st = load_state()
+    if first == 0 and st.get("last_ok"):
+        print("first report accepted by the hub (%d log event templates)" % st.get("last_events", 0))
+        print("vc-agent installed. Status: vc-agent status | Logs: journalctl -u vigicortex-agent")
+        return 0
+    log("installed and enrolled, but the first report FAILED: %s" % (st.get("last_error") or "see journalctl -u vigicortex-agent"))
+    log("the timer will retry every 15 minutes; run `vc-agent check` to diagnose")
+    return 5
+
+
+def _apply_log_spec(cp, spec: str) -> None:
+    """--log 'name:type:value[:match]' e.g. 'myapp:file:/var/log/myapp/*.log' or 'api:journal:unit=api.service'."""
+    parts = spec.split(":", 3)
+    if len(parts) < 3:
+        raise SystemExit("--log expects name:type:value[:match]")
+    name, typ, value = parts[0], parts[1], parts[2]
+    src = {"name": name, "type": typ, "path": "", "unit": "", "identifier": "", "container": "",
+           "match": parts[3] if len(parts) > 3 else "", "all": True, "label": name, "max_lines": 5000}
+    if typ == "file":
+        src["path"] = value
+    elif typ == "journal":
+        k, _, v = value.partition("=")
+        src["identifier" if k == "identifier" else "unit"] = v or value
+    elif typ == "docker":
+        src["container"] = value
+    err = validate_source(src)
+    if err:
+        raise SystemExit("--log %s: %s" % (name, err))
+    cp["log:" + name] = {k: str(v).lower() if isinstance(v, bool) else str(v)
+                         for k, v in src.items() if k not in ("name", "error") and v not in ("", None, False)}
+    return name
+
+
+def source_readability(sec) -> list:
+    """For a file source: files the AGENT (unprivileged user) cannot read, checked as that user
+    when run as root. `logs test` run with sudo would otherwise read them fine and look OK."""
+    if sec.get("type") != "file":
+        return []
+    paths = sorted(glob.glob(sec.get("path", "")))[:50]
+    if not paths:
+        return ["no file matches %s yet (it will be read when it appears)" % sec.get("path", "")]
+    bad = []
+    for p in paths:
+        if os.geteuid() == 0 and _user_exists(SERVICE_USER):
+            ok = subprocess.run(["runuser", "-u", SERVICE_USER, "--", "test", "-r", p],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        else:
+            ok = os.access(p, os.R_OK)
+        if not ok:
+            bad.append(p)
+    if not bad:
+        return []
+    return ["the agent (user %s) cannot read: %s. Give it read access, e.g. `setfacl -m u:%s:r FILE` "
+            "(and `setfacl -m u:%s:rx` on the folders), or add %s to the file's group"
+            % (SERVICE_USER, ", ".join(bad[:5]) + (" ..." if len(bad) > 5 else ""), SERVICE_USER, SERVICE_USER,
+               SERVICE_USER)]
+
+
+def _user_exists(name: str) -> bool:
+    try:
+        pwd.getpwnam(name)
+        return True
+    except KeyError:
+        return False
+
+
+def _group_exists(name: str) -> bool:
+    try:
+        __import__("grp").getgrnam(name)
+        return True
+    except KeyError:
+        return False
+
+
+def grp_gid(user: str) -> int:
+    return pwd.getpwnam(user).pw_gid
+
+
+def _write_secret(path: str, text: str, mode: int, uid: int, gid: int) -> None:
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.chmod(tmp, mode)
+    os.chown(tmp, uid, gid)
+    os.replace(tmp, path)
+
+
+def cmd_uninstall(args) -> int:
+    dry = args.dry_run
+    if os.geteuid() != 0 and not dry:
+        log("uninstall needs root")
+        return 1
+    sh(["systemctl", "disable", "--now", "vigicortex-agent.timer"], dry, check=False)
+    sh(["systemctl", "stop", "vigicortex-agent.service"], dry, check=False)
+    for p in (UNIT_DIR + "/vigicortex-agent.service", UNIT_DIR + "/vigicortex-agent.timer", BIN_LINK,
+              "/etc/sudoers.d/vigicortex-deploy"):
+        print("+ rm %s" % p)
+        if not dry and os.path.lexists(p):
+            os.unlink(p)
+    for d in (INSTALL_DIR, STATE_DIR):
+        print("+ rm -r %s" % d)
+        if not dry and os.path.isdir(d):
+            shutil.rmtree(d)
+    # /etc/vigicortex: remove only what the agent put there, never unknown files (e.g. kept v1 settings)
+    for f in ("agent.conf", "agent.conf.tmp", "token", "token.tmp", "ca.pem", "allowed_signers"):
+        p = os.path.join(ETC, f)
+        if os.path.lexists(p):
+            print("+ rm %s" % p)
+            if not dry:
+                os.unlink(p)
+    if not dry and os.path.isdir(ETC):
+        try:
+            os.rmdir(ETC)
+        except OSError:
+            print("kept %s (it contains files that are not the agent's)" % ETC)
+    if not dry:
+        sh(["systemctl", "daemon-reload"], False, check=False)
+    if args.purge_user:
+        sh(["userdel", SERVICE_USER], dry, check=False)
+    print("Done. Remember to revoke this host in the hub (portal > host > revoke).")
+    print("If you used `vc-deploy setup-key`, also delete the 'vc-deploy-helper' line from that user's "
+          "~/.ssh/authorized_keys (it no longer works, but it is cleaner gone).")
+    return 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="vc-agent", description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name, hlp in (("install", "preflight, enroll and install (root)"),
+                      ("preflight", "check everything an install needs; changes nothing")):
+        p = sub.add_parser(name, help=hlp)
+        p.add_argument("--hub", help="hub ingest URL, https://...")
+        p.add_argument("--ca-file", help="PEM CA to pin for the hub certificate")
+        p.add_argument("--docker", action="store_true", help="add the agent user to the docker group (root-equivalent!)")
+        p.add_argument("--docker-endpoint", help="e.g. http://127.0.0.1:2375 (read-only socket proxy)")
+        p.add_argument("--log", action="append", help="custom log source name:type:value[:match]")
+        if name == "install":
+            p.add_argument("--code", help="one-time enrollment code (or env VC_ENROLL_CODE)")
+            p.add_argument("--code-file", help="read the enrollment code from this file (vc-deploy uses it)")
+            p.add_argument("--dry-run", action="store_true")
+    p = sub.add_parser("uninstall", help="remove everything (root)")
+    p.add_argument("--purge-user", action="store_true")
+    p.add_argument("--dry-run", action="store_true")
+    p = sub.add_parser("run", help="collect and push one report")
+    p.add_argument("--dry-run", action="store_true", help="print the report, send nothing")
+    p.add_argument("--full", action="store_true", help="force a full package inventory")
+    sub.add_parser("status")
+    sub.add_parser("check", help="self-diagnosis")
+    p = sub.add_parser("logs", help="manage custom log sources")
+    ls = p.add_subparsers(dest="action", required=True)
+    a = ls.add_parser("add")
+    a.add_argument("name", nargs="?")
+    a.add_argument("--spec", help="name:type:value[:match], e.g. myapp:file:/var/log/myapp/*.log "
+                                  "(what vc-deploy --log and the portal use)")
+    a.add_argument("--type", choices=["file", "journal", "docker"])
+    a.add_argument("--path")
+    a.add_argument("--unit")
+    a.add_argument("--identifier")
+    a.add_argument("--container")
+    a.add_argument("--match")
+    a.add_argument("--label")
+    a.add_argument("--all", action="store_true", help="ship every line, not only errors/warnings/security")
+    ls.add_parser("list")
+    ls.add_parser("remove").add_argument("name")
+    ls.add_parser("test").add_argument("name")
+    args = ap.parse_args(argv)
+    try:
+        return {"install": cmd_install, "preflight": cmd_preflight, "uninstall": cmd_uninstall, "run": cmd_run,
+                "status": cmd_status, "check": cmd_check, "logs": cmd_logs}[args.cmd](args)
+    except configparser.Error as e:
+        log("invalid %s: %s" % (CONF_PATH, str(e).splitlines()[0]))
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
