@@ -429,6 +429,8 @@ def simple_one(h: dict, creds: Credentials, args) -> bool:
                 "[ -x \"$A\" ] || { echo 'agent not installed here: use install'; exit 2; }; "
                 "python3 \"$N\" --help >/dev/null || { echo 'new agent does not run on this python3'; exit 3; }; "
                 "install -o root -g root -m 0755 \"$N\" \"$A.new\"; cp -p \"$A\" \"$A.prev\"; mv -f \"$A.new\" \"$A\"; "
+                "systemctl try-restart vigicortex-docker-proxy.service "
+                "|| echo 'warning: the Docker collect proxy did not restart'; "
                 "if systemctl start --wait vigicortex-agent.service; then "
                 "runuser -u vigicortex -- python3 \"$A\" status | sed -n 's/^last ok:/upgraded, last ok:/p'; "
                 "else echo \"upgraded, but the first report failed (previous version kept in $A.prev)\"; exit 5; fi"

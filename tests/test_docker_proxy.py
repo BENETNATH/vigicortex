@@ -348,7 +348,8 @@ def test_install_docker_proxy_sets_everything_up(sandbox):
     assert any("useradd" in c and "vc-docker-proxy" in c for c in cmds)
     assert any("nologin" in c and "vc-docker-proxy" in c for c in cmds)          # no shell, no home
     assert any(c == "usermod -aG docker vc-docker-proxy" for c in cmds)
-    assert any("enable --now vigicortex-docker-proxy.service" in c for c in cmds)
+    assert any(c == "systemctl enable vigicortex-docker-proxy.service" for c in cmds)
+    assert any(c == "systemctl restart vigicortex-docker-proxy.service" for c in cmds)   # new program in use
     unit = open(os.path.join(agent.UNIT_DIR, agent.PROXY_UNIT_NAME)).read()
     assert "User=vc-docker-proxy" in unit
     assert "ExecStart=/usr/bin/python3 %s docker-proxy" % agent.INSTALL_PATH in unit   # the installed agent itself

@@ -380,12 +380,12 @@ def test_upgrade_script_really_is_atomic_and_verified(tmp_path):
     (lib / "vc-agent").write_text("#!/usr/bin/env python3\nprint('old')\n")
     (lib / "vc-agent").chmod(0o755)
     for name, body in (("install", '#!/bin/sh\nshift 6; cp "$1" "$2"; chmod 755 "$2"\n'),
-                       ("systemctl", '#!/bin/sh\nexit ${SYS_RC:-0}\n'),
+                       ("systemctl", '#!/bin/sh\necho "$@" >> "$SYS_LOG"\nexit ${SYS_RC:-0}\n'),
                        ("runuser", '#!/bin/sh\necho "last ok:    5s ago"\n')):
         (bindir / name).write_text(body)
         (bindir / name).chmod(0o755)
     cmd = (code % {"d": shlex.quote(str(up))}).replace("/usr/local/lib/vigicortex", str(lib))
-    env = dict(os.environ, PATH=str(bindir) + os.pathsep + os.environ["PATH"])
+    env = dict(os.environ, PATH=str(bindir) + os.pathsep + os.environ["PATH"], SYS_LOG=str(tmp_path / "systemctl.log"))
     run = lambda **e: subprocess.run(["sh", "-c", cmd], capture_output=True, text=True, env={**env, **e})
     (up / "vc-agent").write_text("this is not python(\n")
     r = run()
@@ -394,6 +394,7 @@ def test_upgrade_script_really_is_atomic_and_verified(tmp_path):
     r = run()
     assert r.returncode == 0 and "upgraded" in r.stdout and "new" in (lib / "vc-agent").read_text()
     assert "old" in (lib / "vc-agent.prev").read_text()
+    assert "try-restart vigicortex-docker-proxy.service" in (tmp_path / "systemctl.log").read_text()  # same program
     r = run(SYS_RC="1")
     assert r.returncode == 5 and "previous version kept" in r.stdout
     (lib / "vc-agent").unlink()

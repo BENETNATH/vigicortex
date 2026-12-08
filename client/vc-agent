@@ -1967,7 +1967,8 @@ def _install_docker_proxy() -> None:
     _write_secret(os.path.join(UNIT_DIR, PROXY_UNIT_NAME),
                   PROXY_SERVICE_UNIT.format(user=PROXY_USER, path=INSTALL_PATH, listen=PROXY_SOCKET), 0o644, 0, 0)
     sh(["systemctl", "daemon-reload"], False)
-    sh(["systemctl", "enable", "--now", PROXY_UNIT_NAME], False)
+    sh(["systemctl", "enable", PROXY_UNIT_NAME], False)
+    sh(["systemctl", "restart", PROXY_UNIT_NAME], False)    # a running proxy picks up the new program
 
 
 def grp_gid(user: str) -> int:
