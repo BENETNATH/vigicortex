@@ -22,7 +22,7 @@
 {% if not hosts %}
 <div class="panel empty">No host enrolled yet. {% if me and me.can('operate') %}<a href="/enroll">Add the first one</a>.{% endif %}</div>
 {% else %}
-<div class="tablewrap"><div class="scroll-hint">mobile : earlier end of fixed column — slide right for the other columns</div><table>
+<div class="tablewrap fleet"><div class="scroll-hint">Scroll sideways for the other columns; the host name stays in place.</div><table>
 <thead><tr><th>Host</th><th>Address</th><th>State</th><th>Collect</th><th>System</th><th>Open findings</th><th>Updates</th><th>Disk</th><th>Memory</th><th class="num">Load</th><th>Last report</th></tr></thead>
 <tbody>
 {% for h in hosts %}

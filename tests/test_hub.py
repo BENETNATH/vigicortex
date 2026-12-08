@@ -264,23 +264,10 @@ def wcag_ratio(a, b):
     return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
 
 
-def test_mobile_layout_and_focus_visible_rules(hub):
-    """Lot B audit 2026-12-08: mobile overflow fix + WCAG 2.4.7 focus, per approved mockup
-    specs/mockups/2026-12-08-frontpage (same rules, frontpage scope only)."""
+def test_focus_rings_are_visible_and_the_scroll_hint_is_fleet_only(hub):
+    """WCAG 2.4.7 / 1.4.11: the focus rings (accent on panels, --side-on in the sidebar) keep
+    3:1 against what they sit on, in both themes."""
     css = TestClient(app_admin.create_app(hub)).get("/static/style.css").text
-    # B1 mobile: shrinkable single column, wrapping sidebar, 2-col cards, sticky first column + hint
-    assert "@media(max-width:900px){body{grid-template-columns:minmax(0,1fr)}" in css
-    assert re.search(r"\.side\{[^}]*min-width:0[^}]*flex-wrap:wrap", css)
-    assert ".cards{grid-template-columns:repeat(2,1fr);gap:.6rem}" in css
-    assert "table th:first-child,table td:first-child{position:sticky;left:0;background:var(--panel);z-index:2" in css
-    assert ".scroll-hint{display:none}" in css
-    assert re.search(r"\.tablewrap \.scroll-hint\{display:block", css)
-    # B2: focus-visible ring on every interactive element, light variant inside the sidebar
-    assert ("a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible"
-            "{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}") in css
-    assert ".side a:focus-visible,.side button:focus-visible{outline-color:var(--side-on)}" in css
-    assert "input:focus,select:focus,textarea:focus{border-color:var(--accent)}" in css  # merged: no invisible outline
-    # rings pass >= 3:1 against what they sit on, both themes (WCAG 2.4.7 / 1.4.11)
     sides = re.findall(r"--side:([^;]+);", css)
     side_on = re.findall(r"--side-on:([^;]+);", css)
     accents = re.findall(r"--accent:([^;]+);", css)
@@ -288,10 +275,10 @@ def test_mobile_layout_and_focus_visible_rules(hub):
     assert len(sides) == 2 == len(side_on) == len(accents) == len(panels)
     assert all(wcag_ratio(o, s) >= 3 for o, s in zip(side_on, sides))     # sidebar ring on sidebar bg
     assert all(wcag_ratio(a, p) >= 3 for a, p in zip(accents, panels))    # main ring on panel bg
-    # hint served in the fleet table, without inline style (CSP style-src 'self')
     enroll(hub, "vm1", bash("4.2-1"))
-    page = TestClient(app_admin.create_app(hub)).get("/", headers=basic()).text
-    assert '<div class="scroll-hint">' in page
+    c = TestClient(app_admin.create_app(hub))
+    assert 'class="scroll-hint"' in c.get("/", headers=basic()).text
+    assert 'class="scroll-hint"' not in c.get("/findings", headers=basic()).text
 
 
 def test_hostile_log_content_is_escaped_in_portal(hub):

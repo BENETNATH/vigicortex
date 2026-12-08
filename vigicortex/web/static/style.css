@@ -46,10 +46,8 @@ footer{grid-column:2;color:var(--faint);font-size:12px;padding:0 2rem 2rem}
   .side .sep{display:none}.side .me{margin:0 0 0 auto;border:0;padding:0}
   main{padding:1rem;min-width:0}footer{grid-column:1}
   .cards{grid-template-columns:repeat(2,1fr);gap:.6rem}
-  .tablewrap{position:relative}
-  .tablewrap::after{content:"";position:sticky;left:100%;top:0;display:block;width:1px}
-  table th:first-child,table td:first-child{position:sticky;left:0;background:var(--panel);z-index:2;box-shadow:1px 0 0 var(--line)}
-  .tablewrap .scroll-hint{display:block;font-size:12px;color:var(--muted);padding:.35rem .6rem;border-bottom:1px solid var(--line2)}}
+  .tablewrap.fleet th:first-child,.tablewrap.fleet td:first-child{position:sticky;left:0;background:var(--panel);z-index:2;box-shadow:1px 0 0 var(--line)}
+  .tablewrap.fleet .scroll-hint{display:block;font-size:12px;color:var(--muted);padding:.35rem .6rem;border-bottom:1px solid var(--line2)}}
 
 /* headings */
 .head{display:flex;align-items:flex-end;gap:1rem;flex-wrap:wrap;margin:0 0 1.1rem}
