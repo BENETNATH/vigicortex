@@ -404,7 +404,7 @@ class FakeSMTP:
 
     def __init__(self, host, port, timeout=20, context=None):
         self.kind = "ssl" if context is not None and port == 465 else "plain"
-        self.calls = [(self.kind, host, port)]
+        self.calls: list = [(self.kind, host, port)]
 
     def __enter__(self):
         return self
@@ -448,10 +448,10 @@ def test_email_465_starttls_and_critical_recipients(monkeypatch, tmp_path):
 def matrix_server():
     import http.server
     import threading
-    state = {"logins": 0, "sent": [], "expire_next": False}
+    state: dict = {"logins": 0, "sent": [], "expire_next": False}
 
     class H(http.server.BaseHTTPRequestHandler):
-        def log_message(self, *a):
+        def log_message(self, format, *args):
             pass
 
         def _json(self, code, obj):

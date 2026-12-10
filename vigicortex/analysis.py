@@ -226,6 +226,7 @@ def evaluate_watches(conn, debian_suites, ubuntu_codenames, now: float) -> list[
     out = []
     for w in conn.execute("SELECT * FROM watches WHERE enabled=1").fetchall():
         exposed: dict[str, dict] = {}
+        summary: dict
         try:
             if w["kind"] == "cve":
                 res = store.who_is_affected(conn, w["target"], debian_suites, ubuntu_codenames)

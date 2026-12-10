@@ -2,6 +2,7 @@
 import os
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -160,12 +161,20 @@ def run_update_wrapper(tmp_path, **env):
              FAKE_TAGS="v2.1.0")
     e.update(env)
     r = subprocess.run(["sh", str(w)], capture_output=True, text=True, env=e)
-    r.git = calls.read_text().splitlines()
-    return r
+    return SimpleNamespace(returncode=r.returncode, stdout=r.stdout, stderr=r.stderr,
+                           git=calls.read_text().splitlines())
 
 
 def merged(r):
     return any(c.startswith("merge ") for c in r.git)
+
+
+def test_update_wrapper_config_verifies_signed_tags():
+    """The generated wrapper verifies the release tag BEFORE merging, honours
+    VC_REQUIRE_SIGNED_TAG (the refusal covers the no-tag case too), and keeps the --ff-only guard."""
+    text = SCRIPT.read_text()
+    assert "git verify-tag" in text and "VC_REQUIRE_SIGNED_TAG" in text
+    assert "merge --ff-only" in text
 
 
 def test_update_wrapper_proceeds_when_the_tag_verifies(tmp_path):
@@ -197,3 +206,18 @@ def test_update_wrapper_warns_but_proceeds_by_default(tmp_path):
 def test_update_wrapper_untagged_revision_is_quiet_by_default(tmp_path):
     r = run_update_wrapper(tmp_path, FAKE_TAGS="")
     assert r.returncode == 0 and "WARNING" not in r.stderr and "INSTALL-RAN" in r.stdout and merged(r)
+def test_update_wrapper_refuses_a_revision_without_tag_when_required(tmp_path):
+    """With VC_REQUIRE_SIGNED_TAG=1, an UNTAGGED revision must be refused
+    (before: a WARNING let it through), and the local tree stays on the old commit."""
+    r = run_update_wrapper(tmp_path, FAKE_TAGS="", VC_REQUIRE_SIGNED_TAG="1")
+    out = r.stdout + r.stderr
+    assert r.returncode != 0 and "REFUSING" in out and "INSTALL-RAN" not in out
+
+
+def test_update_wrapper_verifies_before_merging(tmp_path):
+    """Verification happens before the tree moves — a refused tag
+    leaves HEAD on the old revision (fetch ≠ merge)."""
+    r = run_update_wrapper(tmp_path, FAKE_VERIFY_RC="1", VC_REQUIRE_SIGNED_TAG="1")
+    assert r.returncode != 0
+    # the shim makes `merge` write "merged": a refusal must never have reached it
+    assert not merged(r)

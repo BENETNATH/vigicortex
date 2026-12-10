@@ -16,6 +16,8 @@ ROOT = Path(__file__).resolve().parent.parent
 def load_deploy():
     loader = importlib.machinery.SourceFileLoader("vc_deploy", str(ROOT / "client" / "vc-deploy"))
     spec = importlib.util.spec_from_loader("vc_deploy", loader)
+    if spec is None:
+        pytest.fail("spec_from_loader returned no spec for vc_deploy")
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
     return mod
@@ -59,7 +61,7 @@ sys.exit(int(os.environ.get("FAKE_SSH_RC", "0")) if cmd.startswith("sudo") else 
 class AdminStub(http.server.BaseHTTPRequestHandler):
     seen = []
 
-    def log_message(self, *a):
+    def log_message(self, format, *args):
         pass
 
     def do_GET(self):
@@ -373,6 +375,8 @@ def test_upgrade_script_really_is_atomic_and_verified(tmp_path):
     import shlex
     src = (ROOT / "client" / "vc-deploy").read_text()
     m = _re.search(r'p = r\.sudo\(\n(.*?)% \{"d": shlex\.quote\(d\)\}\)', src, _re.S)
+    if m is None:
+        pytest.fail("atomic-upgrade snippet not found in vc-deploy")
     code = eval("(" + m.group(1).strip() + ")")
     lib, up, bindir = tmp_path / "lib", tmp_path / "up", tmp_path / "bin"
     for x in (lib, up, bindir):

@@ -164,9 +164,9 @@ def who_is_affected(conn, cve: str, debian_suites, ubuntu_codenames) -> dict:
     result = []
     for h in hosts:
         family, suite, tstatus = host_target(h, debian_suites, ubuntu_codenames)
-        row = {"host": h["name"], "os": h["os_pretty"] or f"{h['os_id']} {h['os_version']}",
-               "last_seen": h["last_seen"], "state": "no-entry", "package": None,
-               "installed": None, "fixed": None, "severity": None}
+        row: dict = {"host": h["name"], "os": h["os_pretty"] or f"{h['os_id']} {h['os_version']}",
+                     "last_seen": h["last_seen"], "state": "no-entry", "package": None,
+                     "installed": None, "fixed": None, "severity": None}
         if tstatus != "ok":
             row["state"] = "unsupported"
         elif conn.execute("SELECT 1 FROM packages WHERE host_id=? LIMIT 1", (h["id"],)).fetchone() is None:
@@ -217,11 +217,12 @@ def _debian_state(conn, h, suite, rows, out) -> None:
         item = (cls, r, inst)
         if best is None or _state_rank(cls) > _state_rank(best[0]):
             best = item
-    cls, r, inst = best
-    out.update({"package": r["source"], "installed": inst,
-                "fixed": r["sec"] or r["arc"], "classification": cls,
-                "severity": {"high": "high", "medium": "medium", "low": "low"}.get(r["urgency"])})
-    out["state"] = _state_from_class(cls)
+    if best is not None:                      # candidates non-vide : toujours assigné
+        cls, r, inst = best
+        out.update({"package": r["source"], "installed": inst,
+                    "fixed": r["sec"] or r["arc"], "classification": cls,
+                    "severity": {"high": "high", "medium": "medium", "low": "low"}.get(r["urgency"])})
+        out["state"] = _state_from_class(cls)
 
 
 def _ubuntu_state(conn, h, codename, rows, out) -> None:

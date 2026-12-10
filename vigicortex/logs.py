@@ -188,7 +188,8 @@ def evaluate(conn, host_id: int, now: float | None = None, disabled: tuple = ())
 def _sample_for_ip(conn, host_id: int, since: float, rule: Rule, ip: str) -> str:
     for r in conn.execute("SELECT source, template, ips, sample FROM log_events WHERE host_id=? AND ts>=? AND "
                           + _RECENT + " ORDER BY ts DESC", (host_id, since, since - CLOCK_MARGIN)):
-        if (rule.sources.search(r["source"]) and rule.pattern.search(r["template"])
+        if ((rule.sources is None or rule.sources.search(r["source"]))
+                and rule.pattern.search(r["template"])
                 and ip in json.loads(r["ips"] or "{}") and ip in (r["sample"] or "")):
             return r["sample"]
     return ""
@@ -198,7 +199,8 @@ def _top_ips_all(conn, host_id: int, since: float, rule: Rule) -> dict[str, int]
     rows = [r for r in conn.execute(
         "SELECT source, template, ips FROM log_events WHERE host_id=? AND ts>=? AND " + _RECENT,
         (host_id, since, since - CLOCK_MARGIN))
-        if rule.sources.search(r["source"]) and rule.pattern.search(r["template"])]
+        if (rule.sources is None or rule.sources.search(r["source"]))
+                and rule.pattern.search(r["template"])]
     return _top_ips(rows, n=1000)
 
 

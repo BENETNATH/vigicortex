@@ -16,6 +16,8 @@ def load_agent():
     path = str(ROOT / "client" / "vc-agent")
     loader = importlib.machinery.SourceFileLoader("vc_agent", path)
     spec = importlib.util.spec_from_loader("vc_agent", loader)
+    if spec is None:
+        pytest.fail("spec_from_loader returned no spec for vc_agent")
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
     return mod

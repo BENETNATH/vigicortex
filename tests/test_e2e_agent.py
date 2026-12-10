@@ -97,7 +97,7 @@ def test_hub_wants_inventory_resend(agent, live_ingest, monkeypatch):
 def test_other_machine_is_rejected_and_flagged(agent, live_ingest, monkeypatch):
     url, settings = live_ingest
     token = setup_agent(agent, monkeypatch, url, make_code(settings))
-    monkeypatch.setattr(agent, "machine_hash", lambda: "ab" * 32)       # token copied to another VM
+    monkeypatch.setattr(agent, "machine_hash", lambda *a, **kw: "ab" * 32)  # token copied to another VM
     monkeypatch.setattr(agent, "collect_logs", lambda *a, **k: ([], [], {"journal": {}, "files": {}, "docker": {}}))
     assert agent.cmd_run(run_args()) == 1
     assert "403" in agent.load_state()["last_error"]

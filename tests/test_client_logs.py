@@ -6,6 +6,7 @@ import stat
 import struct
 import threading
 import http.server
+from datetime import datetime, timezone
 
 import pytest
 
@@ -215,7 +216,7 @@ class FakeDocker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 
 def start_fake_docker(path, containers, logs, requests):
     class H(http.server.BaseHTTPRequestHandler):
-        def log_message(self, *a):
+        def log_message(self, format, *args):
             pass
 
         def address_string(self):
@@ -264,7 +265,7 @@ def test_docker_scans_all_containers(agent, tmp_path):
     sock = str(tmp_path / "d.sock")
     reqs = []
     now = agent.now()
-    ts = lambda dt: __import__("datetime").datetime.utcfromtimestamp(now + dt).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    ts = lambda dt: datetime.fromtimestamp(now + dt, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     cs = [{"id": "a" * 12, "name": "web"}, {"id": "b" * 12, "name": "db", "tty": True},
           {"id": "c" * 12, "name": "jd", "driver": "journald"}, {"id": "d" * 12, "name": "skipme"},
           {"id": "e" * 12, "name": "stopped", "restarts": 3}]
@@ -295,7 +296,7 @@ def test_docker_scans_all_containers(agent, tmp_path):
 def test_docker_custom_rule_all_lines(agent, tmp_path):
     sock = str(tmp_path / "d.sock")
     now = agent.now()
-    ts = __import__("datetime").datetime.utcfromtimestamp(now - 1).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    ts = datetime.fromtimestamp(now - 1, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     srv = start_fake_docker(sock, [{"id": "a" * 12, "name": "billing-api"}],
                             {"a" * 12: frame(1, ts + " order 42 paid\n") + frame(1, ts + " heartbeat\n")}, [])
     custom = [{"name": "bill", "type": "docker", "container": "billing-*", "match": "order", "all": True,
@@ -312,7 +313,7 @@ def test_docker_cursor_skips_seen_lines(agent, tmp_path):
     sock = str(tmp_path / "d.sock")
     now = agent.now()
     t1 = now - 10
-    ts = lambda t: __import__("datetime").datetime.utcfromtimestamp(t).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    ts = lambda t: datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     srv = start_fake_docker(sock, [{"id": "a" * 12, "name": "x"}], {"a" * 12: frame(1, ts(t1) + " ERROR once\n")}, [])
     try:
         api = agent.DockerAPI(sock)
@@ -568,26 +569,45 @@ def test_preflight_validates_options_before_any_code_is_used(agent):
 
 
 def test_machine_hash_is_the_same_as_root_and_as_the_service_user(agent, monkeypatch):
-    """Enrollment runs as root, reports as the unprivileged service user: a root-only identity
-    source (the DMI product UUID is 0400) would bind the token to a value no report carries."""
+    """Enrollment runs as root, reports as the unprivileged service user. A machine-id is readable by
+    both; a root-only source (the DMI product UUID is 0400) is read at enrollment and pinned in the
+    conf, which the service then reads: no report may carry a value other than the enrolled one."""
+    import configparser
     world = {"/etc/machine-id": "", "/var/lib/dbus/machine-id": ""}       # a container: no machine-id
     root_only = {"/sys/class/dmi/id/product_uuid": "dmi-uuid-1", "/sys/class/dmi/id/product_serial": "s-1",
                  "/sys/class/dmi/id/board_serial": "b-1"}
     monkeypatch.setattr(agent, "read_file", lambda p, limit=1 << 20: {**world, **root_only}.get(p, ""))
     as_root = agent.machine_hash()
+    assert len(as_root) == 64
     monkeypatch.setattr(agent, "read_file", lambda p, limit=1 << 20: world.get(p, ""))
-    assert agent.machine_hash() == as_root == ""
+    assert agent.machine_hash() == ""                                     # unpinned: nothing the service can read
+    cp = configparser.ConfigParser()
+    cp["hub"] = {"machine_sha256": as_root}
+    assert agent.machine_hash(cp) == as_root                              # pinned at enrollment: the same value
     world["/etc/machine-id"] = "0123456789abcdef0123456789abcdef"
     h = agent.machine_hash()
     assert len(h) == 64 and h == agent.machine_hash()
 
 
+def test_machine_hash_prefers_the_install_pinned_identity(agent, monkeypatch):
+    """The service user cannot read /sys/.../product_uuid (0400 root): the value pinned in the conf at
+    install time wins; live probes stay the fallback."""
+    import configparser
+    monkeypatch.setattr(agent, "read_file", lambda p, limit=1 << 20: "")  # rien de lisible
+    cp = configparser.ConfigParser()
+    cp["hub"] = {"machine_sha256": "b" * 64}
+    assert agent.machine_hash(cp) == "b" * 64
+    cp["hub"]["machine_sha256"] = "not-hex!"
+    assert agent.machine_hash(cp) == ""                                   # config invalide : lecture live
+    assert agent.machine_hash(None) == ""                                 # pas de conf : comportement d'origine
+
+
 def test_preflight_warns_without_machine_identity(agent, monkeypatch):
     """The preflight lists a missing machine identity as a warning, never a failure."""
-    monkeypatch.setattr(agent, "machine_hash", lambda: "")
+    monkeypatch.setattr(agent, "machine_hash", lambda *a, **kw: "")
     res = agent.preflight(pf_args(hub="https://127.0.0.1:1"), need_root=False)
     assert levels(res, "machine identity") == ["warn"]
-    monkeypatch.setattr(agent, "machine_hash", lambda: "ab" * 32)
+    monkeypatch.setattr(agent, "machine_hash", lambda *a, **kw: "ab" * 32)
     res = agent.preflight(pf_args(hub="https://127.0.0.1:1"), need_root=False)
     assert levels(res, "machine identity") == []
 

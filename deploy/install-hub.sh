@@ -289,8 +289,8 @@ git fetch --quiet --tags
 after=\$(git rev-parse '@{upstream}')
 git merge-base --is-ancestor "\$before" "\$after" || { echo "REFUSING: \$after is not a fast-forward of \$before" >&2; exit 1; }
 if [ "\$before" = "\$after" ] && [ "\$force" = 0 ]; then
-  echo "Already up to date: \$(git log -1 --format='%h %s (%cr)'). Use --force to re-install anyway."
-  exit 0
+echo "Already up to date: \$(git log -1 --format='%h %s (%cr)' \$after). Use --force to re-install anyway."
+exit 0
 fi
 [ "\$before" = "\$after" ] || { echo "New since the last update:"; git log --format='  %h %s' "\$before..\$after"; echo; }
 echo "Resolved revision: \$(git log -1 --format='%H %s (%cr)' "\$after")"

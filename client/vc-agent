@@ -307,10 +307,22 @@ def sanitize(value: str, rx, maxlen: int) -> str:
     return value if rx.match(value) else ""
 
 
-def machine_hash() -> str:
-    # World-readable sources only: enrollment runs as root, reports as the unprivileged service
-    # user, and both must compute the same value (the DMI product UUID is root-only, 0400).
-    mid = read_file("/etc/machine-id", 256).strip() or read_file("/var/lib/dbus/machine-id", 256).strip()
+def machine_hash(cp=None) -> str:
+    # stable identity: the value pinned in the conf at install time (as root) when there is one,
+    # else a live read. /sys/.../product_uuid is 0400 root: the unprivileged service would read ""
+    # and the hub would reject every report of a machine without a machine-id.
+    if cp is not None:
+        try:
+            stored = cp["hub"].get("machine_sha256", "")
+        except (KeyError, configparser.Error):
+            stored = ""
+        if re.fullmatch(r"[0-9a-f]{64}", stored):
+            return stored
+    # stable identity: machine-id (systemd, then dbus), then the DMI product UUID — containers
+    # often have none of these, and then the hub flags the token as not machine-bound
+    mid = (read_file("/etc/machine-id", 256).strip()
+           or read_file("/var/lib/dbus/machine-id", 256).strip()
+           or read_file("/sys/class/dmi/id/product_uuid", 256).strip())
     if not mid:
         return ""
     return hashlib.sha256((mid + "vigicortex").encode()).hexdigest()
@@ -932,6 +944,14 @@ def _dockerd_running() -> str:
     return kind
 
 
+def _unit_active(unit: str) -> bool:
+    try:
+        return subprocess.run(["systemctl", "is-active", "--quiet", unit],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def collection_status(cp, use_journal: bool, jsrc, docker_state: str, docker_detail: str,
                       containers: list, custom: list, red, syslog_paths: list) -> dict:
     """What the agent could read this run, sent with the report: the hub shows it per host and
@@ -1035,7 +1055,7 @@ def build_report(cp, state: dict, want_full: bool = False) -> tuple:
     collection = {}
     events, containers, cursors = collect_logs(cp, state, journal_works, status=collection)
     rep = {
-        "client_version": VERSION, "hostname": hostname(), "machine": machine_hash(),
+        "client_version": VERSION, "hostname": hostname(), "machine": machine_hash(cp),
         "os": collect_os(), "inventory_hash": inv_hash,
         "metrics": collect_metrics(), "disks": collect_disks(),
         "ports": collect_ports() if cp["collect"].get("ports", "on") != "off" else [],
@@ -1717,6 +1737,8 @@ def preflight(args, need_root: bool = True) -> list:
                         "collect container logs with the journald log driver instead")
         elif not os.path.exists(DOCKER_SOCKET):
             add("fail", "--docker-proxy: no standard Docker daemon detected (%s is missing)" % DOCKER_SOCKET)
+        elif os.path.exists(PROXY_SOCKET) and not _unit_active(PROXY_UNIT_NAME):
+            add("fail", "--docker-proxy: %s exists already and the unit is not ours (stale socket?)" % PROXY_SOCKET)
         else:
             add("ok", "--docker-proxy: standard daemon at %s; the read-only collect proxy will serve "
                       "%s to the agent only" % (DOCKER_SOCKET, PROXY_SOCKET))
@@ -1870,6 +1892,12 @@ def cmd_install(args) -> int:
         except OSError as e:
             log("enrolled, but the token could not be saved (%s): revoke this host on the hub and reinstall" % e)
             return 4
+        # the machine identity is resolved HERE, as root; the unprivileged service re-reads the
+        # pinned value and never product_uuid.
+        mh = machine_hash()
+        if mh and cp["hub"].get("machine_sha256", "") != mh:
+            cp["hub"]["machine_sha256"] = mh
+            _write_conf(cp)
     # 4. activate, then prove the whole chain with a first real report from inside the sandbox
     sh(["systemctl", "daemon-reload"], False)
     sh(["systemctl", "enable", "vigicortex-agent.timer"], False)

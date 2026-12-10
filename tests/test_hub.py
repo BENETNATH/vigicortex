@@ -268,6 +268,19 @@ def test_focus_rings_are_visible_and_the_scroll_hint_is_fleet_only(hub):
     """WCAG 2.4.7 / 1.4.11: the focus rings (accent on panels, --side-on in the sidebar) keep
     3:1 against what they sit on, in both themes."""
     css = TestClient(app_admin.create_app(hub)).get("/static/style.css").text
+    # B1 mobile: shrinkable single column, wrapping sidebar, 2-col cards, sticky first column + hint
+    assert "@media(max-width:900px){body{grid-template-columns:minmax(0,1fr)}" in css
+    assert re.search(r"\.side\{[^}]*min-width:0[^}]*flex-wrap:wrap", css)
+    assert ".cards{grid-template-columns:repeat(2,1fr);gap:.6rem}" in css
+    assert ".tablewrap.fleet th:first-child,.tablewrap.fleet td:first-child{position:sticky;left:0;background:var(--panel);z-index:2" in css
+    assert ".scroll-hint{display:none}" in css
+    assert re.search(r"\.tablewrap\.fleet \.scroll-hint\{display:block", css)
+    # B2: focus-visible ring on every interactive element, light variant inside the sidebar
+    assert ("a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible"
+            "{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}") in css
+    assert ".side a:focus-visible,.side button:focus-visible{outline-color:var(--side-on)}" in css
+    assert "input:focus,select:focus,textarea:focus{border-color:var(--accent)}" in css  # merged: no invisible outline
+    # rings pass >= 3:1 against what they sit on, both themes (WCAG 2.4.7 / 1.4.11)
     sides = re.findall(r"--side:([^;]+);", css)
     side_on = re.findall(r"--side-on:([^;]+);", css)
     accents = re.findall(r"--accent:([^;]+);", css)
@@ -391,6 +404,20 @@ def test_container_restart_loop_is_a_finding(hub):
     assert any("api" in t and "unstable" in t for t in titles) and not any("ok unstable" in t for t in titles)
 
 
+def test_fleet_subtitle_shows_utc_digest_time(hub):
+    """The next-digest label is told by the UTC clock and says so (it used to be compared to the hub's local clock)."""
+    enroll(hub, "vm1", bash("4.2-1"))
+    page = TestClient(app_admin.create_app(hub)).get("/", headers=basic()).text
+    assert re.search(r"next digest (today|tomorrow) \d{2}:00 UTC", page)
+
+
+def test_action_needed_card_is_neutral_when_empty(hub):
+    """The « Action needed » card is neutral (ok), not red, when nothing is open."""
+    page = TestClient(app_admin.create_app(hub)).get("/", headers=basic()).text
+    assert "Nothing needs action." in page
+    assert 'class="card ok" href="#action-needed"' in page
+
+
 def test_healthz_obeys_ingest_allowlist(tmp_path, monkeypatch):
     monkeypatch.setenv("VC_DATA_DIR", str(tmp_path / "d"))
     monkeypatch.setenv("VC_ALLOW_INSECURE_HTTP", "1")
@@ -412,6 +439,10 @@ def test_healthz_and_dist_are_rate_limited(hub):
     assert r.status_code == 429 and r.headers["retry-after"] == "60"
     assert c.get("/dist/vc-agent").status_code == 429                         # same limiter, file not even read
     assert c.get("/dist/nope").status_code == 429
+    # Bearer requests have their OWN bucket: an exhausted public IP bucket (healthz/dist)
+    # never blocks valid agents.
+    r = c.post("/api/v1/report", json={}, headers={"Authorization": "Bearer not-a-token"})
+    assert r.status_code == 401                   # évaluée (unauthorized), pas 429
 
 
 def enroll_plain(s, name, machine):
@@ -468,9 +499,10 @@ def test_machine_identity_learned_later_clears_the_finding(hub):
 
 
 def test_ntfy_errors_are_explained(settings):
+    import email.message
     import urllib.error
     from vigicortex import notify
-    e = urllib.error.HTTPError("https://ntfy.sh/x", 401, "Unauthorized", {}, None)
+    e = urllib.error.HTTPError("https://ntfy.sh/x", 401, "Unauthorized", email.message.Message(), None)
     msg = notify.explain_error(e, "ntfy")
     assert "HTTP 401" in msg and "leave VC_NTFY_TOKEN empty" in msg and "cannot reach" not in msg
     assert "cannot reach" in notify.explain_error(urllib.error.URLError("Name or service not known"), "ntfy")

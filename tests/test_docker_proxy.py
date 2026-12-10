@@ -33,7 +33,7 @@ class FakeDocker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 def start_fake_docker(path, bodies, requests):
     """A minimal daemon stand-in: bodies maps an exact path to response bytes; anything else 404s."""
     class H(http.server.BaseHTTPRequestHandler):
-        def log_message(self, *a):
+        def log_message(self, format, *args):
             pass
 
         def address_string(self):
@@ -90,7 +90,11 @@ def docker_proxy(agent):
         threading.Thread(target=lambda: proxy.serve_forever(0.05), daemon=True).start()
 
         class Stack:
-            pass
+            mod: object
+            url: str
+            bodies: dict
+            requests: list
+            proxy: object
         s = Stack()
         s.mod, s.url = mod, listen
         s.bodies, s.requests, s.proxy = bodies, requests, proxy
@@ -290,6 +294,19 @@ def test_preflight_refuses_the_proxy_on_rootless_docker(agent, tmp_path, monkeyp
 
 def test_preflight_accepts_the_proxy_on_a_standard_daemon(agent, tmp_path, monkeypatch):
     standard_daemon(agent, tmp_path, monkeypatch)
+    res = agent.preflight(pf_args(hub="https://127.0.0.1:1", docker_proxy=True), need_root=False)
+    assert levels(res, "collect proxy") == ["ok"]
+
+
+def test_preflight_fails_when_a_stale_proxy_socket_is_not_ours(agent, tmp_path, monkeypatch):
+    standard_daemon(agent, tmp_path, monkeypatch)
+    sock = str(tmp_path / "proxy.sock")                                    # the socket already exists…
+    open(sock, "w").write("")
+    monkeypatch.setattr(agent, "PROXY_SOCKET", sock)
+    monkeypatch.setattr(agent, "_unit_active", lambda u: False)            # …and the unit is NOT active: stale
+    res = agent.preflight(pf_args(hub="https://127.0.0.1:1", docker_proxy=True), need_root=False)
+    assert levels(res, "stale socket") == ["fail"]
+    monkeypatch.setattr(agent, "_unit_active", lambda u: True)             # our own proxy already uses it
     res = agent.preflight(pf_args(hub="https://127.0.0.1:1", docker_proxy=True), need_root=False)
     assert levels(res, "collect proxy") == ["ok"]
 
