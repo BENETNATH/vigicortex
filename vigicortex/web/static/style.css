@@ -37,7 +37,7 @@ code,pre,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
 .side .me a,.side .me button{color:var(--side-fg);background:none;border:0;padding:0;font:inherit;cursor:pointer;margin-right:.8rem}
 .side .me a:hover,.side .me button:hover{color:var(--side-on);text-decoration:underline}
 
-main{padding:1.4rem 2rem 3rem;max-width:1320px;width:100%}
+main{padding:1.4rem 2rem 3rem;max-width:1600px;width:100%}
 footer{grid-column:2;color:var(--faint);font-size:12px;padding:0 2rem 2rem}
 @media(max-width:900px){body{grid-template-columns:minmax(0,1fr)}
   .side{position:static;height:auto;min-width:0;flex-direction:row;flex-wrap:wrap;align-items:center;gap:.15rem;padding:.6rem .6rem}

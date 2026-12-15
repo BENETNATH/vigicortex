@@ -25,7 +25,7 @@ def enroll(conn, code: str, hostname: str, machine: str, client_version: str,
     if row is None or row["used_at"] is not None or row["expires_at"] < now:
         raise IngestError(403, "invalid or expired enrollment code")
     # the code is bound to the name typed when it was created: short name, case-insensitive
-    if row["label"] and row["label"].split(".")[0].lower() != (hostname or "").lower():
+    if row["label"] and row["label"].split(".")[0].lower() != (hostname or "").split(".")[0].lower():
         raise IngestError(403, f"this enrollment code is for host '{row['label']}' but this machine is named "
                                f"'{hostname}' (hostname -s): create a code for '{hostname}' (the code was not used)")
     if conn.execute("SELECT 1 FROM hosts WHERE name=? AND status='active'", (hostname,)).fetchone():

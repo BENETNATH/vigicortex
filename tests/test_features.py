@@ -88,3 +88,25 @@ def test_silent_host_is_reported_then_resolved(monkeypatch, tmp_path):
     with dbm.session(s.db_path) as c:
         analysis.stale_hosts(c, 45, time.time())
     assert "host:silent" not in open_findings(s, "quiet")
+
+
+def test_enrollment_code_matches_short_names_on_both_sides(monkeypatch, tmp_path):
+    # the agent sends `hostname -s`, but a client that sends a full name must not be refused
+    # with "code for web1.example.org, machine named web1.example.org"
+    s = hub(monkeypatch, tmp_path)
+    ing = TestClient(app_ingest.create_app(s))
+    for i, (label, sent, ok) in enumerate((("web1.example.org", "web1", True), ("web2", "web2.example.org", True),
+                                           ("web3.example.org", "web3.example.org", True), ("web4", "db4", False))):
+        code = security.new_enroll_code()
+        with dbm.session(s.db_path) as c:
+            c.execute("INSERT INTO enroll_codes(code_hash, label, created_at, expires_at) VALUES(?,?,?,?)",
+                      (security.hash_secret(security.normalize_code(code)), label, time.time(), time.time() + 600))
+        r = ing.post("/api/v1/enroll", json={"code": code, "hostname": sent, "machine": f"{i + 5}" * 64})
+        assert (r.status_code == 200) is ok, (label, sent, r.text)
+
+
+def test_fleet_table_shortens_the_os_name():
+    from vigicortex.app_admin import _short_os
+    assert _short_os("Debian GNU/Linux 12 (bookworm)") == "Debian 12 (bookworm)"
+    assert _short_os("Ubuntu 24.04.1 LTS") == "Ubuntu 24.04.1 LTS"
+    assert _short_os("") == ""

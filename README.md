@@ -11,6 +11,8 @@ attacks in the logs, and tells you about it.
 The hub is one Python process with SQLite. The agent is a single Python file with no
 dependencies.
 
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/fleet-dark.png"><img src="docs/img/fleet.png" alt="Fleet overview: eight demo machines with their findings, pending updates and health"></picture>
+
 ## Why it exists
 
 VigiCortex was built for a lab network: a dozen VMs on an internal network, not enough RAM or
@@ -38,6 +40,14 @@ is on every machine. It is not trying to be a SIEM.
 - **Portal, CLI and API.** Accounts with roles and two-factor authentication, `vcctl` with JSON
   output, and a REST API with scoped tokens that an AI agent can use. An agent can add notes and
   summaries; it cannot change, delay beyond a short grace period, or silence an alert.
+
+### Screenshots
+
+All screenshots come from a demo fleet with made-up names and documentation addresses.
+
+| Findings inbox | One machine | Who is exposed? |
+|---|---|---|
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/findings-dark.png"><img src="docs/img/findings.png" alt="Findings inbox"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/host-dark.png"><img src="docs/img/host.png" alt="Host page"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/exposure-dark.png"><img src="docs/img/exposure.png" alt="CVE search"></picture> |
 
 ## How it works
 
