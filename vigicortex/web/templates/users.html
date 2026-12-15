@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Accounts · VigiCortex{% endblock %}
+{% block body %}
+<div class="head"><div><h1>Accounts</h1><div class="sub">Who may open this portal{% if require_2fa %} · two-factor authentication is <strong>required</strong>{% else %} · two-factor authentication is optional (<code>VC_REQUIRE_2FA=1</code> makes it required){% endif %}</div></div></div>
+<div class="grid3">
+  <div class="panel"><strong>viewer</strong><br><span class="faint">sees everything, changes nothing</span></div>
+  <div class="panel"><strong>operator</strong><br><span class="faint">+ acknowledges, mutes and resolves findings, adds notes, adds hosts, manages watches</span></div>
+  <div class="panel"><strong>admin</strong><br><span class="faint">+ accounts, API tokens, host revocation</span></div>
+</div>
+<h2>Accounts</h2>
+<div class="tablewrap"><table><thead><tr><th>User</th><th>Role</th><th>State</th><th>Two-factor</th><th>Last sign-in</th><th>Open sessions</th><th></th></tr></thead><tbody>
+{% for u in users %}<tr>
+<td><strong>{{ u.username }}</strong>{% if u.username|lower == me.label|lower %} <span class="faint">(you)</span>{% endif %}</td>
+<td><select data-role-of="{{ u.username }}" aria-label="role">{% for r in ['viewer','operator','admin'] %}<option {{ 'selected' if r == u.role }}>{{ r }}</option>{% endfor %}</select></td>
+<td>{% if u.disabled %}<span class="badge bad">disabled</span>{% else %}<span class="badge ok">active</span>{% endif %}</td>
+<td>{% if u.mfa == 'totp' %}<span class="badge ok">app</span>{% elif u.mfa == 'email' %}<span class="badge ok">e-mail</span>{% else %}<span class="badge {{ 'bad' if require_2fa else 'warn' }}">off</span>{% endif %}</td>
+<td>{{ u.last_login|ago }}</td><td class="num">{{ u.sessions }}</td>
+<td class="nowrap">
+  {% if u.disabled %}<button class="small" data-patch="/api/v1/users/{{ u.username }}" data-body='{"disabled":false}' data-done="Enabled">Enable</button>
+  {% else %}<button class="small" data-patch="/api/v1/users/{{ u.username }}" data-body='{"disabled":true}' data-confirm="Disable {{ u.username }}? Their sessions end now." data-done="Disabled">Disable</button>{% endif %}
+  <button class="small" data-reset="{{ u.username }}">Reset password</button>
+  {% if u.mfa %}<button class="small" data-patch="/api/v1/users/{{ u.username }}" data-body='{"reset_2fa":true}' data-confirm="Reset two-factor authentication of {{ u.username }}? (lost phone or mailbox) They sign in with their password only, then set it up again." data-done="2FA reset">Reset 2FA</button>{% endif %}
+  {% if u.username|lower != me.label|lower %}<button class="small danger" data-delete="/api/v1/users/{{ u.username }}" data-confirm="Delete the account {{ u.username }}?" data-done="Deleted">Delete</button>{% endif %}
+</td></tr>
+<tr class="hidden" data-reset-row="{{ u.username }}"><td colspan="7">
+  <form class="row" data-user-password="/api/v1/users/{{ u.username }}/password">
+    <input name="password" type="password" placeholder="new password (12+)" minlength="12" required autocomplete="new-password">
+    <input name="password2" type="password" placeholder="again" minlength="12" required autocomplete="new-password">
+    <button class="primary">Set password</button>
+  </form></td></tr>
+{% endfor %}
+</tbody></table></div>
+
+<h2>New account</h2>
+<div class="panel">
+<form data-user-new class="row">
+  <input name="username" placeholder="user name" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._@\-]*" autocomplete="off">
+  <select name="role"><option>viewer</option><option selected>operator</option><option>admin</option></select>
+  <input name="password" type="password" placeholder="password (12+)" minlength="12" required autocomplete="new-password">
+  <input name="password2" type="password" placeholder="again" minlength="12" required autocomplete="new-password">
+  <button class="primary">Create</button>
+</form>
+<p class="faint">Give the password to the person over a separate channel; they can change it in “My account”. Lost admin access: <code>sudo vigicortex-hub user passwd &lt;name&gt;</code> on the hub.</p>
+</div>
+{% endblock %}

@@ -1,0 +1,141 @@
+<?xml version="1.0"?>
+<oval_definitions xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5">
+  <definitions>
+    <definition id="oval:t:def:and" class="patch" version="1">
+      <metadata><title>and</title>
+        <reference source="CVE" ref_id="CVE-AND-1"/></metadata>
+      <criteria operator="AND">
+        <criterion test_ref="oval:t:tst:negA" negate="true"
+                   comment="not (version &lt; fix)"/>
+        <criterion test_ref="oval:t:tst:vA" comment="version &lt; fixA"/>
+      </criteria>
+    </definition>
+    <definition id="oval:t:def:or" class="patch" version="1">
+      <metadata><title>or</title>
+        <reference source="CVE" ref_id="CVE-OR-1"/></metadata>
+      <criteria operator="OR">
+        <criterion test_ref="oval:t:tst:vB1"/>
+        <criterion test_ref="oval:t:tst:vB2"/>
+      </criteria>
+    </definition>
+    <definition id="oval:t:def:negor" class="patch" version="1">
+      <metadata><title>negor</title>
+        <reference source="CVE" ref_id="CVE-NEG-1"/></metadata>
+      <criteria operator="AND">
+        <criteria negate="true" operator="OR">
+          <criterion test_ref="oval:t:tst:vC1"/>
+          <criterion test_ref="oval:t:tst:vC2"/>
+        </criteria>
+        <criterion test_ref="oval:t:tst:vC3"/>
+      </criteria>
+    </definition>
+    <definition id="oval:t:def:ubu" class="patch" version="1">
+      <metadata><title>ubuntu pattern</title>
+        <reference source="CVE" ref_id="CVE-UBU-1"/></metadata>
+      <criteria operator="AND">
+        <criterion test_ref="oval:t:tst:nopres" negate="true"
+                   comment="package not installed"/>
+        <criterion test_ref="oval:t:tst:vD" comment="version &lt; fix"/>
+      </criteria>
+    </definition>
+    <definition id="oval:t:def:noroot" class="patch" version="1">
+      <metadata><title>no root criteria</title>
+        <reference source="CVE" ref_id="CVE-NOCT-1"/></metadata>
+      <platforms><platform><criteria><criterion test_ref="oval:t:tst:vE"/></criteria></platform></platforms>
+    </definition>
+  </definitions>
+  <tests>
+    <dpkginfo_test xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                   id="oval:t:tst:negA" version="1">
+      <object object_ref="oval:t:obj:negA"/><state state_ref="oval:t:ste:negA"/></dpkginfo_test>
+    <dpkginfo_test xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                   id="oval:t:tst:vA" version="1">
+      <object object_ref="oval:t:obj:a"/><state state_ref="oval:t:ste:a"/></dpkginfo_test>
+    <dpkginfo_test xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                   id="oval:t:tst:vB1" version="1">
+      <object object_ref="oval:t:obj:b1"/><state state_ref="oval:t:ste:b1"/></dpkginfo_test>
+    <dpkginfo_test xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                   id="oval:t:tst:vB2" version="1">
+      <object object_ref="oval:t:obj:b2"/><state state_ref="oval:t:ste:b2"/></dpkginfo_test>
+    <dpkginfo_test xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                   id="oval:t:tst:vC1" version="1">
+      <object object_ref="oval:t:obj:c1"/><state state_ref="oval:t:ste:c1"/></dpkginfo_test>
+    <dpkginfo_test xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                   id="oval:t:tst:vC2" version="1">
+      <object object_ref="oval:t:obj:c2"/><state state_ref="oval:t:ste:c2"/></dpkginfo_test>
+    <dpkginfo_test xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                   id="oval:t:tst:vC3" version="1">
+      <object object_ref="oval:t:obj:c3"/><state state_ref="oval:t:ste:c3"/></dpkginfo_test>
+    <dpkginfo_test xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                   id="oval:t:tst:nopres" version="1">
+      <object object_ref="oval:t:obj:nopres"/></dpkginfo_test>
+    <dpkginfo_test xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                   id="oval:t:tst:vD" version="1">
+      <object object_ref="oval:t:obj:d"/><state state_ref="oval:t:ste:d"/></dpkginfo_test>
+    <dpkginfo_test xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                   id="oval:t:tst:vE" version="1">
+      <object object_ref="oval:t:obj:e"/><state state_ref="oval:t:ste:e"/></dpkginfo_test>
+  </tests>
+  <objects>
+    <dpkginfo_object xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                     id="oval:t:obj:negA" version="1"><name var_ref="oval:t:var:ga"/></dpkginfo_object>
+    <dpkginfo_object xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                     id="oval:t:obj:a" version="1"><name var_ref="oval:t:var:a"/></dpkginfo_object>
+    <dpkginfo_object xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                     id="oval:t:obj:b1" version="1"><name var_ref="oval:t:var:b1"/></dpkginfo_object>
+    <dpkginfo_object xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                     id="oval:t:obj:b2" version="1"><name var_ref="oval:t:var:b2"/></dpkginfo_object>
+    <dpkginfo_object xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                     id="oval:t:obj:c1" version="1"><name var_ref="oval:t:var:c1"/></dpkginfo_object>
+    <dpkginfo_object xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                     id="oval:t:obj:c2" version="1"><name var_ref="oval:t:var:c2"/></dpkginfo_object>
+    <dpkginfo_object xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                     id="oval:t:obj:c3" version="1"><name var_ref="oval:t:var:c3"/></dpkginfo_object>
+    <dpkginfo_object xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                     id="oval:t:obj:nopres" version="1"><name>nopres</name></dpkginfo_object>
+    <dpkginfo_object xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                     id="oval:t:obj:d" version="1"><name var_ref="oval:t:var:d"/></dpkginfo_object>
+    <dpkginfo_object xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                     id="oval:t:obj:e" version="1"><name var_ref="oval:t:var:e"/></dpkginfo_object>
+  </objects>
+  <states>
+    <dpkginfo_state xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                    id="oval:t:ste:negA" version="1">
+      <evr datatype="debian_evr_string" operation="less than">9.9.9</evr></dpkginfo_state>
+    <dpkginfo_state xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                    id="oval:t:ste:a" version="1">
+      <evr datatype="debian_evr_string" operation="less than">1.0.0</evr></dpkginfo_state>
+    <dpkginfo_state xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                    id="oval:t:ste:b1" version="1">
+      <evr datatype="debian_evr_string" operation="less than">2.0.0</evr></dpkginfo_state>
+    <dpkginfo_state xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                    id="oval:t:ste:b2" version="1">
+      <evr datatype="debian_evr_string" operation="less than">3.0.0</evr></dpkginfo_state>
+    <dpkginfo_state xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                    id="oval:t:ste:c1" version="1">
+      <evr datatype="debian_evr_string" operation="less than">4.0.0</evr></dpkginfo_state>
+    <dpkginfo_state xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                    id="oval:t:ste:c2" version="1">
+      <evr datatype="debian_evr_string" operation="less than">5.0.0</evr></dpkginfo_state>
+    <dpkginfo_state xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                    id="oval:t:ste:c3" version="1">
+      <evr datatype="debian_evr_string" operation="less than">6.0.0</evr></dpkginfo_state>
+    <dpkginfo_state xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                    id="oval:t:ste:d" version="1">
+      <evr datatype="debian_evr_string" operation="less than">7.0.0</evr></dpkginfo_state>
+    <dpkginfo_state xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux"
+                    id="oval:t:ste:e" version="1">
+      <evr datatype="debian_evr_string" operation="less than">8.0.0</evr></dpkginfo_state>
+  </states>
+  <variables>
+    <constant_variable id="oval:t:var:ga" datatype="string"><value>ghost-a</value></constant_variable>
+    <constant_variable id="oval:t:var:a" datatype="string"><value>real-a</value></constant_variable>
+    <constant_variable id="oval:t:var:b1" datatype="string"><value>pkg-b1</value></constant_variable>
+    <constant_variable id="oval:t:var:b2" datatype="string"><value>pkg-b2</value></constant_variable>
+    <constant_variable id="oval:t:var:c1" datatype="string"><value>pkg-c1</value></constant_variable>
+    <constant_variable id="oval:t:var:c2" datatype="string"><value>pkg-c2</value></constant_variable>
+    <constant_variable id="oval:t:var:c3" datatype="string"><value>pkg-c3</value></constant_variable>
+    <constant_variable id="oval:t:var:d" datatype="string"><value>pkg-d</value></constant_variable>
+    <constant_variable id="oval:t:var:e" datatype="string"><value>pkg-e</value></constant_variable>
+  </variables>
+</oval_definitions>

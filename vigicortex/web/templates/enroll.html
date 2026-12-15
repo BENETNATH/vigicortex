@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Add a host · VigiCortex{% endblock %}
+{% block body %}
+<div class="head"><div><h1>Add a host</h1><div class="sub">One command to paste in an SSH session on the machine. The hub never connects to your machines.</div></div></div>
+
+{% if not dist.ingest_url %}
+<div class="notice warn"><strong>VC_INGEST_URL is not set</strong> in <code>/etc/vigicortex-hub/hub.env</code>: the address the machines use to reach the hub (e.g. <code>https://192.0.2.10:8780</code>). Re-running <code>install-hub.sh</code> sets it; then restart the hub.</div>
+{% elif not dist.agent_sha256 %}
+<div class="notice warn"><strong>The agent is not published by the hub yet</strong>. Re-run <code>sudo deploy/install-hub.sh …</code> from your checkout: it publishes the agent and the CA.</div>
+{% else %}
+<div class="grid2">
+<div class="panel">
+<form data-enroll class="stack">
+  <label for="label">Host name <span class="faint">(exactly what <code>hostname -s</code> prints on that machine: the code only works there)</span></label>
+  <input id="label" name="label" required maxlength="63" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" placeholder="web-01">
+  <label for="ttl">Code valid for</label>
+  <select id="ttl" name="ttl_minutes"><option value="15">15 minutes</option><option value="60">1 hour</option><option value="1440">24 hours</option></select>
+  <div><button class="primary">Create the install command</button></div>
+</form>
+</div>
+<div class="panel">
+<p><strong>What the command does, on the machine:</strong></p>
+<ol>
+<li>downloads the hub CA and checks its fingerprint, then downloads the agent over TLS and checks its fingerprint;</li>
+<li>runs the agent's preflight (disk space on every partition, Python, systemd, hub reachable, clock): if anything is wrong, it stops and changes nothing;</li>
+<li>installs the agent as an unprivileged service, enrolls with the one-time code and checks that the hub accepted the first report.</li>
+</ol>
+<p class="faint">Needs only <code>python3</code> (3.8+), already present on Debian and Ubuntu. Many machines at once: <code>client/vc-deploy install --hosts-file hosts.txt --ask-pass</code> on the hub.</p>
+</div>
+</div>
+
+<div id="cmd-box" class="hidden">
+<h2>Paste this in an SSH session ON that machine <small>(not on the hub) · the code works once and expires <span id="cmd-expiry"></span></small></h2>
+<pre class="cmd"><button data-copy="cmd">Copy</button><code id="cmd"></code></pre>
+</div>
+<pre class="hidden" id="cmd-template">{% if dist.ca_sha256 %}d=$(mktemp -d) && cd "$d" && python3 -c 'import hashlib,ssl,sys,urllib.request as r
+U="{{ dist.ingest_url }}"; c=ssl.create_default_context(); c.check_hostname=False; c.verify_mode=ssl.CERT_NONE
+a=r.urlopen(U+"/dist/ca.pem",context=c,timeout=30).read()
+hashlib.sha256(a).hexdigest()=="{{ dist.ca_sha256 }}" or sys.exit("hub CA: wrong fingerprint, stopped")
+open("ca.pem","wb").write(a)
+b=r.urlopen(U+"/dist/vc-agent",context=ssl.create_default_context(cafile="ca.pem"),timeout=60).read()
+hashlib.sha256(b).hexdigest()=="{{ dist.agent_sha256 }}" or sys.exit("agent: wrong fingerprint, stopped")
+open("vc-agent","wb").write(b)' && (umask 077; printf '%s\n' '@CODE@' > code) && sudo python3 vc-agent install --hub {{ dist.ingest_url }} --ca-file ca.pem --code-file code; cd / && rm -rf "$d"{% else %}d=$(mktemp -d) && cd "$d" && python3 -c 'import hashlib,ssl,sys,urllib.request as r
+b=r.urlopen("{{ dist.ingest_url }}/dist/vc-agent",context=ssl.create_default_context(),timeout=60).read()
+hashlib.sha256(b).hexdigest()=="{{ dist.agent_sha256 }}" or sys.exit("agent: wrong fingerprint, stopped")
+open("vc-agent","wb").write(b)' && (umask 077; printf '%s\n' '@CODE@' > code) && sudo python3 vc-agent install --hub {{ dist.ingest_url }} --code-file code; cd / && rm -rf "$d"{% endif %}</pre>
+{% endif %}
+
+{% if recent %}
+<h2>Recent enrollment codes <small>only a hash is stored</small></h2>
+<div class="tablewrap"><table><thead><tr><th>Host</th><th>Created</th><th>State</th></tr></thead><tbody>
+{% for r in recent %}<tr><td>{{ r.label or '(any)' }}</td><td>{{ r.created_at|ts }}</td>
+<td>{% if r.used_at %}<span class="badge ok">used {{ r.used_at|ago }}</span>{% elif r.expires_at < now %}<span class="badge">expired</span>{% else %}<span class="badge info">waiting</span>{% endif %}</td></tr>{% endfor %}
+</tbody></table></div>
+{% endif %}
+{% endblock %}

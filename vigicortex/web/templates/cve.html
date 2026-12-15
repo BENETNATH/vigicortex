@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Who is exposed? · VigiCortex{% endblock %}
+{% block body %}
+<div class="head"><div><h1>Who is exposed?</h1><div class="sub">Answered from the inventories the machines sent: no connection to any machine</div></div></div>
+<form method="get" class="big">
+  <input name="q" value="{{ q }}" placeholder="CVE-2025-12345   or   openssl   or   openssl&lt;3.0.11" maxlength="128" autofocus>
+  <button class="primary">Search the fleet</button>
+</form>
+{% if error %}<div class="notice warn">{{ error }}</div>{% endif %}
+{% if result and result.cve %}
+  {% if not result.known %}<div class="notice warn"><strong>{{ result.cve }} is not in the loaded feeds yet.</strong> Debian and Ubuntu may not have published it. Search the package instead (e.g. <code>openssl&lt;3.0.11</code>) or add a watch below.</div>{% endif %}
+  <div class="cards">{% for k, v in result.counts.items() %}<div class="card"><div class="k">{{ k }}</div><div class="v st-{{ k }}">{{ v }}</div></div>{% endfor %}</div>
+  <div class="tablewrap"><table><thead><tr><th>Host</th><th>State</th><th>Package</th><th>Installed</th><th>Fixed in</th><th>Severity</th></tr></thead><tbody>
+  {% for h in result.hosts %}<tr><td><a href="/hosts/{{ h.host }}">{{ h.host }}</a></td><td><span class="st-{{ h.state }}">{{ h.state }}</span></td>
+  <td>{{ h.package or '-' }}</td><td class="mono">{{ h.installed or '-' }}</td><td class="mono">{{ h.fixed or '-' }}</td><td>{% if h.severity %}<span class="sev sev-{{ h.severity }}">{{ h.severity }}</span>{% else %}-{% endif %}</td></tr>{% endfor %}
+  </tbody></table></div>
+{% elif result and result.package_query %}
+  {% set pq = result.package_query %}
+  <h2>{{ pq.matching|length }} of {{ pq.hosts_checked }} host(s) match <code>{{ pq.target }}</code></h2>
+  <div class="tablewrap"><table><thead><tr><th>Host</th><th>Package</th><th>Version</th><th>Matches</th></tr></thead><tbody>
+  {% for d in pq.details %}<tr><td><a href="/hosts/{{ d.host }}">{{ d.host }}</a></td><td>{{ d.package }}</td><td class="mono">{{ d.version }}</td><td>{% if d.matches %}<span class="badge warn">yes</span>{% else %}<span class="faint">no</span>{% endif %}</td></tr>{% endfor %}
+  </tbody></table></div>
+{% endif %}
+
+<h2>Standing queries <small>re-run every cycle; they open and close findings by themselves</small></h2>
+<div class="tablewrap"><table><thead><tr><th>Name</th><th>Kind</th><th>Target</th><th>Severity</th><th>Last run</th>{% if me and me.can('operate') %}<th></th>{% endif %}</tr></thead><tbody>
+{% for w in watches %}<tr><td>{{ w.name }}</td><td>{{ w.kind }}</td><td><code>{{ w.target }}</code></td><td><span class="sev sev-{{ w.severity }}">{{ w.severity }}</span></td><td>{{ w.last_run|ago }}</td>
+{% if me and me.can('operate') %}<td><button class="small danger" data-delete="/api/v1/watches/{{ w.id }}" data-confirm="Delete this standing query?" data-done="Deleted">Delete</button></td>{% endif %}</tr>
+{% else %}<tr><td colspan="6" class="empty">None yet.</td></tr>{% endfor %}
+</tbody></table></div>
+{% if me and me.can('operate') %}
+<div class="panel"><form class="row" data-json-post="/api/v1/watches" data-done="Standing query added">
+  <input name="name" placeholder="name" maxlength="80" required>
+  <select name="kind"><option value="cve">CVE</option><option value="package">package</option></select>
+  <input name="target" placeholder="CVE-… or openssl&lt;3.0.11" maxlength="128" required class="grow">
+  <select name="severity"><option>high</option><option>critical</option><option>medium</option><option>low</option></select>
+  <button class="primary">Add</button>
+</form></div>
+{% endif %}
+{% endblock %}

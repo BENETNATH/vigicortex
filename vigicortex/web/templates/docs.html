@@ -1,0 +1,211 @@
+{% extends "base.html" %}
+{% block title %}Documentation · VigiCortex{% endblock %}
+{% block body %}
+<div class="head"><div><h1>Documentation</h1><div class="sub">How VigiCortex works, what to run, and where things are. Commands marked <code>hub</code> run on the hub, <code>client</code> on a monitored machine.</div></div></div>
+
+<nav class="toc panel">
+  <a href="#how">How it works</a>
+  <a href="#tasks">Everyday tasks</a>
+  <a href="#collect">Log collection</a>
+  <a href="#findings">Findings</a>
+  <a href="#commands">Commands</a>
+  <a href="#paths">Where things are</a>
+  <a href="#settings">Settings</a>
+  {% if this_hub %}<a href="#this-hub">This hub</a>{% endif %}
+  <a href="#security">Security model</a>
+</nav>
+
+<section class="doc" id="how">
+<h2>How it works</h2>
+<ol>
+  <li>Each machine runs a small <strong>agent</strong> (one Python file, unprivileged service). Every 15 minutes it <strong>pushes</strong> one report to the hub: installed packages, disks, memory, ports, containers, and log lines <em>reduced to patterns</em> (never raw logs).</li>
+  <li>The <strong>hub</strong> downloads the Debian Security Tracker and Ubuntu OVAL feeds, compares each machine's exact package versions, and evaluates the log patterns against detection rules.</li>
+  <li>Everything that needs attention becomes a <strong>finding</strong>. New high and critical findings are notified (ntfy, e-mail, Matrix, webhook) — after an optional short delay that lets your AI agent send its analysis first.</li>
+  <li>The hub <strong>never connects to the machines</strong>: it only answers their reports. Installing and upgrading agents is done by you, over SSH, with <code>vc-deploy</code> or the command given by <a href="/enroll">Add a host</a>.</li>
+</ol>
+</section>
+
+<section class="doc" id="tasks">
+<h2>Everyday tasks</h2>
+
+<h3>Add a machine</h3>
+<ul>
+  <li><strong>One machine:</strong> portal → <a href="/enroll">Add a host</a>, type its name (<code>hostname -s</code>), paste the command in an SSH session on it. It checks fingerprints, runs the preflight, installs, enrolls and waits for the first report.</li>
+  <li><strong>Several machines</strong> <code>hub</code>: list them in a file (one <code>[user@]host</code> per line), then
+<pre>client/vc-deploy preflight --hosts-file hosts.txt --ask-pass    # checks only, changes nothing
+client/vc-deploy install   --hosts-file hosts.txt --ask-pass</pre>
+  Options: <code>--log name:type:value</code> custom log source, <code>--accept-new-host-keys</code> for machines never connected to.</li>
+</ul>
+
+<h3>Update</h3>
+<pre>sudo vigicortex-update                          # hub: pull, show what changed, re-install with the same options
+client/vc-deploy upgrade --ask-pass             # agents: every host enrolled in the hub (from the checkout on the hub)</pre>
+<p>With no host given, <code>vc-deploy upgrade|check|status|run</code> target every enrolled host. A hosts file is only needed to install new machines.</p>
+
+<h3>See a machine's logs, check its sources</h3>
+<p>Host page → <em>open the logs of this machine</em>: every source with the lines the agent <strong>read</strong> in its last report (a quiet but working source still shows there; a container that never appears is not collected), then the events it sent, filterable by source, level, period and text.</p>
+
+<h3>Add a log source</h3>
+<p>Logs page of the machine → <em>Add a log source</em> writes the commands (the filter field has examples). On the machine: <code>sudo vc-agent logs add --spec 'myapp:file:/var/log/myapp/*.log'</code> then <code>sudo vc-agent logs test myapp</code>. From the hub, on one or many machines: <code>client/vc-deploy logs HOST… --ask-pass --log 'myapp:file:/var/log/myapp/*.log[:regex]'</code> (<code>--remove-log NAME</code>; no option: list). Types: <code>file</code> (path, wildcards allowed), <code>journal</code> (<code>unit=x.service</code> or <code>identifier=x</code>), <code>docker</code> (container name pattern). The agent warns if it cannot read the files. The hub never changes what an agent reads.</p>
+
+<h3>Remove a machine</h3>
+<ol>
+  <li><code>client/vc-deploy uninstall HOST --ask-pass</code> (or <code>sudo vc-agent uninstall</code> on it) removes the agent completely.</li>
+  <li>Portal → the host page → <strong>Revoke host</strong> (admin): its token stops working immediately.</li>
+</ol>
+
+<h3>Who is exposed to a vulnerability?</h3>
+<p><a href="/cve">Who is exposed?</a> answers from the last inventories: <code>CVE-2025-12345</code>, <code>openssl</code>, <code>openssl&lt;3.0.11</code>. Add a <em>standing query</em> to be alerted as soon as a host matches, now or later.</p>
+
+<h3>Accounts and two-factor authentication</h3>
+<ul>
+  <li>Roles: <strong>viewer</strong> (reads), <strong>operator</strong> (+ acknowledges, resolves, notes, adds hosts), <strong>admin</strong> (+ accounts, API tokens, revocation). Admins manage them in <a href="/admin/users">Accounts</a>.</li>
+  <li>Each user turns on 2FA in <a href="/account">My account</a>: authenticator app or e-mailed code, plus 10 recovery codes. <code>VC_REQUIRE_2FA=1</code> makes it mandatory.</li>
+  <li>Lost access <code>hub</code>: <code>sudo vigicortex-hub set-password --user NAME</code> (creates an admin if NAME does not exist), <code>sudo vigicortex-hub user reset-2fa NAME</code>.</li>
+</ul>
+
+<h3>Notifications</h3>
+<pre>sudo vigicortex-hub check         # hub: configuration, channels, e-mail TLS mode, unknown settings
+sudo vigicortex-hub notify-test   # sends a test message on every configured channel</pre>
+
+<h3>AI agent</h3>
+<p>Create a token with scope <code>agent</code> in <a href="/admin/tokens">API tokens</a>. The agent polls <code>vcctl agent pending</code>, groups related findings, gathers context and sends its analysis with <code>vcctl agent notify</code>; the hub adds the facts and delivers it. If it is silent, the raw alert leaves anyway (5 min for critical, 15 for high). Details: <code>docs/AGENT.md</code>.</p>
+
+<h3>Backups and restore</h3>
+<p>A consistent copy of the database is written every day in the <code>backups/</code> folder of the data directory (last <code>VC_BACKUP_KEEP</code>, default 7). Copy it off the machine with your usual tool. Restore <code>hub</code>:</p>
+<pre>sudo systemctl stop vigicortex-hub
+sudo -u vc-hub cp DATA_DIR/backups/vigicortex-YYYYMMDD.db DATA_DIR/vigicortex.db
+sudo rm -f DATA_DIR/vigicortex.db-wal DATA_DIR/vigicortex.db-shm
+sudo systemctl start vigicortex-hub</pre>
+</section>
+
+<section class="doc" id="collect">
+<h2>Log collection</h2>
+<p>Every 15 minutes the agent reads the journal, your custom log sources, listening ports and containers, and pushes a <strong>reduced</strong> view to the hub (patterns and counts — never raw log lines). The machine's log page shows every source with what the agent actually read; a <em>collection</em> finding appears when a source cannot be read.</p>
+
+<h3>Docker container logs</h3>
+<p>Reading <code>/var/run/docker.sock</code> means joining the <code>docker</code> group, which is <strong>root-equivalent</strong> — the agent never joins it. Container logs are collected through a read-only proxy instead, answering a fixed allow-list (GET only: ping, container list, inspect, logs):</p>
+<ul>
+  <li><strong>Built-in proxy</strong>: <code>sudo vc-agent install --docker-proxy</code> (on a machine already enrolled: the same command, no <code>--code</code> needed). It installs <code>vigicortex-docker-proxy.service</code>: the agent program itself (<code>vc-agent docker-proxy</code>), running as its own system user <code>vc-docker-proxy</code> — the only member of the <code>docker</code> group, so that risk stays with the proxy and never reaches the agent. It listens on the unix socket <code>/run/vigicortex-docker-proxy/docker.sock</code>, which only the agent user may open (mode 0660, group <code>vc-docker-proxy</code>): container details include environment variables, often secrets, so no other local user must reach them. Every request outside the allow-list is refused; <code>vc-agent uninstall</code> removes the proxy (its user goes with <code>--purge-user</code>).</li>
+  <li><strong>An existing proxy</strong>: any read-only Docker socket proxy works — give it to the agent with <code>--docker-endpoint http://127.0.0.1:PORT</code>. A TCP port on the loopback interface is open to every local user.</li>
+</ul>
+<p>Without one of the two, container logs are not collected (the source shows as degraded on the host page). Docker running <strong>rootless</strong> has no standard socket to relay: use the journald log driver for containers instead.</p>
+</section>
+
+<section class="doc" id="findings">
+<h2>Findings</h2>
+<div class="tablewrap"><table>
+<thead><tr><th>Kind</th><th>Comes from</th><th>Closes</th></tr></thead><tbody>
+<tr><td>cve</td><td>a package with a fix available (or a kernel that needs a reboot)</td><td>by itself, after <code>apt upgrade</code> / reboot</td></tr>
+<tr><td>log</td><td>detection rules on reduced log patterns (SSH brute force, sudo failures, OOM kills, disk errors, web scans…), new error patterns, error spikes</td><td>by itself when the window is quiet, or by hand (<em>Resolve</em>)</td></tr>
+<tr><td>health</td><td>disk ≥ 90 %, memory, load, reboot required</td><td>by itself</td></tr>
+<tr><td>host</td><td>a machine stopped reporting</td><td>by itself, at its next report</td></tr>
+<tr><td>hygiene</td><td>a problem the agent finds on its own installation (permissions, state)</td><td>by itself</td></tr>
+<tr><td>ports</td><td>a new listening port</td><td>by itself</td></tr>
+<tr><td>security</td><td>a host token used from another machine (stolen token?)</td><td>by hand</td></tr>
+<tr><td>watch</td><td>a standing query matched</td><td>by itself</td></tr>
+<tr><td>collection</td><td>logs NOT collected: Docker not usable by the agent (or rootless), journal not readable, a custom source unreadable</td><td>by itself, once fixed</td></tr>
+<tr><td>coverage</td><td>unsupported OS or feed not loaded: CVEs are <em>not assessed</em>, not “clean”; release past (or within 180 days of) the end of its security support</td><td>by itself (after the release upgrade)</td></tr>
+<tr><td>hub</td><td>the hub's own problems (disk, feeds, backups, TLS expiry, no channel, silent AI agent)</td><td>by itself, or by hand</td></tr>
+</tbody></table></div>
+<p><strong>Acknowledge</strong>: you saw it; it comes back only if it gets worse. <strong>Mute</strong>: silent for 7 days. <strong>Resolve</strong>: only for findings that do not close by themselves; a log finding comes back only if new events arrive. Log rules that do not fit your fleet can be switched off with <code>VC_LOG_RULES_OFF</code>.</p>
+</section>
+
+<section class="doc" id="commands">
+<h2>Commands</h2>
+
+<h3><code>vigicortex-hub</code> <span class="faint">hub, with sudo</span></h3>
+<div class="tablewrap"><table><tbody>
+<tr><td><code>check</code></td><td>configuration sanity, listeners, channels, warnings for unknown or misspelt settings</td></tr>
+<tr><td><code>notify-test</code></td><td>test message on every channel</td></tr>
+<tr><td><code>hosts [--json]</code></td><td>enrolled hosts and the address the hub sees</td></tr>
+<tr><td><code>user list|add|passwd|role|disable|enable|delete|reset-2fa NAME [--role R]</code></td><td>portal accounts</td></tr>
+<tr><td><code>set-password [--user NAME]</code></td><td>set a password; creates an admin if NAME does not exist (recovery)</td></tr>
+<tr><td><code>token --label L --scope read|agent|admin</code>, <code>tokens</code>, <code>token-revoke L</code></td><td>API tokens (shown once, stored hashed)</td></tr>
+<tr><td><code>enroll-code --label HOST [--ttl MIN]</code></td><td>one-time enrollment code</td></tr>
+<tr><td><code>feeds-sync</code>, <code>cycle</code>, <code>daily</code></td><td>run now: feed download, analysis cycle, maintenance + backup + digest</td></tr>
+</tbody></table></div>
+<p><code>sudo vigicortex-update [--force] [--dry-run]</code> updates the hub from its git checkout.</p>
+
+<h3><code>client/vc-deploy MODE</code> <span class="faint">hub or your computer, from the git checkout</span></h3>
+<div class="tablewrap"><table><tbody>
+<tr><td><code>preflight</code></td><td>check every machine (all partitions, Python, systemd, hub reachable, clock); changes nothing</td></tr>
+<tr><td><code>install</code></td><td>preflight, install, enroll, wait for the first report</td></tr>
+<tr><td><code>upgrade</code></td><td>new agent version, checked on the host's Python, atomic swap, previous kept</td></tr>
+<tr><td><code>check</code>, <code>status</code>, <code>run</code></td><td>agent self-diagnosis, state, one report now</td></tr>
+<tr><td><code>logs --log SPEC | --remove-log NAME</code></td><td>add, remove or list custom log sources</td></tr>
+<tr><td><code>uninstall</code></td><td>remove the agent completely</td></tr>
+<tr><td><code>setup-key</code></td><td>restricted, signed deploy key (from your computer, never on the hub)</td></tr>
+</tbody></table></div>
+<p>Targets: <code>HOST …</code>, <code>--hosts-file FILE</code>, <code>--enrolled</code> (default for upgrade/check/status/run). Common options: <code>--ask-pass</code> (password asked once), <code>--user</code>, <code>--parallel N</code>, <code>--jump USER@HUB</code>, <code>--verbose</code>, <code>--dry-run</code>.</p>
+
+<h3><code>vc-agent</code> <span class="faint">client, with sudo</span></h3>
+<div class="tablewrap"><table><tbody>
+<tr><td><code>status</code>, <code>check</code></td><td>last report, errors, clock; self-diagnosis</td></tr>
+<tr><td><code>run [--dry-run]</code></td><td>collect and send one report now (or only show it)</td></tr>
+<tr><td><code>logs add --spec name:type:value[:regex]</code> (or <code>NAME --type … --path|--unit|--container</code>), <code>logs list|remove|test NAME</code></td><td>custom log sources, configured on the machine only</td></tr>
+<tr><td><code>preflight</code>, <code>install</code>, <code>uninstall</code></td><td>what vc-deploy and the portal command use</td></tr>
+</tbody></table></div>
+
+<h3><code>vcctl</code> <span class="faint">anywhere, with VC_URL, VC_TOKEN (and VC_CA)</span></h3>
+<p><code>status</code>, <code>hosts</code>, <code>host NAME</code>, <code>packages NAME</code>, <code>logs NAME</code>, <code>cve CVE-…</code>, <code>pkg 'openssl&lt;3.0.11'</code>, <code>findings</code>, <code>finding ID</code>, <code>note ID TEXT</code>, <code>watch list|add|del</code>, <code>digest list|show|post</code>, <code>agent pending|notify|messages</code>, <code>enroll-code</code>, <code>revoke</code>.</p>
+</section>
+
+<section class="doc" id="paths">
+<h2>Where things are</h2>
+<h3>Hub</h3>
+<div class="tablewrap"><table><tbody>
+<tr><td>Configuration</td><td><code>/etc/vigicortex-hub/hub.env</code> (secrets, 0640); <code>install.conf</code> (installer options); <code>deploy.env</code>, <code>ca.pem</code> (for vc-deploy, not secret)</td></tr>
+<tr><td>Private TLS</td><td><code>/etc/vigicortex-hub/tls/</code>: <code>ca.key</code> (root only), <code>hub.key</code>, <code>ca.pem</code>, <code>hub.pem</code></td></tr>
+<tr><td>Data</td><td><code>VC_DATA_DIR</code> (default <code>/var/lib/vigicortex</code>): <code>vigicortex.db</code>, <code>backups/</code>, feeds</td></tr>
+<tr><td>Program</td><td><code>/opt/vigicortex-hub/venv</code>; published agent and CA in <code>/opt/vigicortex-hub/dist/</code></td></tr>
+<tr><td>Commands</td><td><code>/usr/local/bin/vigicortex-hub</code>, <code>vcctl</code>, <code>vigicortex-update</code></td></tr>
+<tr><td>Service and logs</td><td><code>vigicortex-hub.service</code> · <code>journalctl -u vigicortex-hub</code></td></tr>
+</tbody></table></div>
+<h3>Client</h3>
+<div class="tablewrap"><table><tbody>
+<tr><td>Configuration</td><td><code>/etc/vigicortex/agent.conf</code> (hub URL, log sources), <code>token</code> (0600), <code>ca.pem</code></td></tr>
+<tr><td>Program</td><td><code>/usr/local/lib/vigicortex/vc-agent</code> (+ <code>vc-agent.prev</code>), command <code>vc-agent</code></td></tr>
+<tr><td>State</td><td><code>/var/lib/vigicortex-agent/state.json</code> (log cursors, last report)</td></tr>
+<tr><td>Service and logs</td><td><code>vigicortex-agent.service</code> + <code>.timer</code> (every 15 min), user <code>vigicortex</code> · <code>journalctl -u vigicortex-agent</code></td></tr>
+</tbody></table></div>
+</section>
+
+<section class="doc" id="settings">
+<h2>Settings <span class="faint">hub.env, then <code>sudo systemctl restart vigicortex-hub</code></span></h2>
+<div class="tablewrap"><table><tbody>
+<tr><td><code>VC_DATA_DIR</code></td><td>database, feeds and backups</td></tr>
+<tr><td><code>VC_INGEST_BIND</code>, <code>VC_INGEST_PORT</code>, <code>VC_INGEST_ALLOW_CIDRS</code>, <code>VC_INGEST_URL</code></td><td>listener for the agents, who may reach it, and the address they use</td></tr>
+<tr><td><code>VC_ADMIN_BIND</code>, <code>VC_ADMIN_PORT</code>, <code>VC_ADMIN_TLS</code>, <code>VC_ADMIN_ALLOW_CIDRS</code></td><td>portal and API: address, port, HTTPS or HTTP behind a proxy, who may reach it</td></tr>
+<tr><td><code>VC_PUBLIC_URL</code>, <code>VC_TRUSTED_PROXIES</code></td><td>portal address used in alert links; proxies allowed to give the client address</td></tr>
+<tr><td><code>VC_TLS_CERT</code>, <code>VC_TLS_KEY</code></td><td>hub certificate</td></tr>
+<tr><td><code>VC_REQUIRE_2FA</code>, <code>VC_OPERATOR_USER</code></td><td>mandatory 2FA; default account name for <code>set-password</code></td></tr>
+<tr><td><code>VC_NTFY_URL</code>, <code>VC_SMTP_*</code>, <code>VC_MATRIX_*</code>, <code>VC_WEBHOOK_*</code></td><td>notification channels</td></tr>
+<tr><td><code>VC_AGENT_ALERTS</code>, <code>VC_AGENT_GRACE_MIN</code>, <code>VC_AGENT_GRACE_CRITICAL_MIN</code></td><td>let the AI agent analyse alerts before they leave</td></tr>
+<tr><td><code>VC_LOG_RULES_OFF</code></td><td>log rules to switch off (ids listed by <code>check</code>)</td></tr>
+<tr><td><code>VC_DEBIAN_SUITES</code>, <code>VC_UBUNTU_CODENAMES</code>, <code>VC_FEED_REFRESH_HOURS</code></td><td>which releases are covered, feed refresh</td></tr>
+<tr><td><code>VC_BACKUP_KEEP</code></td><td>daily backups kept</td></tr>
+<tr><td><code>VC_EOL_DATES</code></td><td>end of security support per release, if you pay for extended support (<code>bullseye=2031-06-30</code>)</td></tr>
+</tbody></table></div>
+<p>The full list with defaults and explanations is <code>deploy/hub.env.example</code> in the repository. <code>check</code> warns about any unknown or misspelt <code>VC_*</code> name.</p>
+</section>
+
+{% if this_hub %}
+<section class="doc" id="this-hub">
+<h2>This hub <span class="faint">visible to admins</span></h2>
+<div class="tablewrap"><table><tbody>
+{% for k, v in this_hub %}<tr><td>{{ k }}</td><td><code>{{ v }}</code></td></tr>{% endfor %}
+</tbody></table></div>
+</section>
+{% endif %}
+
+<section class="doc" id="security">
+<h2>Security model</h2>
+<ul>
+  <li><strong>The hub cannot act on the machines.</strong> There is no channel from the hub to the agents; it stores no SSH key or password for them.</li>
+  <li><strong>A compromised machine cannot compromise the hub.</strong> Reports are validated and bounded, and reach a separate listener that serves nothing else. Text written by machines is shown escaped and marked “from host” (never instructions, including for an AI agent).</li>
+  <li><strong>A compromised hub cannot compromise installed agents.</strong> Agents never fetch code or commands from it. Exception, by your choice: the <em>Add a host</em> command trusts the hub at install time.</li>
+  <li>Secrets are stored hashed (tokens, enrollment codes, sessions, recovery codes); passwords with scrypt. Every change is in the audit trail (<a href="/status">Hub status</a>).</li>
+</ul>
+</section>
+{% endblock %}

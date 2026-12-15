@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}Fleet · VigiCortex{% endblock %}
+{% block body %}
+<div class="head">
+  <div><h1>Fleet</h1><div class="sub">{{ hosts|length }} host{{ '' if hosts|length == 1 else 's' }} enrolled · {{ states.ok }} reporting · next digest {{ digest_when }}</div></div>
+  {% if me and me.can('operate') %}<div class="actions"><a class="btn primary" href="/enroll">+ Add a host</a></div>{% endif %}
+</div>
+
+<div class="cards">
+  <a class="card {{ 'crit' if summary['critical'] else 'ok' }}" href="/findings?min_severity=critical"><div class="k">Critical findings</div><div class="v">{{ summary['critical'] }}</div></a>
+  <a class="card {{ 'high' if summary['high'] else 'ok' }}" href="/findings?min_severity=high"><div class="k">High findings</div><div class="v">{{ summary['high'] }}</div></a>
+  <a class="card {{ 'med' if summary['medium'] else 'ok' }}" href="/findings?min_severity=medium"><div class="k">Medium</div><div class="v">{{ summary['medium'] }}</div></a>
+  <div class="card {{ 'ok' if not (states.silent or states.down or states.never) else 'high' }}"><div class="k">Hosts reporting</div><div class="v">{{ states.ok }}<span class="of"> / {{ hosts|length }}</span></div></div>
+  <div class="card {{ 'med' if updates else 'ok' }}"><div class="k">Hosts with security updates</div><div class="v">{{ updates }}</div></div>
+  <a class="card {{ 'high' if action_total else 'ok' }}" href="#action-needed"><div class="k">Action needed</div><div class="v">{{ action_total }}</div></a>
+</div>
+
+{% if degraded %}
+<div class="notice"><strong>{{ degraded }} host{{ '' if degraded == 1 else 's' }}</strong> cannot read Docker logs — enable the read-only collect proxy with one command each. <a href="/help#collect">How it works</a>.</div>
+{% endif %}
+
+{% if not hosts %}
+<div class="panel empty">No host enrolled yet. {% if me and me.can('operate') %}<a href="/enroll">Add the first one</a>.{% endif %}</div>
+{% else %}
+<div class="tablewrap fleet"><div class="scroll-hint">Scroll sideways for the other columns; the host name stays in place.</div><table>
+<thead><tr><th>Host</th><th>Address</th><th>State</th><th>Collect</th><th>System</th><th>Agent</th><th>Open findings</th><th>Updates</th><th>Disk</th><th>Memory</th><th class="num">Load</th><th>Last report</th></tr></thead>
+<tbody>
+{% for h in hosts %}
+<tr>
+  <td><a href="/hosts/{{ h.name }}"><strong>{{ h.name }}</strong></a></td>
+  <td class="mono" title="address the hub received the last report from">{{ h.ip or '-' }}</td>
+  <td class="nowrap"><span class="dot {{ h.state }}"></span>{{ {'ok': 'reporting', 'silent': 'late', 'down': 'down', 'never': 'never reported'}[h.state] }}{% if h.reboot %} <span class="badge warn">reboot</span>{% endif %}</td>
+  <td><div class="col-chips"><span class="chip {{ h.collect.chip }}">{{ h.collect.label }}</span></div></td>
+  <td>{{ h.os }}<br><span class="faint mono">{{ h.kernel }}</span></td>
+  <td class="nowrap" title="agent version the hub received with the last report">{{ h.client_version or '?' }}{% if h.client_version and h.client_version != version %} <span class="badge warn" title="agent differs from hub {{ version }} — run client/vc-deploy upgrade">≠</span>{% endif %}</td>
+  <td class="nowrap">{% for s in ['critical','high','medium','low'] %}{% if h.findings.get(s) %}<a class="sev compact sev-{{ s }}" href="/findings?host={{ h.name }}&amp;min_severity={{ s }}">{{ h.findings[s] }} {{ s }}</a> {% endif %}{% endfor %}{% if not h.findings %}<span class="badge ok">none</span>{% endif %}</td>
+  <td>{% if h.pending_updates %}<span class="badge warn">{{ h.pending_updates }} package{{ '' if h.pending_updates == 1 else 's' }}</span>{% else %}<span class="faint">up to date</span>{% endif %}</td>
+  <td>{% if h.disk_max is not none %}<div class="barcell"><div class="bar {{ 'bad' if h.disk_max >= 90 else ('warn' if h.disk_max >= 80) }}" title="fullest partition: {{ '%.0f'|format(h.disk_max) }}%"><i class="w{{ (h.disk_max / 5)|round|int * 5 }}"></i></div><span class="pct faint">{{ '%.0f'|format(h.disk_max) }}%</span></div>{% else %}-{% endif %}</td>
+  <td>{% if h.mem_pct is not none %}<div class="barcell"><div class="bar {{ 'bad' if h.mem_pct >= 95 else ('warn' if h.mem_pct >= 85) }}" title="{{ '%.0f'|format(h.mem_pct) }}% used"><i class="w{{ (h.mem_pct / 5)|round|int * 5 }}"></i></div><span class="pct faint">{{ '%.0f'|format(h.mem_pct) }}%</span></div>{% else %}-{% endif %}</td>
+  <td class="num">{{ '%.1f'|format(h.load5) if h.load5 is not none else '-' }}</td>
+  <td class="nowrap" title="{{ h.last_seen|ts }}">{{ h.last_seen|ago }}</td>
+</tr>
+{% endfor %}
+</tbody></table></div>
+{% endif %}
+
+<h2 id="action-needed">Action needed <small>— top items merged (findings + CVE + tasks), ranked by severity</small></h2>
+{% if items %}
+<div class="panel"><table><tbody>
+{% for i in items %}
+<tr><td><span class="sev sev-{{ i.severity }}">{{ i.pill }}</span></td><td><strong>{{ i.title }}</strong><br><span class="faint">{{ i.host }}</span></td><td class="nowrap"><a class="btn small{{ ' primary' if i.label == 'update' }}" href="{{ i.href }}">{{ i.label }}</a></td></tr>
+{% endfor %}
+</tbody></table></div>
+<div class="faint small">top items — <a href="/findings">see Findings</a> for the full list</div>
+{% else %}
+<div class="panel empty">Nothing needs action.</div>
+{% endif %}
+{% endblock %}

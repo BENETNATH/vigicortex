@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Findings · VigiCortex{% endblock %}
+{% block body %}
+<div class="head"><div><h1>Findings</h1><div class="sub">{{ findings|length }} shown · CVE, disk and service findings close by themselves when their cause is gone</div></div></div>
+
+<form method="get" class="filters">
+  <select name="status" aria-label="status">{% for v, l in [('open','Open'),('active','Open, acknowledged or muted'),('acked','Acknowledged'),('muted','Muted'),('resolved','Resolved'),('','Any status')] %}<option value="{{ v }}" {{ 'selected' if v == status }}>{{ l }}</option>{% endfor %}</select>
+  <select name="min_severity" aria-label="minimum severity">{% for s in ['info','low','medium','high','critical'] %}<option value="{{ s }}" {{ 'selected' if s == min_severity }}>{{ s }} and above</option>{% endfor %}</select>
+  <select name="host" aria-label="host"><option value="">All hosts</option>{% for hn in hosts %}<option {{ 'selected' if hn == host }}>{{ hn }}</option>{% endfor %}</select>
+  <select name="kind" aria-label="kind"><option value="">All kinds</option>{% for k, l in [('cve','Vulnerabilities'),('log','Logs'),('health','Health'),('ports','Ports'),('security','Security'),('watch','Watches'),('coverage','Coverage'),('collection','Log collection'),('host','Host'),('hygiene','Hygiene'),('hub','Hub')] %}<option value="{{ k }}" {{ 'selected' if k == kind }}>{{ l }}</option>{% endfor %}</select>
+  <button>Apply</button>
+  {% if host or kind or status != 'open' or min_severity != 'low' %}<a href="/findings">Reset</a>{% endif %}
+</form>
+
+{% set can_act = me and me.can('operate') %}
+{% if can_act %}
+<div class="bulk"><strong data-n>0</strong> selected
+  <button class="small" data-bulk="ack">Acknowledge</button>
+  <button class="small" data-bulk="mute">Mute 7 days</button>
+  <button class="small" data-bulk="resolve">Resolve</button>
+  <button class="small" data-bulk="reopen">Reopen</button>
+</div>
+{% endif %}
+
+{% if findings %}
+<div class="tablewrap"><table>
+<thead><tr>{% if can_act %}<th class="check"><input type="checkbox" data-all aria-label="select all"></th>{% endif %}<th>Severity</th><th>Host</th><th>Finding</th><th>Status</th><th>Last seen</th>{% if can_act %}<th></th>{% endif %}</tr></thead><tbody>
+{% for f in findings %}
+<tr>
+{% if can_act %}<td class="check"><input type="checkbox" data-fid="{{ f.id }}" aria-label="select"></td>{% endif %}
+<td><span class="sev sev-{{ f.severity }}">{{ f.severity }}</span></td>
+<td class="nowrap">{% if f.host %}<a href="/hosts/{{ f.host }}">{{ f.host }}</a>{% else %}<span class="faint">hub</span>{% endif %}</td>
+<td><a href="/findings/{{ f.id }}">{{ f.title }}</a><br><span class="faint">{{ f.kind }}{% if f.occurrences > 1 %} · seen {{ f.occurrences }} times{% endif %}</span></td>
+<td class="nowrap">{% include "_status.html" %}</td>
+<td class="nowrap" title="first seen {{ f.first_seen|ts }}">{{ f.last_seen|ago }}</td>
+{% if can_act %}<td class="nowrap">{% include "_actions.html" %}</td>{% endif %}
+</tr>
+{% endfor %}</tbody></table></div>
+{% else %}<div class="panel empty">Nothing matches these filters.</div>{% endif %}
+{% endblock %}

@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}{{ h.name }} · VigiCortex{% endblock %}
+{% block body %}
+<div class="head">
+  <div><h1>{{ h.name }}</h1>
+  <div class="sub">{{ h.os }} · <span class="mono">{{ h.kernel }}</span> · <span class="mono">{{ h.last_ip or '-' }}</span>{% if h.reboot %} · <span class="badge warn">reboot required</span>{% endif %}</div></div>
+  {% if me and me.can('admin') and h.status == 'active' %}<div class="actions"><button class="danger" data-delete="/api/v1/hosts/{{ h.name }}" data-confirm="Revoke {{ h.name }}? Its token stops working immediately; the agent must be enrolled again." data-then="/">Revoke host</button></div>{% endif %}
+</div>
+
+{% if h.coverage.status != 'ok' %}
+<div class="notice warn">Vulnerabilities are <strong>not assessed</strong> on this host: unsupported OS or release ({{ h.coverage.family }} {{ h.coverage.suite or '?' }}). It is not “clean”, it is simply not covered.</div>
+{% elif not h.coverage.feed_loaded %}
+<div class="notice warn">The vulnerability feed for {{ h.coverage.suite }} is not loaded yet.</div>
+{% endif %}
+
+<div class="cards">
+  <div class="card"><div class="k">Last report</div><div class="v">{{ h.last_seen|ago }}</div></div>
+  <div class="card {{ 'crit' if h.findings|selectattr('severity','equalto','critical')|list else ('high' if h.findings else 'ok') }}"><div class="k">Active findings</div><div class="v">{{ h.findings|length }}</div></div>
+  <div class="card {{ 'med' if h.pending_updates else 'ok' }}"><div class="k">Packages with security fixes</div><div class="v">{{ h.pending_updates|length }}</div></div>
+  <div class="card"><div class="k">Load (5 min)</div><div class="v">{{ h.metrics.get('load5', '-') }}</div></div>
+  <div class="card"><div class="k">Memory used</div><div class="v">{{ h.metrics.get('mem_pct', '-') }}{{ '%' if h.metrics.get('mem_pct') is not none }}</div></div>
+</div>
+
+<h2>Findings</h2>
+{% if h.findings %}
+<div class="tablewrap"><table><thead><tr><th>Severity</th><th>Finding</th><th>Status</th><th>Since</th>{% if me and me.can('operate') %}<th></th>{% endif %}</tr></thead><tbody>
+{% for f in h.findings %}
+<tr><td><span class="sev sev-{{ f.severity }}">{{ f.severity }}</span></td>
+<td><a href="/findings/{{ f.id }}">{{ f.title }}</a><br><span class="faint">{{ f.kind }}</span></td><td>{% include "_status.html" %}</td><td class="nowrap">{{ f.first_seen|ago }}</td>
+{% if me and me.can('operate') %}<td class="nowrap">{% include "_actions.html" %}</td>{% endif %}</tr>
+{% endfor %}</tbody></table></div>
+{% else %}<div class="panel empty">No active finding.</div>{% endif %}
+
+{% if h.pending_updates %}
+<h2>Security updates available <small>apt upgrade fixes these</small></h2>
+<div class="tablewrap"><table><thead><tr><th>Package (source)</th><th>Installed</th><th>Fixed in</th><th class="num">CVEs</th><th>Worst</th></tr></thead><tbody>
+{% for p in h.pending_updates %}<tr><td><a href="/cve?q={{ p.package }}">{{ p.package }}</a></td><td class="mono">{{ p.installed }}</td><td class="mono">{{ p.fixed }}</td><td class="num">{{ p.n }}</td><td>{% if p.severity %}<span class="sev sev-{{ p.severity }}">{{ p.severity }}</span>{% else %}-{% endif %}</td></tr>{% endfor %}
+</tbody></table></div>
+{% endif %}
+
+<div class="grid2">
+<div><h2>Disks</h2>
+<div class="tablewrap"><table><tbody>
+{% for d in h.disks %}<tr><td class="mono">{{ d.mount }}</td><td><div class="bar {{ 'bad' if d.used_pct >= 90 else ('warn' if d.used_pct >= 80) }}"><i class="w{{ (d.used_pct / 5)|round|int * 5 }}"></i></div></td><td class="num">{{ '%.0f'|format(d.used_pct) }}%</td><td class="num faint">{{ d.avail_mb }} MB free</td></tr>
+{% else %}<tr><td class="empty">none reported</td></tr>{% endfor %}
+</tbody></table></div></div>
+<div><h2>Containers <small>{{ h.containers|length }}</small></h2>
+<div class="tablewrap"><table><tbody>
+{% for c in h.containers %}<tr><td><a href="/hosts/{{ h.name }}/logs?source={{ ('docker:' ~ c.name)|urlencode }}">{{ c.name }}</a></td><td><span class="badge {{ 'ok' if c.state == 'running' and c.health in (none, '', 'healthy') else 'warn' }}">{{ c.state }}{% if c.health %} · {{ c.health }}{% endif %}</span></td><td class="num faint">{{ c.restarts }} restarts</td><td>{{ c.version or '—' }}</td></tr>
+{% else %}<tr><td class="empty">none reported</td></tr>{% endfor %}
+</tbody></table></div></div>
+</div>
+
+<h2>Listening ports <small>{{ h.ports|length }}</small></h2>
+<div class="panel">{% for p in h.ports %}<span class="tag mono">{{ p.port }}/{{ p.proto }} {{ p.proc }}</span>{% else %}<span class="faint">none reported</span>{% endfor %}</div>
+
+<h2>Logs <small><a href="/hosts/{{ h.name }}/logs">open the logs of this machine →</a></small></h2>
+{% set col = h.collection %}
+<div class="panel">
+{% if not col %}
+<span class="faint">This agent does not report its log collection yet (update it: <code>client/vc-deploy upgrade</code>).</span>
+{% else %}
+<div class="row">
+  <span>System journal {% if col.journal == 'ok' %}<span class="badge ok">read</span>{% elif col.journal == 'off' %}<span class="badge">off</span>{% else %}<span class="badge warn">not readable</span>{% endif %}{% if col.journal_skipped %} <span class="badge warn">too busy: lines skipped</span>{% endif %}</span>
+  <span>Containers {% if col.docker == 'ok' %}<span class="badge ok">{{ col.containers }} seen</span>{% elif col.docker in ('off', 'none') %}<span class="badge">{{ 'off' if col.docker == 'off' else 'no Docker' }}</span>{% else %}<span class="badge warn">{{ col.docker }}</span>{% endif %}</span>
+  <span>Custom sources {% for s in col.sources %}<span class="badge {{ 'ok' if s.state == 'ok' else 'warn' }}">{{ s.name }}{% if s.state != 'ok' %}: {{ s.state }}{% endif %}</span> {% else %}<span class="faint">none</span>{% endfor %}</span>
+</div>
+{% if col.docker_detail %}<p class="faint">{{ col.docker_detail }}</p>{% endif %}
+{% endif %}
+</div>
+{% if h.untrusted_log_templates %}
+<h3 class="sub3">Most frequent patterns, last 24 h <small class="faint"><span class="badge warn">from host</span> reduced by the agent, never raw logs</small></h3>
+<div class="tablewrap"><table><thead><tr><th>Source</th><th>Pattern</th><th>Level</th><th class="num">Count</th></tr></thead><tbody>
+{% for e in h.untrusted_log_templates[:10] %}<tr><td class="nowrap"><a href="/hosts/{{ h.name }}/logs?source={{ e.source|urlencode }}">{{ e.source }}</a></td><td><code>{{ e.template }}</code></td><td>{{ e.severity }}</td><td class="num">{{ e.n }}</td></tr>{% endfor %}
+</tbody></table></div>{% endif %}
+
+<h2>Packages <small>{{ h.package_total }} installed</small></h2>
+<form method="get" class="filters"><input name="q" value="{{ q }}" placeholder="Filter packages…" maxlength="64"><button>Filter</button></form>
+<div class="tablewrap"><table><thead><tr><th>Package</th><th>Version</th><th>Source</th></tr></thead><tbody>
+{% for p in h.packages %}<tr><td>{{ p.name }}</td><td class="mono">{{ p.version }}</td><td class="faint">{{ p.source }}</td></tr>{% endfor %}
+</tbody></table></div>
+{% if h.package_total > h.packages|length %}<p class="faint">Showing {{ h.packages|length }}: use the filter.</p>{% endif %}
+<p class="faint">Agent {{ h.client_version or '?' }} · inventory {{ h.inventory_at|ago }} · enrolled {{ h.created_at|ts }}</p>
+{% endblock %}

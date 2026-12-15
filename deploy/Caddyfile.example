@@ -1,0 +1,17 @@
+# Example reverse proxy for the hub (Caddy). Replace the host names; certificates are automatic.
+# Two public names, two roles. Only the ingest name needs to be reachable from the clients;
+# keep the admin name on your management network / VPN if you can.
+
+hub.example.org {
+	# clients: enroll + report only
+	reverse_proxy 127.0.0.1:8780
+}
+
+hub-admin.example.org {
+	# you and your agent: portal + API. Restrict by source address.
+	@allowed remote_ip 10.0.0.0/8
+	handle @allowed {
+		reverse_proxy 127.0.0.1:8781
+	}
+	respond "forbidden" 403
+}

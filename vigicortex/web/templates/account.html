@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block title %}My account · VigiCortex{% endblock %}
+{% block body %}
+<div class="head"><div><h1>My account</h1><div class="sub">{{ me.label }} · {{ me.scope }}</div></div></div>
+
+{% if me.limited %}
+<div class="notice warn"><strong>Two-factor authentication is required on this hub.</strong> Set it up below to use the portal.</div>
+{% endif %}
+
+<div class="grid2">
+<div class="panel">
+<h2>Two-factor authentication</h2>
+<p>
+{% if acct.mfa == 'totp' %}<span class="badge ok">on</span> with an <strong>authenticator app</strong>.
+{% elif acct.mfa == 'email' %}<span class="badge ok">on</span> with <strong>codes sent to {{ acct.email }}</strong>.
+{% else %}<span class="badge {{ 'bad' if required else 'warn' }}">off</span> Your password alone protects this account.{% endif %}
+{% if acct.mfa %}<br><span class="faint">{{ acct.recovery_left }} unused recovery code{{ '' if acct.recovery_left == 1 else 's' }}.</span>{% endif %}
+</p>
+
+<div id="mfa-choose">
+  <label for="mfa-pw">Your password (to confirm it is you)</label>
+  <input id="mfa-pw" type="password" autocomplete="current-password" class="wide">
+  <div class="row top">
+    <button class="primary" data-mfa-start="totp">{{ 'Switch to' if acct.mfa else 'Use' }} an authenticator app</button>
+    {% if email_ready %}<button data-mfa-start="email">{{ 'Switch to' if acct.mfa == 'totp' else ('Change' if acct.mfa == 'email' else 'Use') }} e-mail codes</button>{% endif %}
+  </div>
+  {% if acct.mfa %}
+  <div class="row top">
+    <button class="small" data-mfa-recovery>New recovery codes</button>
+    {% if not required %}<button class="small danger" data-mfa-disable>Turn off</button>{% endif %}
+  </div>
+  {% endif %}
+  {% if not email_ready %}<p class="faint">E-mail codes are not available: e-mail is not configured on the hub.</p>{% endif %}
+</div>
+
+<div id="mfa-totp" class="hidden">
+  <p>1. Scan this QR code with your authenticator app (Google Authenticator, Microsoft Authenticator, FreeOTP, Aegis, 1Password, Bitwarden…).</p>
+  <img id="mfa-qr" alt="QR code" class="qr">
+  <p class="faint">Cannot scan? Enter this key: <code id="mfa-secret" class="mono"></code></p>
+  <p>2. Type the 6-digit code the app shows:</p>
+  <form class="row" data-mfa-confirm="totp"><input name="code" inputmode="numeric" maxlength="6" required placeholder="123456" autocomplete="one-time-code"><button class="primary">Turn on</button></form>
+</div>
+
+<div id="mfa-email" class="hidden">
+  <form class="row" data-mfa-email><input name="email" type="email" required placeholder="you@example.org" maxlength="254" class="grow"><button>Send a code</button></form>
+  <form class="row hidden" id="mfa-email-confirm" data-mfa-confirm="email"><input name="code" inputmode="numeric" maxlength="6" required placeholder="code received" autocomplete="one-time-code"><button class="primary">Turn on</button></form>
+</div>
+
+<div id="mfa-codes" class="secret hidden">
+  <strong>Your recovery codes: save them now, they will not be shown again.</strong>
+  <p class="faint">Each one replaces a code once, if you lose your phone or your mailbox.</p>
+  <pre class="cmd"><button data-copy="mfa-codes-list">Copy</button><code id="mfa-codes-list"></code></pre>
+  <p><a class="btn" href="/">Done</a></p>
+</div>
+</div>
+
+<div class="panel">
+<h2>Change my password</h2>
+<form data-me-password class="stack">
+  <label for="c">Current password</label><input id="c" name="current" type="password" autocomplete="current-password" required>
+  <label for="n">New password <span class="faint">(12 characters or more)</span></label><input id="n" name="password" type="password" autocomplete="new-password" minlength="12" required>
+  <label for="n2">New password again</label><input id="n2" name="password2" type="password" autocomplete="new-password" minlength="12" required>
+  <div><button class="primary">Change password</button></div>
+</form>
+<p class="faint">Changing it signs you out everywhere.</p>
+</div>
+</div>
+{% endblock %}

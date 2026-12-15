@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}API tokens · VigiCortex{% endblock %}
+{% block body %}
+<div class="head"><div><h1>API tokens</h1><div class="sub">For the AI agent, scripts (<code>vcctl</code>) and deployments from another computer</div></div></div>
+<div id="token-box" class="secret hidden"><strong>Copy this token now: it will never be shown again.</strong>
+<pre class="cmd"><button data-copy="token-value">Copy</button><code id="token-value"></code></pre></div>
+<div class="tablewrap"><table><thead><tr><th>Label</th><th>Scope</th><th>Created</th><th>Last used</th><th></th></tr></thead><tbody>
+{% for t in tokens %}<tr><td><strong>{{ t.label }}</strong></td><td>{{ t.scope }}</td><td>{{ t.created_at|ts }}</td><td>{{ t.last_used|ago }}</td>
+<td>{% if t.revoked %}<span class="badge">revoked</span>{% else %}<button class="small danger" data-delete="/api/v1/api-tokens/{{ t.label }}" data-confirm="Revoke the token {{ t.label }}? Whatever uses it stops working." data-done="Revoked">Revoke</button>{% endif %}</td></tr>
+{% else %}<tr><td colspan="5" class="empty">No token.</td></tr>{% endfor %}
+</tbody></table></div>
+<h2>New token</h2>
+<div class="panel">
+<form data-token-new class="row">
+  <input name="label" placeholder="label, e.g. my-agent" required maxlength="40" pattern="[A-Za-z0-9._\-]+">
+  <select name="scope"><option value="read">read: query only</option><option value="agent" selected>agent: read + analyses and notes (AI agent)</option><option value="admin">admin: everything</option></select>
+  <button class="primary">Create</button>
+</form>
+<p class="faint">Only a hash is stored. Revoke a token as soon as it is no longer used.</p>
+</div>
+{% endblock %}

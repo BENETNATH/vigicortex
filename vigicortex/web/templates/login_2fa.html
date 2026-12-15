@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Two-factor sign-in · VigiCortex</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="login">
+<div class="login-box">
+  <div class="brand">VigiCortex</div>
+  {% if error %}<div class="notice bad">{{ error }}</div>{% endif %}
+  {% if info %}<div class="notice">{{ info }}</div>{% endif %}
+  <form method="post" action="/login/2fa">
+    <input type="hidden" name="next" value="{{ nxt }}">
+    <label for="code">{% if method == 'totp' %}Code from your authenticator app{% else %}Code sent to {{ email }}{% endif %}</label>
+    <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" required autofocus maxlength="20" placeholder="123456">
+    <button class="primary">Verify</button>
+  </form>
+  {% if method == 'email' %}
+  <form method="post" action="/login/2fa" class="center">
+    <input type="hidden" name="next" value="{{ nxt }}">
+    <button class="linkish" name="resend" value="1">Send a new code</button>
+  </form>
+  {% endif %}
+  <p class="faint small">No access to your {{ 'app' if method == 'totp' else 'mailbox' }}? Type one of your recovery codes (like <code>a1b2c3-d4e5f6</code>) instead. <a href="/login">Start over</a></p>
+</div>
+</body>
+</html>

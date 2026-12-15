@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+*.db
+*.db-wal
+*.db-shm
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+*.env
+!deploy/hub.env.example
+*.pem
+*.key
+.hygiene-forbidden
