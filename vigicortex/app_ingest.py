@@ -2,7 +2,7 @@
 
 It exposes no portal, no API, no docs, and returns two small JSON shapes. A
 compromised client can reach nothing else on this listener, and the admin
-listener need not be reachable from client networks at all (S2).
+listener need not be reachable from client networks at all.
 
 It also serves two PUBLIC files for the one-command install shown in the portal:
 /dist/vc-agent and /dist/ca.pem. The command pins both by SHA-256."""

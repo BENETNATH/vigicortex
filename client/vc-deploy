@@ -13,7 +13,6 @@ Elsewhere:
   export VC_ADMIN_URL=https://127.0.0.1:8781 (SSH tunnel)  VC_INGEST_URL=https://ADDR:8780  VC_CA=ca.pem
   vc-deploy preflight --hosts-file hosts.txt --ask-pass     checks every host, changes nothing
   vc-deploy install --hosts-file hosts.txt --ask-pass       preflight + enroll + first report verified
-  vc-deploy cleanup-v1 --hosts-file hosts.txt --ask-pass [--apply]     remove VigiCortex v1 from clients
 
 hosts.txt: one `[user@]host[:port]` per line, `#` comments. With --ask-pass you type the SSH/sudo
 password ONCE for the whole list (key or agent authentication needs no password at all).
@@ -29,6 +28,7 @@ import re
 import shlex
 import ssl
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -40,7 +40,6 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 AGENT_FILE = os.path.join(HERE, "vc-agent")
 HELPER_FILE = os.path.join(HERE, "vc-deploy-helper")
-CLEANUP_FILE = os.path.join(HERE, "..", "deploy", "cleanup", "cleanup-v1.sh")
 KEY_DIR = os.path.join(os.path.expanduser("~"), ".config", "vigicortex")
 DEPLOY_KEY = os.path.join(KEY_DIR, "deploy_ed25519")
 SIGN_KEY = os.path.join(KEY_DIR, "sign_ed25519")
@@ -115,6 +114,16 @@ class Credentials:
             os.chmod(helper, 0o700)
             self.env.update(SSH_ASKPASS=helper, SSH_ASKPASS_REQUIRE="force", DISPLAY=self.env.get("DISPLAY", "none"))
             atexit.register(self.close)
+            # atexit does not run when the process is killed by a signal: a dropped SSH session to
+            # the hub (SIGHUP) or a `kill` (SIGTERM) would leave the password in /dev/shm
+            if threading.current_thread() is threading.main_thread():
+                for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGQUIT):
+                    signal.signal(sig, self._on_signal)
+
+    def _on_signal(self, signum, _frame) -> None:
+        self.close()
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)            # die of the same signal (exit status as before)
 
     def close(self) -> None:
         if self.dir and os.path.isdir(self.dir):
@@ -410,6 +419,19 @@ def install_one(h: dict, creds: Credentials, args) -> bool:
     return False
 
 
+def agent_version() -> str:
+    """The VERSION literal of the agent file this checkout ships: the version an upgrade proves."""
+    try:
+        text = open(AGENT_FILE).read()
+    except (OSError, ValueError) as e:   # ValueError: non-UTF-8 bytes raise UnicodeDecodeError
+        raise SystemExit("cannot read the agent file %s: %s" % (AGENT_FILE, e))
+    m = re.search(r'^VERSION = "([^"]+)"', text, re.M)
+    if not m:
+        raise SystemExit("cannot parse the agent VERSION from %s: refusing to upgrade without "
+                         "a version to prove" % AGENT_FILE)
+    return m.group(1)
+
+
 def simple_one(h: dict, creds: Credentials, args) -> bool:
     r = Remote(h, creds, args, key=DEPLOY_KEY if args.restricted else "")
     if args.restricted:
@@ -424,6 +446,7 @@ def simple_one(h: dict, creds: Credentials, args) -> bool:
         try:
             # atomic and verified: the new file must parse and run on THIS python before it replaces the
             # old one; the previous version is kept as vc-agent.prev; then one real report proves it works
+            # and the agent's own status proves WHICH version is in service now (compared below)
             p = r.sudo(
                 "set -e; A=/usr/local/lib/vigicortex/vc-agent; N=%(d)s/vc-agent; "
                 "[ -x \"$A\" ] || { echo 'agent not installed here: use install'; exit 2; }; "
@@ -432,11 +455,32 @@ def simple_one(h: dict, creds: Credentials, args) -> bool:
                 "systemctl try-restart vigicortex-docker-proxy.service "
                 "|| echo 'warning: the Docker collect proxy did not restart'; "
                 "if systemctl start --wait vigicortex-agent.service; then "
-                "runuser -u vigicortex -- python3 \"$A\" status | sed -n 's/^last ok:/upgraded, last ok:/p'; "
+                "S=$(runuser -u vigicortex -- python3 \"$A\" status || true); "
+                "printf '%%s\\n' \"$S\" | sed -n '/^vc-agent /p'; "
+                "printf '%%s\\n' \"$S\" | sed -n 's/^last ok:/upgraded, last ok:/p'; "
                 "else echo \"upgraded, but the first report failed (previous version kept in $A.prev)\"; exit 5; fi"
                 % {"d": shlex.quote(d)})
         finally:
             r.run("rm -rf %s" % shlex.quote(d))
+        out = (p.stdout + p.stderr).decode(errors="replace").strip().splitlines()
+        if p.returncode != 0:
+            say(r.label, "FAILED " + explain(p))
+            return False
+        got = ""
+        for ln in out:
+            m = re.match(r"^vc-agent (\S+)", ln)
+            if m:
+                got = m.group(1)
+                break
+        if not got:
+            say(r.label, "FAILED cannot verify the installed agent version (its status carries no version line)")
+            return False
+        if got != args.agent_version:
+            say(r.label, "FAILED agent reports %s, expected %s" % (got, args.agent_version))
+            return False
+        last = next((ln for ln in out if ln.startswith("upgraded, last ok:")), "")
+        say(r.label, "OK  upgraded, agent %s%s" % (got, (", " + last[len("upgraded, "):]) if last else ""))
+        return True
     elif args.mode == "uninstall":
         d = upload_dir(r, {"vc-agent": open(AGENT_FILE, "rb").read()})
         try:
@@ -444,13 +488,6 @@ def simple_one(h: dict, creds: Credentials, args) -> bool:
         finally:
             r.run("rm -rf %s" % shlex.quote(d))
         say(r.label, "reminder: revoke this host in the hub portal")
-    elif args.mode == "cleanup-v1":
-        d = upload_dir(r, {"cleanup-v1.sh": open(CLEANUP_FILE, "rb").read()})
-        try:
-            flags = "--apply --yes" if args.apply else ""
-            p = r.sudo("bash %s/cleanup-v1.sh --role client %s" % (shlex.quote(d), flags))
-        finally:
-            r.run("rm -rf %s" % shlex.quote(d))
     elif args.mode == "logs":  # custom log sources, configured on the client by you (never by the hub)
         A = "/usr/bin/python3 /usr/local/lib/vigicortex/vc-agent"
         steps = ["%s logs add --spec %s" % (A, shlex.quote(spec)) for spec in args.log or []]
@@ -471,8 +508,7 @@ def simple_one(h: dict, creds: Credentials, args) -> bool:
         p = r.sudo("runuser -u vigicortex -- /usr/bin/python3 /usr/local/lib/vigicortex/vc-agent " + args.mode)
     out = (p.stdout + p.stderr).decode(errors="replace").strip().splitlines()
     say(r.label, ("OK  " + (out[-1][:200] if out else "")) if p.returncode == 0 else "FAILED " + explain(p))
-    for line in (out[:-1] if args.mode == "cleanup-v1" and not args.apply else out[:-1][:12]) \
-            if (args.verbose or args.mode == "cleanup-v1") else []:
+    for line in (out[:-1][:12] if args.verbose else []):
         say("", "  " + line)
     return p.returncode == 0
 
@@ -549,7 +585,7 @@ def ensure_keys() -> None:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="vc-deploy", description=__doc__.split("\n\n")[0])
     ap.add_argument("mode", choices=["preflight", "install", "upgrade", "uninstall", "check", "status", "run",
-                                        "logs", "setup-key", "cleanup-v1"])
+                                        "logs", "setup-key"])
     ap.add_argument("hosts", nargs="*", help="[user@]host[:port] ...")
     ap.add_argument("--hosts-file")
     ap.add_argument("--enrolled", action="store_true",
@@ -562,7 +598,6 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--parallel", type=int, default=4)
     ap.add_argument("--jump", help="reach the hosts through this SSH jump host ([user@]host[:port]), e.g. the hub")
     ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--apply", action="store_true", help="cleanup-v1: really delete (default: list only)")
     ap.add_argument("--verbose", action="store_true", help="show every check (partitions, hub, clock...)")
     ap.add_argument("--restricted", action="store_true", help="use the restricted deploy key (check/status/run/upgrade)")
     ap.add_argument("--from-ip", help="setup-key: restrict the key to this source address/CIDR")
@@ -619,6 +654,8 @@ def main(argv=None) -> int:
         args.remove_log = []   # nothing to change: just list the sources
     if args.mode == "upgrade" and args.restricted and not os.path.exists(SIGN_KEY):
         raise SystemExit("no signing key: run `vc-deploy setup-key` first")
+    if args.mode == "upgrade" and not args.restricted:
+        args.agent_version = agent_version()      # before any host: an upgrade without a version to prove is refused
     creds = Credentials(args.ask_pass and not args.restricted)
     if use_enrolled:
         if on_hub() and os.path.exists(HUB_CLI) and not args.admin_token:

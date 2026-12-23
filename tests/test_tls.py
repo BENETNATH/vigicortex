@@ -18,10 +18,10 @@ pytestmark = pytest.mark.skipif(
 def make(d, *args):
     return subprocess.run(
         ["bash", str(MAKE), "--dir", str(d), *args],
-        check=False,
         capture_output=True,
         text=True,
         env=dict(os.environ, VC_TLS_TEST="1"),
+        check=False,
     )
 
 
@@ -43,9 +43,9 @@ def test_files_and_permissions(tls):
     }
     out = subprocess.run(
         ["openssl", "x509", "-in", str(tls / "hub.pem"), "-noout", "-text"],
-        check=False,
         capture_output=True,
         text=True,
+        check=False,
     ).stdout
     assert "192.0.2.10" in out and "127.0.0.1" in out and "CA:FALSE" in out
 
@@ -234,21 +234,21 @@ def test_portal_install_command_runs_without_curl(tls, settings, tmp_path):
         )
         r = subprocess.run(
             ["bash", "-c", run],
-            check=False,
             capture_output=True,
             text=True,
             cwd=tmp_path,
             timeout=60,
+            check=False,
         )
         assert r.returncode == 0 and "FETCHED-OK" in r.stdout, r.stdout + r.stderr
         bad = run.replace(hashlib_of(dist / "vc-agent"), "0" * 64)
         r = subprocess.run(
             ["bash", "-c", bad],
-            check=False,
             capture_output=True,
             text=True,
             cwd=tmp_path,
             timeout=60,
+            check=False,
         )
         assert (
             "FETCHED-OK" not in r.stdout

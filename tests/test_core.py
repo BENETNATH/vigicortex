@@ -5,9 +5,9 @@ import os
 import sqlite3
 import stat
 import time
+import urllib.error
 from types import SimpleNamespace
 from typing import ClassVar
-from urllib.error import HTTPError
 
 import pytest
 from pydantic import ValidationError
@@ -70,7 +70,7 @@ def test_tokens_codes_are_hashed_and_unique():
 def test_ip_allowlist_fails_closed():
     assert security.ip_allowed("10.1.2.3", ())  # no list configured: open
     assert security.ip_allowed("10.1.2.3", ("10.0.0.0/8",))
-    assert not security.ip_allowed("192.168.1.1", ("10.0.0.0/8",))
+    assert not security.ip_allowed("198.51.100.1", ("10.0.0.0/8",))
     assert not security.ip_allowed("not-an-ip", ("10.0.0.0/8",))
     assert not security.ip_allowed(
         "10.1.2.3", ("garbage",)
@@ -90,11 +90,11 @@ def test_lockout_and_ratelimit():
 
 
 def test_clean_text_strips_control_and_bidi():
-    t = security.clean_text("ok\x00\x1b[31m red \u202e\u2066 end\ufeff", 100)
+    t = security.clean_text("ok\x00\x1b[31m red ‮⁦ end﻿", 100)  # noqa: PLE2502
     assert (
         "\x1b" not in t
-        and "\u202e" not in t
-        and "\u2066" not in t
+        and "‮" not in t  # noqa: PLE2502
+        and "⁦" not in t  # noqa: PLE2502
         and "\x00" not in t
         and "end" in t
     )
@@ -679,7 +679,7 @@ def test_backup_skipped_on_low_disk_raises_finding_and_digest_still_runs(
         )
 
 
-# ------------------------------------------------------------------ e-mail variants and Matrix (v1 parity)
+# ------------------------------------------------------------------ e-mail variants and Matrix
 
 
 class FakeSMTP:
@@ -818,7 +818,7 @@ def test_matrix_login_alias_send_and_relogin(matrix_server, monkeypatch, tmp_pat
     ] * 2  # alias resolved once
     assert state["sent"][0][2].startswith("[HIGH] SSH brute force")
     state["expire_next"] = True
-    with pytest.raises(HTTPError):
+    with pytest.raises(urllib.error.HTTPError):
         notify.send_matrix(
             st, "x", "b", "low"
         )  # 401: delivery fails, retried next cycle
@@ -1274,7 +1274,7 @@ def test_directory_logins_are_not_failures(s):
                 "Accepted password for <u> from <ip> port <n> ssh2",
                 n=15,
                 ips=ip,
-                sample="Accepted password for petitdadm from 192.0.2.24 port 54144 ssh2",
+                sample="Accepted password for alice from 192.0.2.24 port 54144 ssh2",
             ),
             ev(
                 "sudo",
@@ -1369,3 +1369,99 @@ def test_eol_dates_setting(monkeypatch, tmp_path):
         EOL_DATES="bullseye=2029-06-30, bad=x, jammy=2032-05-31",
     )
     assert s.eol_dates == {"bullseye": "2029-06-30", "jammy": "2032-05-31"}
+
+
+def _version_report(versions, docker="ok"):
+    from vigicortex.models import Collection, Container, Report
+
+    return Report(
+        containers=[Container(name=n, version=v) for n, v in versions],
+        collection=Collection(docker=docker),
+    )
+
+
+def test_container_version_unknown_finding(s):
+    from vigicortex import analysis
+
+    hid, hid2 = add_host(s), add_host(s, "vm2")
+    now = time.time()
+    with dbm.session(s.db_path) as c:
+        # containers exist, some without a known version -> one coverage finding (low),
+        # detail carries the names and the count
+        analysis.container_version_findings(
+            c, hid, _version_report([("web", "1.31.2"), ("db", ""), ("cache", "")]), now
+        )
+        r = c.execute(
+            "SELECT kind, severity, status, title, detail FROM findings "
+            "WHERE key='coverage:container-version-unknown'"
+        ).fetchone()
+        assert (
+            r["kind"] == "coverage" and r["severity"] == "low" and r["status"] == "open"
+        )
+        assert "2 image(s)" in r["title"]
+        assert json.loads(r["detail"]) == {"containers": ["db", "cache"], "count": 2}
+        # every container versioned -> resolved
+        analysis.container_version_findings(
+            c, hid, _version_report([("web", "1.31.2"), ("db", "2")]), now + 1
+        )
+        assert (
+            c.execute(
+                "SELECT status FROM findings WHERE key='coverage:container-version-unknown'"
+            ).fetchone()[0]
+            == "resolved"
+        )
+        # no container at all -> nothing raised
+        analysis.container_version_findings(c, hid, _version_report([]), now + 2)
+        assert (
+            c.execute(
+                "SELECT COUNT(*) FROM findings WHERE host_id=? AND key='coverage:container-version-unknown' "
+                "AND status='open'",
+                (hid,),
+            ).fetchone()[0]
+            == 0
+        )
+        # docker not ok -> no data, no finding (collection:docker already covers it)
+        analysis.container_version_findings(
+            c, hid2, _version_report([("db", "")], docker="error"), now
+        )
+        assert (
+            c.execute(
+                "SELECT 1 FROM findings WHERE host_id=? AND key='coverage:container-version-unknown'",
+                (hid2,),
+            ).fetchone()
+            is None
+        )
+        # the other coverage findings are left alone by this mechanism
+        fnd.upsert(c, hid, "coverage", "coverage:eol", "low", "eol", {}, now)
+        analysis.container_version_findings(
+            c, hid, _version_report([("db", "")]), now + 3
+        )
+        assert (
+            c.execute(
+                "SELECT status FROM findings WHERE key='coverage:eol'"
+            ).fetchone()[0]
+            == "open"
+        )
+
+
+def test_sync_cve_findings_keeps_container_version_finding(s):
+    """C2: the scheduler calls sync_cve_findings with no keep set (feed rematch). The finding
+    must survive: its lifecycle belongs entirely to container_version_findings."""
+    from vigicortex import analysis
+
+    hid = add_host(s)
+    now = time.time()
+    with dbm.session(s.db_path) as c:
+        analysis.container_version_findings(c, hid, _version_report([("web", "")]), now)
+        host = c.execute("SELECT * FROM hosts WHERE id=?", (hid,)).fetchone()
+        analysis.sync_cve_findings(
+            c, host, "ok", now + 1
+        )  # scheduler signature, no keep_coverage
+        assert (
+            c.execute(
+                "SELECT status FROM findings WHERE key='coverage:container-version-unknown'"
+                " AND host_id=?",
+                (hid,),
+            ).fetchone()[0]
+            == "open"
+        )

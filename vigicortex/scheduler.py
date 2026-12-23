@@ -66,6 +66,8 @@ def run_cycle(settings, now: float | None = None) -> dict:
         hygiene.self_checks(c, settings, now=now)
         _kv_set(c, "last_cycle", str(now))
     out["notified"] = notify.dispatch_pending(settings)
+    if settings.heartbeat_url:
+        out["heartbeat"] = notify.heartbeat(settings)
     return out
 
 

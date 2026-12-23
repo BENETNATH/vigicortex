@@ -46,7 +46,7 @@
 </tbody></table></div></div>
 <div><h2>Containers <small>{{ h.containers|length }}</small></h2>
 <div class="tablewrap"><table><tbody>
-{% for c in h.containers %}<tr><td><a href="/hosts/{{ h.name }}/logs?source={{ ('docker:' ~ c.name)|urlencode }}">{{ c.name }}</a></td><td><span class="badge {{ 'ok' if c.state == 'running' and c.health in (none, '', 'healthy') else 'warn' }}">{{ c.state }}{% if c.health %} · {{ c.health }}{% endif %}</span></td><td class="num faint">{{ c.restarts }} restarts</td></tr>
+{% for c in h.containers %}<tr><td><a href="/hosts/{{ h.name }}/logs?source={{ ('docker:' ~ c.name)|urlencode }}">{{ c.name }}</a></td><td><span class="badge {{ 'ok' if c.state == 'running' and c.health in (none, '', 'healthy') else 'warn' }}">{{ c.state }}{% if c.health %} · {{ c.health }}{% endif %}</span></td><td class="num faint">{{ c.restarts }} restarts</td><td>{{ c.version or '—' }}</td></tr>
 {% else %}<tr><td class="empty">none reported</td></tr>{% endfor %}
 </tbody></table></div></div>
 </div>

@@ -33,10 +33,7 @@ def cmd_init(a) -> int:
 
 
 def _has_admin(s) -> bool:
-    from . import accounts
-
     dbm.init(s.db_path)
-    accounts.bootstrap(s.db_path, s)
     with dbm.reader(s.db_path) as c:
         return bool(
             c.execute(
@@ -133,9 +130,8 @@ def cmd_user(a) -> int:
         )
         for r in rows:
             print(
-                f"{r['username']:<24} {r['role']:<9} 2FA {r['mfa'] or 'off':<6} "
-                f"last sign-in {day(r['last_login'])}"
-                f"{'  DISABLED' if r['disabled'] else ''}"
+                f"{r['username']:<24} {r['role']:<9} 2FA {r['mfa'] or 'off':<6}"
+                f" last sign-in {day(r['last_login'])}{'  DISABLED' if r['disabled'] else ''}"
             )
         if not rows:
             print("no account: vigicortex-hub set-password")
@@ -202,9 +198,8 @@ def cmd_tokens(a) -> int:
     day = lambda t: time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t else "never"
     for r in rows:
         print(
-            f"{r['label']:<20} {r['scope']:<6} created {day(r['created_at'])}  "
-            f"last used {day(r['last_used'])}"
-            f"{'  REVOKED' if r['revoked'] else ''}"
+            f"{r['label']:<20} {r['scope']:<6} created {day(r['created_at'])}"
+            f"  last used {day(r['last_used'])}{'  REVOKED' if r['revoked'] else ''}"
         )
     if not rows:
         print("no API token")
@@ -280,10 +275,9 @@ def cmd_check(a) -> int:
     server.check_transport(s)
     print("data dir      :", s.data_dir)
     print(
-        f"listeners     : ingest {'https' if s.tls_cert else 'http'}"
-        f"://{s.ingest_bind}:{s.ingest_port:d}, "
-        f"portal {'https' if server.admin_tls(s) else 'http'}"
-        f"://{s.admin_bind}:{s.admin_port:d}"
+        f"listeners     : ingest {'https' if s.tls_cert else 'http'}://"
+        f"{s.ingest_bind}:{s.ingest_port}, portal "
+        f"{'https' if server.admin_tls(s) else 'http'}://{s.admin_bind}:{s.admin_port}"
     )
     print(
         "public url    :",
@@ -305,6 +299,12 @@ def cmd_check(a) -> int:
     for msg in server.portal_exposure(s):
         print("warning       :", msg)
     print("notifications :", ", ".join(notify.channels(s)) or "none")
+    print(
+        "heartbeat     :",
+        (f"{urllib.parse.urlsplit(s.heartbeat_url).netloc} (pinged after every cycle)")
+        if s.heartbeat_url
+        else "none: nobody is told if the hub itself stops (set VC_HEARTBEAT_URL)",
+    )
     if "email" in notify.channels(s):
         mode = (
             "implicit TLS"
@@ -315,14 +315,14 @@ def cmd_check(a) -> int:
             mode += ", certificate checked against " + s.smtp_ca_file
         elif not s.smtp_tls_verify:
             mode += ", certificate NOT verified (VC_SMTP_TLS_VERIFY=0: a network attacker could read alerts)"
+        crit = (
+            " (+critical: " + ", ".join(s.smtp_critical_to) + ")"
+            if s.smtp_critical_to
+            else ""
+        )
         print(
-            f"e-mail        : {s.smtp_host}:{s.smtp_port:d}, {mode}, "
-            f"to {', '.join(s.smtp_to)}"
-            + (
-                f" (+critical: {', '.join(s.smtp_critical_to)})"
-                if s.smtp_critical_to
-                else ""
-            )
+            f"e-mail        : {s.smtp_host}:{s.smtp_port}, {mode},"
+            f" to {', '.join(s.smtp_to)}{crit}"
         )
     from . import logs
 
@@ -341,8 +341,8 @@ def cmd_check(a) -> int:
     print(
         "agent alerts  :",
         (
-            f"on (grace {s.agent_grace_critical_min:d} min critical, "
-            f"{s.agent_grace_min:d} min other)"
+            f"on (grace {s.agent_grace_critical_min} min critical,"
+            f" {s.agent_grace_min} min other)"
         )
         if s.agent_alerts
         else "off",
@@ -376,10 +376,8 @@ def cmd_notify_test(args) -> int:
         errors,
     )
     for ch in chans:
-        print(
-            f"{ch:<8} "
-            f"{'OK' if ch in ok else 'FAILED: ' + errors.get(ch, 'unknown error')}"
-        )
+        status = "OK" if ch in ok else "FAILED: " + errors.get(ch, "unknown error")
+        print(f"{ch:<8} {status}")
     return 0 if len(ok) == len(chans) else 1
 
 

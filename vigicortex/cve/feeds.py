@@ -221,8 +221,7 @@ def parse_oval(open_stream: Callable[[], IO[bytes]], codename: str) -> Iterator[
     """Two streaming passes over an OVAL file -> (pkg, cve, codename, sec, sev).
 
     Pass 1 collects the (small) lookup tables: tests, objects, states and
-    variables. Pass 2 walks the definitions. Semantics are those of the v1
-    parser: only non-negated `version < fix` leaves count, USN advisories can
+    variables. Pass 2 walks the definitions. Semantics: only non-negated `version < fix` leaves count, USN advisories can
     carry several CVEs and several packages, first entry wins.
     """
     tests: dict[str, tuple[str, str]] = {}
@@ -320,7 +319,7 @@ def parse_oval(open_stream: Callable[[], IO[bytes]], codename: str) -> Iterator[
                 if root_c is not None:
                     conds: list = []
 
-                    def walk(node, negated: bool, conds=conds) -> None:
+                    def walk(node, negated: bool, conds: list) -> None:
                         for child in node:
                             t = _local(child.tag)
                             n = negated
@@ -330,9 +329,9 @@ def parse_oval(open_stream: Callable[[], IO[bytes]], codename: str) -> Iterator[
                                 if not n:
                                     conds.append(child.get("test_ref"))
                             elif t == "criteria":
-                                walk(child, n)
+                                walk(child, n, conds)
 
-                    walk(root_c, False)
+                    walk(root_c, False, conds)
                     for tref in conds:
                         pair = tests.get(tref)
                         if not pair:

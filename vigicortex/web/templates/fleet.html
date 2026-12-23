@@ -23,7 +23,7 @@
 <div class="panel empty">No host enrolled yet. {% if me and me.can('operate') %}<a href="/enroll">Add the first one</a>.{% endif %}</div>
 {% else %}
 <div class="tablewrap fleet"><div class="scroll-hint">Scroll sideways for the other columns; the host name stays in place.</div><table>
-<thead><tr><th>Host</th><th>Address</th><th>State</th><th>Collect</th><th>System</th><th>Open findings</th><th>Updates</th><th>Disk</th><th>Memory</th><th class="num">Load</th><th>Last report</th></tr></thead>
+<thead><tr><th>Host</th><th>Address</th><th>State</th><th>Collect</th><th>System</th><th>Agent</th><th>Open findings</th><th>Updates</th><th>Disk</th><th>Memory</th><th class="num">Load</th><th>Last report</th></tr></thead>
 <tbody>
 {% for h in hosts %}
 <tr>
@@ -32,6 +32,7 @@
   <td class="nowrap"><span class="dot {{ h.state }}"></span>{{ {'ok': 'reporting', 'silent': 'late', 'down': 'down', 'never': 'never reported'}[h.state] }}{% if h.reboot %} <span class="badge warn">reboot</span>{% endif %}</td>
   <td><div class="col-chips"><span class="chip {{ h.collect.chip }}">{{ h.collect.label }}</span></div></td>
   <td>{{ h.os }}<br><span class="faint mono">{{ h.kernel }}</span></td>
+  <td class="nowrap" title="agent version the hub received with the last report">{{ h.client_version or '?' }}{% if h.client_version and h.client_version != version %} <span class="badge warn" title="agent differs from hub {{ version }} — run client/vc-deploy upgrade">≠</span>{% endif %}</td>
   <td class="nowrap">{% for s in ['critical','high','medium','low'] %}{% if h.findings.get(s) %}<a class="sev compact sev-{{ s }}" href="/findings?host={{ h.name }}&amp;min_severity={{ s }}">{{ h.findings[s] }} {{ s }}</a> {% endif %}{% endfor %}{% if not h.findings %}<span class="badge ok">none</span>{% endif %}</td>
   <td>{% if h.pending_updates %}<span class="badge warn">{{ h.pending_updates }} package{{ '' if h.pending_updates == 1 else 's' }}</span>{% else %}<span class="faint">up to date</span>{% endif %}</td>
   <td>{% if h.disk_max is not none %}<div class="barcell"><div class="bar {{ 'bad' if h.disk_max >= 90 else ('warn' if h.disk_max >= 80) }}" title="fullest partition: {{ '%.0f'|format(h.disk_max) }}%"><i class="w{{ (h.disk_max / 5)|round|int * 5 }}"></i></div><span class="pct faint">{{ '%.0f'|format(h.disk_max) }}%</span></div>{% else %}-{% endif %}</td>

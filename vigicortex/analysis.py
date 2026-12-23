@@ -8,6 +8,7 @@ import time
 from . import findings as fnd
 from .cve import store
 from .cve.store import SEV_RANK
+from .security import clean_text
 
 _LOOPBACK = ("127.", "::1", "[::1]", "localhost")
 
@@ -80,6 +81,9 @@ def _eol_finding(conn, host, now: float, overrides: dict | None) -> str | None:
         now,
     )
     return "coverage:eol"
+
+
+_CONTAINER_VERSION = "coverage:container-version-unknown"
 
 
 def sync_cve_findings(
@@ -186,7 +190,8 @@ def sync_cve_findings(
     eol = _eol_finding(conn, host, now, eol_overrides)
     if eol:
         cov.add(eol)
-    fnd.resolve_absent(conn, hid, "coverage", cov, now)
+    # _CONTAINER_VERSION is never closed here: its lifecycle belongs to container_version_findings
+    fnd.resolve_absent(conn, hid, "coverage", cov | {_CONTAINER_VERSION}, now)
 
 
 def collection_findings(conn, hid: int, col, now: float) -> None:
@@ -370,6 +375,41 @@ def health_findings(conn, host, report, previous_ports: list, now: float) -> Non
             now,
         )
     fnd.resolve_absent(conn, hid, "hygiene", hy, now)
+
+
+def container_version_findings(conn, hid: int, report, now: float) -> None:
+    """Containers whose image version cannot be determined (no OCI version label, tag not
+    numeric). VigiCortex does not match container images against vulnerability feeds; it shows
+    their versions so that you (or your agent) can check them. This finding says which ones the
+    fleet view cannot show. Owns this finding's whole lifecycle: sync_cve_findings always keeps
+    the key alive, so whatever decides here is final until the next report."""
+    # resolve_absent is per-kind: the other coverage keys (unsupported, no-feed, eol) belong
+    # to sync_cve_findings, so whatever is already open stays in the set to be left alone.
+    active = {
+        r["key"]
+        for r in conn.execute(
+            "SELECT key FROM findings WHERE host_id=? AND kind='coverage' AND status IN ('open','acked')",
+            (hid,),
+        )
+    }
+    active.discard(_CONTAINER_VERSION)
+    col = report.collection
+    if col is not None and col.docker == "ok":
+        unknown = [clean_text(c.name, 64) for c in report.containers if not c.version]
+        if unknown:
+            fnd.upsert(
+                conn,
+                hid,
+                "coverage",
+                _CONTAINER_VERSION,
+                "low",
+                f"Container version unknown for {len(unknown)} image(s): add an OCI version label "
+                "or a version tag to see what runs",
+                {"containers": unknown, "count": len(unknown)},
+                now,
+            )
+            active.add(_CONTAINER_VERSION)
+    fnd.resolve_absent(conn, hid, "coverage", active, now)
 
 
 def stale_hosts(conn, stale_after_min: int, now: float) -> None:

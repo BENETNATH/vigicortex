@@ -89,11 +89,20 @@ class Container(_M):
     status: str = Field("", max_length=64)
     restarts: int = Field(0, ge=0, le=10**7)
     health: str = Field("", max_length=16)
+    image_id: str = Field("", max_length=160)
+    created: str = Field("", max_length=40)
+    ports: str = Field("", max_length=200)
+    version: str = Field("", max_length=64)
 
     @field_validator("name", "image", "state", "status", "health")
     @classmethod
     def _c(cls, v: str) -> str:
         return clean_text(v, 128)
+
+    @field_validator("image_id", "created", "ports", "version")
+    @classmethod
+    def _cv(cls, v: str) -> str:
+        return clean_text(v, 200)
 
 
 class LogEvent(_M):
@@ -138,7 +147,7 @@ class SourceStatus(_M):
 
 
 class Collection(_M):
-    """What the agent could read in this run (sent by agents >= 2.0 with log-collection status)."""
+    """What the agent could read in this run (log-collection status; optional in a report)."""
 
     journal: Literal["ok", "off", "unavailable"] = "ok"
     journal_skipped: bool = False

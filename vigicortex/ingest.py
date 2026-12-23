@@ -36,7 +36,10 @@ def enroll(
     if row is None or row["used_at"] is not None or row["expires_at"] < now:
         raise IngestError(403, "invalid or expired enrollment code")
     # the code is bound to the name typed when it was created: short name, case-insensitive
-    if row["label"] and row["label"].split(".")[0].lower() != (hostname or "").lower():
+    if (
+        row["label"]
+        and row["label"].split(".")[0].lower() != (hostname or "").split(".")[0].lower()
+    ):
         raise IngestError(
             403,
             f"this enrollment code is for host '{row['label']}' but this machine is named "
@@ -190,6 +193,7 @@ def handle_report(
     analysis.health_findings(conn, fresh, report, previous_ports, now)
     analysis.collection_findings(conn, hid, report.collection, now)
     analysis._eol_finding(conn, fresh, now, settings.eol_dates)
+    analysis.container_version_findings(conn, hid, report, now)
     if inventory_changed:
         status = store.rematch_host(
             conn, fresh, settings.debian_suites, settings.ubuntu_codenames

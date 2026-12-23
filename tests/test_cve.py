@@ -81,9 +81,7 @@ def test_oval_fixtures_parse(tmp_path):
     db = tmp_path / "x.db"
     dbm.init(db)
     total = sum(
-        feeds.load_oval(
-            db, lambda i=i: io.BytesIO((FIX / f"oval_{i}.xml").read_bytes()), "jammy"
-        )
+        feeds.load_oval(db, lambda i=i: open(FIX / f"oval_{i}.xml", "rb"), "jammy")  # noqa: SIM115
         for i in range(3)
     )
     assert total >= 12

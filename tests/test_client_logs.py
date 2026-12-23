@@ -287,6 +287,107 @@ def test_split_docker_ts(agent):
     assert agent.split_docker_ts("no timestamp")[0] is None
 
 
+def test_container_view_extracts_image_fields(agent):
+    c = {
+        "Image": "nginx:1.31.2",
+        "ImageID": "sha256:" + "b" * 64,
+        "Created": "2026-12-01T10:23:45Z",
+        "Ports": [
+            {"IP": "0.0.0.0", "PrivatePort": 80, "PublicPort": 8080, "Type": "tcp"},
+            {"IP": "::", "PrivatePort": 53, "Type": "udp"},
+        ],
+    }
+    v = agent.container_view(c, {})
+    assert v["image_id"] == "sha256:" + "b" * 64
+    assert v["created"] == "2026-12-01T10:23:45Z"
+    assert v["ports"] == "8080->80/tcp, 53/udp"  # with and without PublicPort
+    # length caps: image_id <= 160, ports <= 200
+    v = agent.container_view(
+        {
+            "ImageID": "x" * 300,
+            "Ports": [{"PrivatePort": 3000 + i, "Type": "tcp"} for i in range(100)],
+        },
+        {},
+    )
+    assert len(v["image_id"]) <= 160 and len(v["ports"]) <= 200
+    # old Docker: fields absent or malformed -> defaults, no crash
+    for bad in (
+        {},
+        {"ImageID": None, "Created": None, "Ports": None},
+        {"Ports": 5},
+        {"Ports": "x"},
+    ):
+        v = agent.container_view(dict(bad, Image="nginx"), {})
+        assert v["image_id"] == "" and v["created"] == "" and v["ports"] == ""
+
+
+def test_container_view_version(agent):
+    # (a) the OCI label wins over the tag
+    info = {"Config": {"Labels": {"org.opencontainers.image.version": "1.31.11"}}}
+    assert agent.container_view({"Image": "nginx:1.31.2"}, info)["version"] == "1.31.11"
+    assert (
+        len(
+            agent.container_view(
+                {},
+                {"Config": {"Labels": {"org.opencontainers.image.version": "v" * 100}}},
+            )["version"]
+        )
+        <= 64
+    )
+    # an empty label falls back to the tag
+    assert (
+        agent.container_view(
+            {"Image": "nginx:1.31.2"},
+            {"Config": {"Labels": {"org.opencontainers.image.version": ""}}},
+        )["version"]
+        == "1.31.2"
+    )
+    # (b) a numeric tag, optionally suffixed with variant segment(s), is the version (v kept)
+    for image, want in (
+        ("nginx:1.31.2", "1.31.2"),
+        ("app:v3.16.0", "v3.16.0"),
+        ("redis:19", "19"),
+        ("nginx:1.31-alpine", "1.31"),
+        ("postgres:16-alpine", "16"),
+        ("postgres:11-alpine", "11"),
+        ("nginx:1.30.9-alpine", "1.30.9"),
+        ("pgvector/pgvector:0.8.7-pg18", "0.8.7"),
+        ("redis:7.4.12-alpine", "7.4.12"),
+        ("app:v1.6.6-alpine", "v1.6.6"),
+        ("nginx:1.30.9-alpine-slim", "1.30.9"),
+    ):
+        assert agent.container_view({"Image": image}, {})["version"] == want
+    # (c) otherwise unknown: latest, digest-only, no tag, registry:port/path, pre-releases
+    # (1.2.3-rc1 is not 1.2.3: never present a pre-release as the final version)
+    for image in (
+        "nginx:latest",
+        "nginx@sha256:" + "a" * 64,
+        "nginx",
+        "registry:5000/img",
+        "img:current",
+        "myapp-1.2.3",
+        "img:1.2.3-" + "a" * 60,  # variant tag > 64 chars
+        "team/app:1.2.3-rc1",
+        "app:2.0.0-beta2",
+        "app:2.0.0-nightly",
+        "",
+    ):
+        assert agent.container_view({"Image": image}, {})["version"] == ""
+
+
+def test_container_view_long_numeric_tag_is_unknown(agent):
+    """A legal Docker tag (up to 128 chars) made only of digits must NOT be emitted as-is:
+    Container(version, max 64) would reject the whole report (422). Unknown, never truncated."""
+    tag = (
+        "1234567890123456789.1234567890123456789.1234567890123456789.12345678901234567"
+    )
+    assert len(tag) == 77
+    assert agent.container_view({"Image": "img:" + tag}, {})["version"] == ""
+    # boundary: 64 chars is still the version, 65 is unknown
+    assert agent.container_view({"Image": "img:" + "1" * 64}, {})["version"] == "1" * 64
+    assert agent.container_view({"Image": "img:" + "1" * 65}, {})["version"] == ""
+
+
 class FakeDocker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
 
@@ -923,17 +1024,14 @@ def test_preflight_warns_without_machine_identity(agent, monkeypatch):
     assert levels(res, "machine identity") == []
 
 
-def test_preflight_detects_v1_leftovers_space_and_existing_install(agent, monkeypatch):
-    with open(agent.CONF_PATH, "w") as f:
-        f.write("VIGICORTEX_HUB=https://x\nTOKEN=abc\n")  # v1 key=value format
+def test_preflight_reports_low_space_and_existing_install(agent, monkeypatch):
     with open(agent.TOKEN_PATH, "w") as f:
         f.write("vct_x")
     monkeypatch.setattr(agent, "free_kb", lambda p: 100)
     res = agent.preflight(pf_args(hub="https://127.0.0.1:1"), need_root=False)
     msgs = " | ".join(m for lv, m in res if lv == "fail")
-    assert "v1 format" in msgs and "cleanup-v1" in msgs and "100 KB free" in msgs
+    assert "100 KB free" in msgs
     assert levels(res, "already enrolled") == ["warn"]
-    assert agent.main(["status"]) in (0, 2)  # a v1 config never crashes
 
 
 def test_preflight_os_and_systemd_requirements(agent, monkeypatch):
@@ -1033,8 +1131,7 @@ def test_full_install_order_and_files(sandbox_install, tmp_path):
     assert "url = https://hub.example.org" in conf and "[log:myapp]" in conf
     assert oct(os.stat(agent.TOKEN_PATH).st_mode & 0o777) == "0o640"
     with open(agent.TOKEN_PATH) as f:
-        token = f.read()
-    assert token.strip() == "vct_" + "A" * 30
+        assert f.read().strip() == "vct_" + "A" * 30
     assert any(
         e == ("run", "systemctl start --wait vigicortex-agent.service")
         for e in events[enroll_at:]

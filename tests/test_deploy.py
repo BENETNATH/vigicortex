@@ -3,6 +3,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import stat
 import subprocess
 import threading
@@ -49,7 +50,15 @@ elif "mktemp -d" in cmd:
 elif cmd.startswith("umask 077; cat >"):
     open(os.path.join(os.environ["FAKE_SSH_FILES"], os.path.basename(cmd.split(">")[1].strip())), "wb").write(stdin)
 elif cmd == "id -un":
-    print("benoit")
+    print("alice")
+if "A.new" in cmd:
+    # the upgrade snippet proves the version in service: report what this checkout ships
+    # (FAKE_AGENT_VERSION="" simulates an agent whose status carries no version line)
+    v = os.environ.get("FAKE_AGENT_VERSION", "")
+    if v:
+        print("vc-agent %s" % v)
+    print("upgraded, last ok:    5s ago")
+    sys.exit(0)
 if cmd.startswith("sudo") and " preflight " in cmd:
     rc = int(os.environ.get("FAKE_PREFLIGHT_RC", os.environ.get("FAKE_SSH_RC", "0")))
     print("[ok  ] python 3.11")
@@ -98,6 +107,12 @@ def fake_env(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(d) + os.pathsep + os.environ["PATH"])
     monkeypatch.setenv("FAKE_SSH_LOG", str(tmp_path / "ssh.log"))
     monkeypatch.setenv("FAKE_SSH_FILES", str(files))
+    version = re.search(
+        r'^VERSION = "([^"]+)"',
+        (ROOT / "client" / "vc-agent").read_text(),
+        re.MULTILINE,
+    ).group(1)
+    monkeypatch.setenv("FAKE_AGENT_VERSION", version)
     srv = http.server.HTTPServer(("127.0.0.1", 0), AdminStub)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     AdminStub.seen = []
@@ -105,6 +120,7 @@ def fake_env(tmp_path, monkeypatch):
         "log": tmp_path / "ssh.log",
         "files": files,
         "admin": f"http://127.0.0.1:{srv.server_port}",
+        "agent_version": version,
     }
     srv.shutdown()
 
@@ -126,7 +142,7 @@ def test_parse_hosts(dep, tmp_path):
         dep.parse_hosts([])
 
 
-def test_askpass_helper_and_cleanup(dep, monkeypatch):
+def test_askpass_helper(dep, monkeypatch):
     monkeypatch.setattr(dep.getpass, "getpass", lambda prompt="": "s3cret pass")
     c = dep.Credentials(True)
     d = c.dir
@@ -336,6 +352,50 @@ def test_upgrade_and_check_use_sudo_and_agent(dep, fake_env, monkeypatch):
     assert any("runuser -u vigicortex" in c and c.endswith("check'") for c in cmds)
 
 
+def test_upgrade_success_names_the_confirmed_version(dep, fake_env, capsys):
+    """The success message carries the version the agent confirmed on the host."""
+    assert dep.main(["upgrade", "vm-a"]) == 0
+    assert (
+        "upgraded, agent {}".format(fake_env["agent_version"])
+        in capsys.readouterr().out
+    )
+
+
+def test_upgrade_fails_when_the_agent_reports_another_version(
+    dep, fake_env, monkeypatch, capsys
+):
+    """[7] reported != shipped: the host FAILEDs, naming both versions."""
+    monkeypatch.setenv("FAKE_AGENT_VERSION", "9.9.9")
+    assert dep.main(["upgrade", "vm-a"]) == 1
+    out = capsys.readouterr().out
+    assert (
+        "FAILED" in out
+        and "agent reports 9.9.9, expected {}".format(fake_env["agent_version"]) in out
+    )
+
+
+def test_upgrade_fails_closed_without_a_version_line(
+    dep, fake_env, monkeypatch, capsys
+):
+    """[8] no version line in the remote output: FAILED, fail-closed — never a silent pass."""
+    monkeypatch.setenv("FAKE_AGENT_VERSION", "")
+    assert dep.main(["upgrade", "vm-a"]) == 1
+    assert "cannot verify the installed agent version" in capsys.readouterr().out
+
+
+def test_upgrade_refuses_an_unparseable_agent_file_before_any_host(
+    dep, fake_env, monkeypatch, tmp_path
+):
+    """[9] the shipped agent file carries no VERSION literal: abort before any host is touched."""
+    bad = tmp_path / "vc-agent"
+    bad.write_text("#!/usr/bin/env python3\n# no VERSION literal here\n")
+    monkeypatch.setattr(dep, "AGENT_FILE", str(bad))
+    with pytest.raises(SystemExit) as e:
+        dep.main(["upgrade", "vm-a"])
+    assert "VERSION" in str(e.value)
+    assert not fake_env["log"].exists()  # no host contacted
+
+
 def test_setup_key_and_restricted_calls(dep, fake_env, monkeypatch, tmp_path):
     monkeypatch.setattr(dep, "KEY_DIR", str(tmp_path / "keys"))
     monkeypatch.setattr(dep, "DEPLOY_KEY", str(tmp_path / "keys" / "deploy"))
@@ -349,7 +409,7 @@ def test_setup_key_and_restricted_calls(dep, fake_env, monkeypatch, tmp_path):
     assert 'from="198.51.100.0/24"' in key_line and "ssh-ed25519" in key_line
     sudoers = (files / "sudoers").read_text().splitlines()
     assert sudoers == [
-        f"benoit ALL=(root) NOPASSWD: /usr/local/lib/vigicortex/vc-deploy-helper {v}"
+        f"alice ALL=(root) NOPASSWD: /usr/local/lib/vigicortex/vc-deploy-helper {v}"
         for v in ("check", "status", "run", "upgrade")
     ]
     assert (files / "signers").read_text().startswith("vigicortex ssh-ed25519 ")
@@ -371,7 +431,7 @@ def test_setup_key_and_restricted_calls(dep, fake_env, monkeypatch, tmp_path):
     sp, al = tmp_path / "a.sig", tmp_path / "allowed"
     sp.write_bytes(sig)
     al.write_text((files / "signers").read_text())
-    with open(agent, "rb") as agent_file:
+    with open(agent, "rb") as agent_stdin:
         ok = subprocess.run(
             [
                 "ssh-keygen",
@@ -386,7 +446,7 @@ def test_setup_key_and_restricted_calls(dep, fake_env, monkeypatch, tmp_path):
                 "-s",
                 str(sp),
             ],
-            stdin=agent_file,
+            stdin=agent_stdin,
             capture_output=True,
             check=False,
         )
@@ -457,20 +517,6 @@ def test_helper_refuses_other_verbs(tmp_path):
     ).returncode in (126, 126)
 
 
-def test_cleanup_v1_over_ssh_is_dry_run_unless_apply(dep, fake_env):
-    assert dep.main(["cleanup-v1", "vm-a"]) == 0
-    cmds = [eval(l)["cmd"] for l in fake_env["log"].read_text().splitlines()]
-    run = [c for c in cmds if "cleanup-v1.sh" in c and c.startswith("sudo")]
-    assert run and "--apply" not in run[0] and "--role client" in run[0]
-    assert (fake_env["files"] / "cleanup-v1.sh").read_bytes() == (
-        ROOT / "deploy" / "cleanup" / "cleanup-v1.sh"
-    ).read_bytes()
-    fake_env["log"].write_text("")
-    assert dep.main(["cleanup-v1", "vm-a", "--apply"]) == 0
-    cmds = [eval(l)["cmd"] for l in fake_env["log"].read_text().splitlines()]
-    assert any("--apply --yes" in c for c in cmds if "cleanup-v1.sh" in c)
-
-
 def test_temp_dir_fallback_and_full_disks(dep, fake_env, monkeypatch, capsys):
     monkeypatch.setenv(
         "FAKE_TMP", "/var/tmp/vc-deploy.XyZ789"
@@ -519,7 +565,11 @@ def _run_tmp_snippet(dep, tmp_path, free, home):
         os.environ, PATH=str(bindir) + os.pathsep + os.environ["PATH"], HOME=str(home)
     )
     return subprocess.run(
-        ["sh", "-c", calls["cmd"]], capture_output=True, env=env, text=True, check=False
+        ["sh", "-c", calls["cmd"]],
+        capture_output=True,
+        env=env,
+        text=True,
+        check=False,
     )
 
 
@@ -584,7 +634,7 @@ def test_upgrade_script_really_is_atomic_and_verified(tmp_path):
     for name, body in (
         ("install", '#!/bin/sh\nshift 6; cp "$1" "$2"; chmod 755 "$2"\n'),
         ("systemctl", '#!/bin/sh\necho "$@" >> "$SYS_LOG"\nexit ${SYS_RC:-0}\n'),
-        ("runuser", '#!/bin/sh\necho "last ok:    5s ago"\n'),
+        ("runuser", '#!/bin/sh\necho "vc-agent 9.9.9"\necho "last ok:    5s ago"\n'),
     ):
         (bindir / name).write_text(body)
         (bindir / name).chmod(0o755)
@@ -597,7 +647,11 @@ def test_upgrade_script_really_is_atomic_and_verified(tmp_path):
         SYS_LOG=str(tmp_path / "systemctl.log"),
     )
     run = lambda **e: subprocess.run(
-        ["sh", "-c", cmd], capture_output=True, text=True, env={**env, **e}, check=False
+        ["sh", "-c", cmd],
+        capture_output=True,
+        text=True,
+        env={**env, **e},
+        check=False,
     )
     (up / "vc-agent").write_text("this is not python(\n")
     r = run()
@@ -611,6 +665,9 @@ def test_upgrade_script_really_is_atomic_and_verified(tmp_path):
         and "upgraded" in r.stdout
         and "new" in (lib / "vc-agent").read_text()
     )
+    assert (
+        "vc-agent 9.9.9" in r.stdout
+    )  # the version in service is reported, not assumed
     assert "old" in (lib / "vc-agent.prev").read_text()
     assert (
         "try-restart vigicortex-docker-proxy.service"
@@ -642,9 +699,9 @@ def test_jump_host_and_hub_defaults(dep, fake_env, monkeypatch, tmp_path):
     assert (
         os.environ["VC_INGEST_URL"] == "https://explicit.example.org"
     )  # explicit settings win
-    assert dep.main(["status", "vm-a", "--jump", "benoit@192.0.2.10"]) == 0
+    assert dep.main(["status", "vm-a", "--jump", "alice@192.0.2.10"]) == 0
     argv = eval(fake_env["log"].read_text().splitlines()[0])["argv"]
-    assert argv[argv.index("-J") + 1] == "benoit@192.0.2.10"
+    assert argv[argv.index("-J") + 1] == "alice@192.0.2.10"
     with pytest.raises(SystemExit):
         dep.main(["status", "vm-a", "--jump", "x;id"])
 

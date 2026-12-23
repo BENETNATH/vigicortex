@@ -6,10 +6,11 @@ import re
 import time
 
 import pytest
+from conftest import add_admin
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from vigicortex import app_admin, app_ingest, config, security
+from vigicortex import __version__, app_admin, app_ingest, config, security
 from vigicortex import db as dbm
 
 PW = "correct horse battery staple"
@@ -26,10 +27,10 @@ def hub(tmp_path, monkeypatch):
     monkeypatch.setenv("VC_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("VC_ALLOW_INSECURE_HTTP", "1")
     monkeypatch.setenv("VC_DISABLE_FEEDS", "1")
-    monkeypatch.setenv("VC_OPERATOR_PASSWORD_HASH", security.hash_password(PW))
     s = config.load()
     s.data_dir.mkdir(parents=True)
     dbm.init(s.db_path)
+    add_admin(s, PW)
     return s
 
 
@@ -40,7 +41,7 @@ def basic():
 
 
 def enroll_report(s, name, collection=None):
-    """Enroll a host and push one report, optionally with a collection block (agents >= 2.0)."""
+    """Enroll a host and push one report, optionally with a collection block."""
     machine = "a" * 64
     ing = TestClient(app_ingest.create_app(s))
     code = security.new_enroll_code()
@@ -200,6 +201,32 @@ def test_next_digest_follows_the_utc_clock_whatever_the_hub_time_zone(
     finally:
         monkeypatch.undo()
         time.tzset()
+
+
+def test_fleet_agent_column_shows_the_version_and_flags_a_differs(hub):
+    """[10] the fleet page shows the agent version per host: sober when it equals the hub, flagged
+    when it differs (the upgrade is the fix), '?' when no version was ever reported."""
+    enroll_report(hub, "same-1")
+    enroll_report(hub, "old-1")
+    enroll_report(hub, "blank-1")
+    with dbm.session(hub.db_path) as c:
+        c.execute(
+            "UPDATE hosts SET client_version=? WHERE name=?", (__version__, "same-1")
+        )
+        c.execute("UPDATE hosts SET client_version=? WHERE name=?", ("0.9.0", "old-1"))
+        c.execute("UPDATE hosts SET client_version=? WHERE name=?", ("", "blank-1"))
+    page = TestClient(app_admin.create_app(hub)).get("/", headers=basic()).text
+    assert "<th>Agent</th>" in page
+
+    def row(name):
+        return page.split(f'<a href="/hosts/{name}">', 1)[1].split("</tr>", 1)[0]
+
+    assert f">{__version__}<" in row("same-1") and "badge warn" not in row("same-1")
+    assert (
+        f'<span class="badge warn" title="agent differs from hub {__version__} — run client/vc-deploy '
+        'upgrade">≠</span>'
+    ) in row("old-1")
+    assert ">?<" in row("blank-1")
 
 
 def test_action_needed_panel_ranks_and_caps(hub):

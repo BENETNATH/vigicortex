@@ -38,7 +38,11 @@ def grace_seconds(settings, severity: str) -> int:
 
 def held(settings, row, now: float) -> bool:
     """True while a pending finding is still reserved for the agent."""
-    since = dict(row).get("alert_since") or row["first_seen"]
+    since = (
+        row["alert_since"]
+        if "alert_since" in row.keys() and row["alert_since"]  # noqa: SIM118
+        else row["first_seen"]
+    )
     return now - since < grace_seconds(settings, row["severity"])
 
 

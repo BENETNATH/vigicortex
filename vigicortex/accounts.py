@@ -18,7 +18,6 @@ import re
 import secrets
 import time
 
-from . import db as dbm
 from .security import hash_password, hash_secret, verify_password
 
 ROLES = ("viewer", "operator", "admin")
@@ -212,34 +211,6 @@ def session_user(c, sid: str, now: float | None = None):
 def end_session(c, sid: str) -> None:
     if sid:
         c.execute("DELETE FROM sessions WHERE sid_hash=?", (hash_secret(sid),))
-
-
-# ------------------------------------------------------------------ bootstrap --
-def bootstrap(db_path, settings) -> str | None:
-    """First start after the upgrade: the single v2.0 operator (operator.json, or
-    VC_OPERATOR_PASSWORD_HASH) becomes an admin account. Only while there is no admin account
-    (and no account of that name), so it never overrides what an admin set up."""
-    with dbm.session(db_path) as c:
-        if c.execute("SELECT COUNT(*) FROM users WHERE role='admin'").fetchone()[0]:
-            return None
-        user, h = settings.operator_user, settings.operator_password_hash
-        if not h:
-            try:
-                j = json.loads(settings.operator_file.read_text())
-                user, h = j.get("user") or user, j["hash"]
-            except (OSError, ValueError, KeyError):
-                return None
-        if not (USERNAME_RE.match(user) and h.startswith("scrypt$")) or get_user(
-            c, user
-        ):
-            return None
-        now = time.time()
-        c.execute(
-            "INSERT INTO users(username, pw_hash, role, created_at, pw_changed_at) VALUES(?,?,?,?,?)",
-            (user, h, "admin", now, now),
-        )
-        dbm.audit(c, "system", "user-imported", f"{user}:admin")
-        return user
 
 
 # ------------------------------------------------------------ two-factor (2FA) --

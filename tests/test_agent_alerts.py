@@ -6,6 +6,7 @@ import sqlite3
 import time
 
 import pytest
+from conftest import add_admin
 from fastapi.testclient import TestClient
 
 from vigicortex import agent_alerts, app_admin, config, notify, scheduler, security
@@ -26,7 +27,6 @@ def make_settings(tmp_path, monkeypatch, **env):
         "DISABLE_FEEDS": "1",
         "NTFY_URL": "https://ntfy.example.org/alerts",
         "AGENT_ALERTS": "1",
-        "OPERATOR_PASSWORD_HASH": security.hash_password(PW),
     }
     base.update(env)
     for k, v in base.items():
@@ -34,7 +34,16 @@ def make_settings(tmp_path, monkeypatch, **env):
     s = config.load()
     s.data_dir.mkdir(parents=True, exist_ok=True)
     dbm.init(s.db_path)
+    if not dbm_has_admin(s):
+        add_admin(s, PW)
     return s
+
+
+def dbm_has_admin(s) -> bool:
+    with dbm.reader(s.db_path) as c:
+        return bool(
+            c.execute("SELECT COUNT(*) FROM users WHERE role='admin'").fetchone()[0]
+        )
 
 
 @pytest.fixture()
@@ -77,7 +86,7 @@ def agent_token(st, scope="agent"):
     with dbm.session(st.db_path) as c:
         c.execute(
             "INSERT INTO api_tokens(token_hash, label, scope, created_at) VALUES(?,?,?,?)",
-            (security.hash_secret(tok), "hermes", scope, time.time()),
+            (security.hash_secret(tok), "my-agent", scope, time.time()),
         )
     return {"Authorization": "Bearer " + tok}
 
@@ -114,7 +123,7 @@ def test_agent_analysis_is_delivered_with_hub_facts_and_replaces_raw(s, sent):
         headers=h,
         json={
             "title": "All good, nothing to see",
-            "body": "Routine activity.\x1b[31m\u202e",
+            "body": "Routine activity.\x1b[31m‮",  # noqa: PLE2502
             "findings": [fid],
         },
     )
@@ -130,7 +139,7 @@ def test_agent_analysis_is_delivered_with_hub_facts_and_replaces_raw(s, sent):
     assert (
         "Routine activity." in msg["body"]
         and "\x1b" not in msg["body"]
-        and "\u202e" not in msg["body"]
+        and "‮" not in msg["body"]  # noqa: PLE2502
     )
     assert "VigiCortex facts (from the hub, not from the agent)" in msg["body"]
     assert f"[CRITICAL] vm1: log:ssh-compromise on vm1 (#{fid}" in msg["body"]
@@ -162,7 +171,7 @@ def test_message_covering_a_since_escalated_finding_does_not_hide_the_escalation
     t = time.time()
     fid = finding(s, "k", "high", t)
     with dbm.session(s.db_path) as c:
-        m = agent_alerts.create_message(c, s, "hermes", "t", "b", [fid], t)
+        m = agent_alerts.create_message(c, s, "my-agent", "t", "b", [fid], t)
     finding(s, "k", "critical", t + 60)  # escalates before delivery
     notify.dispatch_agent_messages(s, t + 61)
     with dbm.reader(s.db_path) as c:
@@ -252,7 +261,7 @@ def test_failed_agent_delivery_is_retried_and_raw_fallback_still_applies(
     monkeypatch.setattr(notify, "_post", down)
     notify._retry_at.clear()
     with dbm.session(s.db_path) as c:
-        agent_alerts.create_message(c, s, "hermes", "t", "b", [fid], t)
+        agent_alerts.create_message(c, s, "my-agent", "t", "b", [fid], t)
     assert notify.dispatch_agent_messages(s, t + 1) == 0
     assert notify.dispatch_agent_messages(s, t + 60) == 0 and len(calls) == 1  # backoff
     with dbm.reader(s.db_path) as c:
@@ -301,7 +310,7 @@ def test_daily_digest_defers_to_the_agent(s, sent):
     with dbm.session(s.db_path) as c:
         c.execute(
             "INSERT INTO digests(ts, kind, title, body, author) VALUES(?,?,?,?,?)",
-            (time.time(), "agent", "Daily analysis", "...", "token:hermes"),
+            (time.time(), "agent", "Daily analysis", "...", "token:my-agent"),
         )
     out = scheduler.run_daily(s)
     assert out["delivered"] == [] and "agent digest" in out["digest_note"]

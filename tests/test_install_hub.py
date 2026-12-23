@@ -45,14 +45,14 @@ def mounts(tmp_path):
     )  # stands for the real /data partition (must exist for the path walk)
     big.mkdir(exist_ok=True)
     return big, {
-        "/": 3567,
-        "/var": 893,
-        "/home": 2820,
-        "/tmp": 332,
-        "/boot": 543,
-        "/data": 42528,
+        "/": 3500,
+        "/var": 900,
+        "/home": 2800,
+        "/tmp": 300,
+        "/boot": 500,
+        "/data": 42500,
         str(big): 42000,
-        "/home/hermes": 4258,
+        "/home/user": 4258,
     }
 
 
@@ -67,24 +67,25 @@ def run(tmp_path, *args):
         os.environ,
         PATH=str(b) + os.pathsep + os.environ["PATH"],
         FAKE_MOUNTS=json.dumps(mounts(tmp_path)[1]),
-    )
+        VC_DISABLE_FEEDS="1",
+    )  # offline suite
     return subprocess.run(
         ["bash", str(SCRIPT), "--preflight", *args],
-        check=False,
         capture_output=True,
         text=True,
         env=env,
+        check=False,
     )
 
 
 def test_small_var_is_refused_and_a_partition_is_suggested(tmp_path):
     r = run(tmp_path, "--tls-ip", "192.0.2.10")
     assert r.returncode == 3
-    assert "[FAIL] /var/lib/vigicortex: 893 MB free" in r.stdout
+    assert "[FAIL] /var/lib/vigicortex: 900 MB free" in r.stdout
     assert (
-        "[hint] /data has 42528 MB free: add  --data-dir /data/vigicortex" in r.stdout
+        "[hint] /data has 42500 MB free: add  --data-dir /data/vigicortex" in r.stdout
     )
-    assert "partition /var: 893 MB free" in r.stdout and "<- data" in r.stdout
+    assert "partition /var: 900 MB free" in r.stdout and "<- data" in r.stdout
 
 
 def test_data_dir_on_the_big_partition_passes_the_space_check(tmp_path):
@@ -103,7 +104,7 @@ def test_hostname_given_to_tls_ip_is_refused_with_help(tmp_path):
 
 
 def test_forbidden_data_dirs(tmp_path):
-    for bad in ("/home/hermes/vc", "/tmp/vc", "relative/vc"):
+    for bad in ("/home/user/vc", "/tmp/vc", "relative/vc"):
         r = run(tmp_path, "--tls-ip", "192.0.2.10", "--data-dir", bad)
         assert r.returncode == 3 and "data directory" in r.stdout, bad
 
@@ -193,7 +194,7 @@ def run_update_wrapper(tmp_path, **env):
         FAKE_GIT_CALLS=str(calls),
         FAKE_HEAD_OLD="1111111111111",
         FAKE_HEAD_NEW="2222222222222",
-        FAKE_TAGS="v2.1.0",
+        FAKE_TAGS="v9.9.9",
     )
     e.update(env)
     r = subprocess.run(
@@ -229,7 +230,7 @@ def test_update_wrapper_proceeds_when_the_tag_verifies(tmp_path):
     assert verify < move  # checked before applied
 
 
-@pytest.mark.parametrize("tags,rc", [("v2.1.0", "1"), ("", "0")])
+@pytest.mark.parametrize("tags,rc", [("v9.9.9", "1"), ("", "0")])
 def test_update_wrapper_refuses_an_unverified_revision_when_required(
     tmp_path, tags, rc
 ):

@@ -77,6 +77,25 @@ def _post(url: str, data: bytes, headers: dict, timeout: int = 15) -> None:
         r.read(1024)
 
 
+def heartbeat(settings, timeout: int = 10) -> bool:
+    """Dead man's switch: GET VC_HEARTBEAT_URL after every successful cycle (Healthchecks, Uptime
+    Kuma "push" monitor, Gatus...). The hub cannot report its own death: the external service
+    alerts you when the pings stop (hub down, VM off, scheduler stuck, network cut)."""
+    if not settings.heartbeat_url:
+        return False
+    try:
+        _check_url(settings.heartbeat_url)
+        req = urllib.request.Request(
+            settings.heartbeat_url, headers={"User-Agent": "vigicortex-hub"}
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            r.read(1024)
+        return True
+    except Exception as e:  # noqa: BLE001 — never break the cycle; the missing ping is the alert
+        log.warning("heartbeat to the external monitor failed: %s", explain_error(e))
+        return False
+
+
 def _json_request(
     method: str, url: str, body: dict | None, headers: dict, timeout: int = 15
 ) -> dict:
@@ -190,7 +209,7 @@ def send_email(settings, subject: str, body: str, severity: str = "") -> None:
     to = list(settings.smtp_to)
     if (
         severity == "critical"
-    ):  # extra recipients for critical alerts only (v1 VIGICORTEX_CRITICAL_TO)
+    ):  # extra recipients for critical alerts only (VC_SMTP_CRITICAL_TO)
         to += [a for a in settings.smtp_critical_to if a not in to]
     send_email_to(settings, to, subject, body)
 
@@ -399,10 +418,27 @@ def dispatch_pending(settings, now: float | None = None) -> int:
     return sent
 
 
+_agent_dispatch = (
+    threading.Lock()
+)  # the API (POST /agent/notify) and the scheduler both dispatch
+
+
 def dispatch_agent_messages(settings, now: float | None = None) -> int:
-    """Deliver queued agent analyses (with the hub's facts block) on every channel."""
+    """Deliver queued agent analyses (with the hub's facts block) on every channel.
+    One dispatcher at a time: a second caller returns at once and the message, if still queued,
+    leaves with the next scheduler tick (~20 s). Without this, a message read by both before the
+    first delivery finished was sent twice."""
     if not channels(settings):
         return 0
+    if not _agent_dispatch.acquire(blocking=False):
+        return 0
+    try:
+        return _dispatch_agent_messages(settings, now)
+    finally:
+        _agent_dispatch.release()
+
+
+def _dispatch_agent_messages(settings, now: float | None = None) -> int:
     now = now if now is not None else time.time()
     with dbm.reader(settings.db_path) as c:
         queue = c.execute(

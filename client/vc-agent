@@ -44,7 +44,7 @@ import urllib.parse
 import urllib.request
 from collections import Counter
 
-VERSION = "2.0.0"
+VERSION = "1.0.0"
 
 ETC = os.environ.get("VC_AGENT_ETC", "/etc/vigicortex")
 STATE_DIR = os.environ.get("VC_AGENT_STATE", "/var/lib/vigicortex-agent")
@@ -133,12 +133,6 @@ def load_config(path: str = None) -> configparser.ConfigParser:
         cp[sec] = dict(kv)
     cp.read(path or CONF_PATH)
     return cp
-
-
-def is_v1_config(path: str = None) -> bool:
-    """VigiCortex v1 wrote a shell-style KEY=VALUE agent.conf (no INI section)."""
-    text = read_file(path or CONF_PATH, 1 << 16)
-    return bool(text.strip()) and not re.search(r"^\s*\[[^\]]+\]", text, re.M)
 
 
 def custom_sources(cp: configparser.ConfigParser) -> list:
@@ -868,13 +862,43 @@ def split_docker_ts(line: str) -> tuple:
         return None, line
 
 
+# tag "<version>" or "<version>-<variant>[-<variant>...]" (segments lowercase): version is the
+# leading numeric part, a leading v kept (v1.6.6-alpine -> v1.6.6)
+_VERSIONED_TAG = re.compile(r"^(v?\d+(?:\.\d+){0,3})(?:-([a-z0-9.]+))?(?:-[a-z0-9.]+)*$")
+# a suffix starting with a pre-release marker (1.2.3-rc1 is not 1.2.3): version stays unknown,
+# an OSV matcher would otherwise read the final version as unaffected
+_PRERELEASE = re.compile(r"^(rc|alpha|beta|dev|pre|nightly|snapshot|milestone)")
+
+
 def container_view(c: dict, info: dict) -> dict:
     names = c.get("Names") or [c.get("Id", "")[:12]]
     name = str(names[0]).lstrip("/")[:64]
     health = ((info.get("State") or {}).get("Health") or {}).get("Status", "")
+    # version: the OCI label first, then a numeric image tag (optionally with variant suffix);
+    # else unknown
+    version = str(((info.get("Config") or {}).get("Labels") or {}).get(
+        "org.opencontainers.image.version", "") or "")[:64]
+    if not version:
+        ref = str(c.get("Image", "")).split("@", 1)[0]          # drop @digest, keep the tag
+        tag = ref.rsplit(":", 1)[1] if ":" in ref else ""
+        # a tag over 64 chars would be rejected by the hub (Container.version max 64, whole
+        # report -> 422): unknown, never truncated (a cut version could match an advisory falsely)
+        if len(tag) <= 64:
+            m = _VERSIONED_TAG.match(tag)
+            if m and not (m.group(2) and _PRERELEASE.match(m.group(2))):
+                version = m.group(1)
+    raw_ports = c.get("Ports")
+    parts = []
+    for p in raw_ports if isinstance(raw_ports, list) else []:
+        if isinstance(p, dict) and p.get("PrivatePort") is not None:
+            ty = str(p.get("Type", ""))
+            parts.append(f"{p['PublicPort']}->{p['PrivatePort']}/{ty}" if p.get("PublicPort")
+                         else f"{p['PrivatePort']}/{ty}")
     return {"name": name, "image": str(c.get("Image", ""))[:128], "state": str(c.get("State", ""))[:16],
             "status": str(c.get("Status", ""))[:64], "restarts": int(info.get("RestartCount") or 0),
-            "health": str(health)[:16]}
+            "health": str(health)[:16], "image_id": str(c.get("ImageID") or "")[:160],
+            "created": str(c.get("Created") or "")[:40], "ports": ", ".join(parts)[:200],
+            "version": version}
 
 
 def read_docker(api: DockerAPI, state: dict, reducer: Reducer, excludes: list, custom: list,
@@ -1629,11 +1653,6 @@ def sh(argv: list, dry: bool, check: bool = True) -> int:
     return r.returncode
 
 
-V1_MARKERS = ("/opt/vigicortex", "/etc/systemd/system/vigicortex-collect.timer",
-              "/etc/systemd/system/vigicortex-alloy.service", "/etc/systemd/system/vigicortex-sync.timer",
-              "/usr/local/bin/alloy")
-
-
 def writable_problems() -> list:
     """Prove that each install location can really be written (read-only or full filesystems, immutable dirs)."""
     out, seen = [], set()
@@ -1684,11 +1703,6 @@ def preflight(args, need_root: bool = True) -> list:
             add("fail", line)
         if not wp:
             add("ok", "install locations writable")
-    v1 = [m for m in V1_MARKERS if os.path.exists(m)]
-    if is_v1_config():
-        v1.append(CONF_PATH + " (v1 format)")
-    add("fail" if v1 else "ok", "no VigiCortex v1 leftovers" + (
-        ": found %s; run deploy/cleanup/cleanup-v1.sh (or vc-deploy cleanup-v1) first" % ", ".join(v1) if v1 else ""))
     if os.path.exists(TOKEN_PATH):
         add("warn", "already enrolled here: use `upgrade`; a new install needs the host revoked on the hub first")
     if not machine_hash():
@@ -1791,7 +1805,7 @@ def cmd_install(args) -> int:
     if os.geteuid() != 0 and not dry:
         log("install needs root")
         return 1
-    cp = load_config() if not is_v1_config() else load_config("/nonexistent")
+    cp = load_config()
     args.hub = args.hub or cp["hub"].get("url", "")
     args.ca_file = args.ca_file or (CA_PATH if os.path.exists(CA_PATH) else "")
     code = args.code or os.environ.pop("VC_ENROLL_CODE", "")
@@ -1826,7 +1840,7 @@ def cmd_install(args) -> int:
     # 2. everything that can fail locally, BEFORE enrolling
     try:
         if subprocess.run(["id", SERVICE_USER], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
-            # a group of that name may remain from VigiCortex v1: reuse it instead of failing
+            # a group of that name may already exist: reuse it instead of failing
             group_opt = ["--gid", SERVICE_USER] if _group_exists(SERVICE_USER) else []
             sh(["useradd", "--system", "--no-create-home", "--home-dir", "/nonexistent",
                 "--shell", "/usr/sbin/nologin"] + group_opt + [SERVICE_USER], False)
@@ -2030,7 +2044,7 @@ def cmd_uninstall(args) -> int:
         print("+ rm -r %s" % d)
         if not dry and os.path.isdir(d):
             shutil.rmtree(d)
-    # /etc/vigicortex: remove only what the agent put there, never unknown files (e.g. kept v1 settings)
+    # /etc/vigicortex: remove only what the agent put there, never unknown files
     for f in ("agent.conf", "agent.conf.tmp", "token", "token.tmp", "ca.pem", "allowed_signers"):
         p = os.path.join(ETC, f)
         if os.path.lexists(p):

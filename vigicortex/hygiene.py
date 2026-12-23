@@ -242,8 +242,12 @@ def self_checks(
             "low",
             "No notification channel configured (ntfy / e-mail / webhook)",
         )
-    if not settings.operator_password_hash and not settings.operator_file.exists():
+    if not conn.execute(
+        "SELECT 1 FROM users WHERE role='admin' AND disabled=0 LIMIT 1"
+    ).fetchone():
         flag(
-            "hub:no-operator", "high", "No operator password set: the portal is locked"
+            "hub:no-operator",
+            "high",
+            "No enabled admin account: nobody can manage the portal (sudo vigicortex-hub set-password)",
         )
     fnd.resolve_absent(conn, None, "hub", active, now)

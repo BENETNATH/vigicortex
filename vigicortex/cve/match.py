@@ -1,6 +1,6 @@
 """CVE matching for Debian (Security Tracker) and Ubuntu (OVAL).
 
-Ported from the v1 matcher (validated against dpkg and real tracker data).
+Validated against dpkg and real tracker data.
 Debian data is keyed by SOURCE package, Ubuntu OVAL by BINARY package.
 The reliable test is always `vercmp(installed, fix)`; the tracker status only
 feeds the dedicated buckets (wontfix / undetermined / removed / unfixed).

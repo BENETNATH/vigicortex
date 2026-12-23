@@ -13,6 +13,9 @@ import time
 
 _SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2**15, 8, 1
 _SCRYPT_MAXMEM = 64 * 1024 * 1024
+# each scrypt computation holds 128*N*r = 32 MB: without a bound, a burst of sign-in attempts
+# (one per worker thread, 40 by default) needs > 1 GB and the kernel kills the hub (MemoryMax=512M)
+_SCRYPT_SLOTS = threading.BoundedSemaphore(2)
 
 
 # ------------------------------------------------------------------ secrets --
@@ -45,15 +48,16 @@ def eq(a: str, b: str) -> bool:
 # ---------------------------------------------------------------- passwords --
 def hash_password(password: str) -> str:
     salt = secrets.token_bytes(16)
-    dk = hashlib.scrypt(
-        password.encode("utf-8"),
-        salt=salt,
-        n=_SCRYPT_N,
-        r=_SCRYPT_R,
-        p=_SCRYPT_P,
-        maxmem=_SCRYPT_MAXMEM,
-        dklen=32,
-    )
+    with _SCRYPT_SLOTS:
+        dk = hashlib.scrypt(
+            password.encode("utf-8"),
+            salt=salt,
+            n=_SCRYPT_N,
+            r=_SCRYPT_R,
+            p=_SCRYPT_P,
+            maxmem=_SCRYPT_MAXMEM,
+            dklen=32,
+        )
     b = lambda x: base64.b64encode(x).decode("ascii")
     return f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}${b(salt)}${b(dk)}"
 
@@ -66,15 +70,16 @@ def verify_password(password: str, stored: str) -> bool:
         n, r, p = int(n), int(r), int(p)
         if n > 2**20 or r > 16 or p > 4:  # refuse absurd cost parameters
             return False
-        dk = hashlib.scrypt(
-            password.encode("utf-8"),
-            salt=base64.b64decode(salt),
-            n=n,
-            r=r,
-            p=p,
-            maxmem=_SCRYPT_MAXMEM * 4,
-            dklen=32,
-        )
+        with _SCRYPT_SLOTS:
+            dk = hashlib.scrypt(
+                password.encode("utf-8"),
+                salt=base64.b64decode(salt),
+                n=n,
+                r=r,
+                p=p,
+                maxmem=_SCRYPT_MAXMEM * 4,
+                dklen=32,
+            )
         return hmac.compare_digest(dk, base64.b64decode(want))
     except (ValueError, TypeError):
         return False
@@ -127,8 +132,26 @@ class Lockout:
             if len(hist) >= self.max_fail:
                 self._blocked[key] = now + self.block
                 self._fails.pop(key, None)
-            if len(self._fails) > 10000:  # bound memory under spraying
-                self._fails.clear()
+            if (
+                len(self._fails) > 10000 or len(self._blocked) > 10000
+            ):  # bound memory under spraying
+                self._prune(now)
+
+    def _prune(self, now: float) -> None:
+        """Forget only what no longer counts (never clear everything: spraying many addresses must
+        not reset the counter of the one being attacked); then, if still too big, the addresses with
+        the fewest failures (a spray of one try each), and the blocks that end first."""
+        self._fails = {
+            k: v for k, v in self._fails.items() if v and now - v[-1] < self.window
+        }
+        self._blocked = {k: t for k, t in self._blocked.items() if t > now}
+        for d, rank in (
+            (self._fails, lambda kv: (len(kv[1]), kv[1][-1])),
+            (self._blocked, lambda kv: kv[1]),
+        ):
+            if len(d) > 10000:
+                for k, _ in sorted(d.items(), key=rank)[: len(d) - 10000]:
+                    del d[k]
 
     def ok(self, key: str) -> None:
         with self._lock:
@@ -152,8 +175,19 @@ class RateLimiter:
                 return False
             hist.append(now)
             self._hits[key] = hist
-            if len(self._hits) > 20000:
-                self._hits.clear()
+            if (
+                len(self._hits) > 20000
+            ):  # forget idle keys only (a clear() would reset every limit)
+                self._hits = {
+                    k: v
+                    for k, v in self._hits.items()
+                    if v and now - v[-1] < self.window
+                }
+                if len(self._hits) > 20000:
+                    for k, _ in sorted(
+                        self._hits.items(), key=lambda kv: (len(kv[1]), kv[1][-1])
+                    )[: len(self._hits) - 20000]:
+                        del self._hits[k]
             return True
 
 

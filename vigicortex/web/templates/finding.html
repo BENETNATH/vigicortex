@@ -36,7 +36,7 @@
   <dt>{{ k[10:] if k.startswith('untrusted_') else k }} {% if k.startswith('untrusted_') %}<span class="badge warn">from host</span>{% endif %}</dt>
   <dd>
   {% if v is mapping %}
-    {% for k2, v2 in v.items() %}<span class="tag mono">{{ k2 }}: {{ v2 }}</span>{% endfor %}
+    {% for sub_k, sub_v in v.items() %}<span class="tag mono">{{ sub_k }}: {{ sub_v }}</span>{% endfor %}
   {% elif v is iterable and v is not string and v and v[0] is mapping %}
     {% set cols = v[0].keys()|list %}
     <div class="tablewrap"><table><thead><tr>{% for c in cols %}<th>{{ c }}</th>{% endfor %}</tr></thead><tbody>

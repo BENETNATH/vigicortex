@@ -1,7 +1,7 @@
 """vcctl: command-line client for the VigiCortex admin API (for you and for your agent).
 
 Environment:  VC_URL (admin listener, https://...), VC_TOKEN (API token vcr_/vca_ ...), VC_CA (optional PEM).
-Output is JSON on stdout so any agent (Hermes or other) can parse it.
+Output is JSON on stdout so any agent can parse it.
 Scopes: read < agent < admin. An agent token (scope `agent`) can read and post notes/digests but can
 never change a finding's severity or status.
 """

@@ -4,9 +4,10 @@ import hashlib
 import time
 
 import pytest
+from conftest import add_admin
 from fastapi.testclient import TestClient
 
-from vigicortex import accounts, app_admin, app_ingest, config, security
+from vigicortex import accounts, app_admin, app_ingest, config
 from vigicortex import db as dbm
 from vigicortex import findings as fnd
 
@@ -19,7 +20,6 @@ def s(tmp_path, monkeypatch):
     monkeypatch.setenv("VC_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("VC_ALLOW_INSECURE_HTTP", "1")
     monkeypatch.setenv("VC_DISABLE_FEEDS", "1")
-    monkeypatch.setenv("VC_OPERATOR_PASSWORD_HASH", security.hash_password(PW))
     monkeypatch.setenv("VC_INGEST_URL", "https://192.0.2.10:8780/")
     dist = tmp_path / "dist"
     dist.mkdir()
@@ -31,6 +31,7 @@ def s(tmp_path, monkeypatch):
     st = config.load()
     st.data_dir.mkdir(parents=True)
     dbm.init(st.db_path)
+    add_admin(st, PW)
     return st
 
 
@@ -359,7 +360,7 @@ def test_cli_accounts(s, monkeypatch, capsys):
     assert cli.main(["user", "passwd", "otto"]) == 0
     assert cli.main(["user", "role", "otto"]) == 2
     assert cli.main(["user", "role", "otto", "--role", "viewer"]) == 0
-    assert cli.main(["user", "delete", "admin"]) == 2  # last admin (imported from v2.0)
+    assert cli.main(["user", "delete", "admin"]) == 2  # last admin
     capsys.readouterr()
     assert cli.main(["user", "list"]) == 0
     out = capsys.readouterr().out
@@ -494,16 +495,16 @@ def test_email_2fa(s, monkeypatch):
     )
     r = c.post(
         "/api/v1/me/2fa/email",
-        json={"password": PW, "email": "benoit@example.org"},
+        json={"password": PW, "email": "alice@example.org"},
         headers=CSRF,
     ).json()
-    assert r == {"sent_to": "b***@example.org"}
+    assert r == {"sent_to": "a***@example.org"}
     code = (
         sent[-1][1].split()[sent[-1][1].split().index("in:") + 1]
         if "in:" in sent[-1][1]
         else next(w for w in sent[-1][1].split() if w.isdigit() and len(w) == 6)
     )
-    assert sent[-1][0] == ["benoit@example.org"]
+    assert sent[-1][0] == ["alice@example.org"]
     assert (
         c.post(
             "/api/v1/me/2fa/confirm",
@@ -518,7 +519,7 @@ def test_email_2fa(s, monkeypatch):
     n = TestClient(app_admin.create_app(s))
     login(n)
     login_code = next(w for w in sent[-1][1].split() if w.isdigit() and len(w) == 6)
-    assert "b***@example.org" in n.get("/login/2fa").text
+    assert "a***@example.org" in n.get("/login/2fa").text
     assert (
         n.post(
             "/login/2fa", data={"code": login_code}, follow_redirects=False

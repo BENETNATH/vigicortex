@@ -95,7 +95,6 @@ class Settings:
     trusted_proxies: tuple[str, ...]
     ingest_allow_cidrs: tuple[str, ...]
     operator_user: str
-    operator_password_hash: str
     debian_suites: tuple[str, ...]
     ubuntu_codenames: tuple[str, ...]
     feeds_enabled: bool
@@ -143,16 +142,13 @@ class Settings:
     log_rules_off: tuple = ()
     eol_dates: dict = field(default_factory=dict)
     dist_dir: Path = Path("/opt/vigicortex-hub/dist")
+    heartbeat_url: str = ""
     max_body_bytes: int = 4 * 1024 * 1024
     extra: dict = field(default_factory=dict)
 
     @property
     def db_path(self) -> Path:
         return self.data_dir / "vigicortex.db"
-
-    @property
-    def operator_file(self) -> Path:
-        return self.data_dir / "operator.json"
 
     @property
     def backup_dir(self) -> Path:
@@ -190,7 +186,6 @@ def load() -> Settings:
         trusted_proxies=_csv("TRUSTED_PROXIES"),
         ingest_allow_cidrs=_csv("INGEST_ALLOW_CIDRS"),
         operator_user=_env("OPERATOR_USER", "admin"),
-        operator_password_hash=_env("OPERATOR_PASSWORD_HASH"),
         debian_suites=_csv("DEBIAN_SUITES", "bullseye,bookworm,trixie"),
         ubuntu_codenames=_csv("UBUNTU_CODENAMES", "focal,jammy,noble"),
         feeds_enabled=_env("DISABLE_FEEDS") != "1",
@@ -247,4 +242,5 @@ def load() -> Settings:
         ),
         eol_dates=_eol_dates(_env("EOL_DATES")),
         dist_dir=Path(_env("DIST_DIR", "/opt/vigicortex-hub/dist")),
+        heartbeat_url=_env("HEARTBEAT_URL"),
     )

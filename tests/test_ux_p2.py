@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import pytest
+from conftest import add_admin
 from fastapi.testclient import TestClient
 
 from vigicortex import accounts, app_admin, config, security
@@ -26,13 +27,13 @@ def hub(tmp_path, monkeypatch):
     monkeypatch.setenv("VC_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("VC_ALLOW_INSECURE_HTTP", "1")
     monkeypatch.setenv("VC_DISABLE_FEEDS", "1")
-    monkeypatch.setenv("VC_OPERATOR_PASSWORD_HASH", security.hash_password(PW))
     monkeypatch.setenv(
         "VC_INGEST_URL", "https://192.0.2.10:8780"
     )  # enroll page: agent branch
     s = config.load()
     s.data_dir.mkdir(parents=True)
     dbm.init(s.db_path)
+    add_admin(s, PW)
     return s
 
 
