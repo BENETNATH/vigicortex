@@ -10,6 +10,7 @@ ends after IDLE seconds without activity or MAX_AGE seconds in total, when the u
 when their password changes, or when the account is disabled or deleted. The role is read from
 the account on every request, so a change applies immediately.
 """
+
 from __future__ import annotations
 
 import json
@@ -71,9 +72,13 @@ def check_role(role: str) -> str:
 
 
 def list_users(c) -> list[dict]:
-    return [dict(r) for r in c.execute(
-        "SELECT id, username, role, disabled, created_at, last_login, pw_changed_at, mfa, email, "
-        "(SELECT COUNT(*) FROM sessions s WHERE s.user_id=users.id) AS sessions FROM users ORDER BY username")]
+    return [
+        dict(r)
+        for r in c.execute(
+            "SELECT id, username, role, disabled, created_at, last_login, pw_changed_at, mfa, email, "
+            "(SELECT COUNT(*) FROM sessions s WHERE s.user_id=users.id) AS sessions FROM users ORDER BY username"
+        )
+    ]
 
 
 def get_user(c, username: str):
@@ -81,18 +86,24 @@ def get_user(c, username: str):
 
 
 def _active_admins(c, excluding: int | None = None) -> int:
-    return c.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND disabled=0 AND id IS NOT ?",
-                     (excluding,)).fetchone()[0]
+    return c.execute(
+        "SELECT COUNT(*) FROM users WHERE role='admin' AND disabled=0 AND id IS NOT ?",
+        (excluding,),
+    ).fetchone()[0]
 
 
-def create_user(c, username: str, password: str, role: str, now: float | None = None) -> int:
+def create_user(
+    c, username: str, password: str, role: str, now: float | None = None
+) -> int:
     username, role = check_username(username), check_role(role)
     check_password(password)
     if get_user(c, username):
         raise AccountError(f"user {username!r} already exists")
     now = now or time.time()
-    return c.execute("INSERT INTO users(username, pw_hash, role, created_at, pw_changed_at) VALUES(?,?,?,?,?)",
-                     (username, hash_password(password), role, now, now)).lastrowid
+    return c.execute(
+        "INSERT INTO users(username, pw_hash, role, created_at, pw_changed_at) VALUES(?,?,?,?,?)",
+        (username, hash_password(password), role, now, now),
+    ).lastrowid
 
 
 def set_password(c, username: str, password: str, now: float | None = None) -> None:
@@ -100,23 +111,32 @@ def set_password(c, username: str, password: str, now: float | None = None) -> N
     if not u:
         raise AccountError(f"no user {username!r}")
     check_password(password)
-    c.execute("UPDATE users SET pw_hash=?, pw_changed_at=? WHERE id=?",
-              (hash_password(password), now or time.time(), u["id"]))
-    c.execute("DELETE FROM sessions WHERE user_id=?", (u["id"],))   # log out everywhere
+    c.execute(
+        "UPDATE users SET pw_hash=?, pw_changed_at=? WHERE id=?",
+        (hash_password(password), now or time.time(), u["id"]),
+    )
+    c.execute("DELETE FROM sessions WHERE user_id=?", (u["id"],))  # log out everywhere
 
 
-def update_user(c, username: str, role: str | None = None, disabled: bool | None = None) -> None:
+def update_user(
+    c, username: str, role: str | None = None, disabled: bool | None = None
+) -> None:
     u = get_user(c, username)
     if not u:
         raise AccountError(f"no user {username!r}")
-    loses_admin = (u["role"] == "admin" and not u["disabled"]
-                   and ((role is not None and role != "admin") or disabled))
+    loses_admin = (
+        u["role"] == "admin"
+        and not u["disabled"]
+        and ((role is not None and role != "admin") or disabled)
+    )
     if loses_admin and _active_admins(c, excluding=u["id"]) == 0:
         raise AccountError("this is the last active admin: create another admin first")
     if role is not None:
         c.execute("UPDATE users SET role=? WHERE id=?", (check_role(role), u["id"]))
     if disabled is not None:
-        c.execute("UPDATE users SET disabled=? WHERE id=?", (int(bool(disabled)), u["id"]))
+        c.execute(
+            "UPDATE users SET disabled=? WHERE id=?", (int(bool(disabled)), u["id"])
+        )
         if disabled:
             c.execute("DELETE FROM sessions WHERE user_id=?", (u["id"],))
 
@@ -125,7 +145,11 @@ def delete_user(c, username: str) -> None:
     u = get_user(c, username)
     if not u:
         raise AccountError(f"no user {username!r}")
-    if u["role"] == "admin" and not u["disabled"] and _active_admins(c, excluding=u["id"]) == 0:
+    if (
+        u["role"] == "admin"
+        and not u["disabled"]
+        and _active_admins(c, excluding=u["id"]) == 0
+    ):
         raise AccountError("this is the last active admin: create another admin first")
     c.execute("DELETE FROM sessions WHERE user_id=?", (u["id"],))
     c.execute("DELETE FROM users WHERE id=?", (u["id"],))
@@ -142,14 +166,21 @@ def authenticate(c, username: str, password: str):
 
 
 # ------------------------------------------------------------------ sessions --
-def new_session(c, user_id: int, ip: str, now: float | None = None, limited: bool = False) -> str:
+def new_session(
+    c, user_id: int, ip: str, now: float | None = None, limited: bool = False
+) -> str:
     """`limited`: 2FA is required and the user has none yet: the session may only set it up."""
     now = now or time.time()
     sid = secrets.token_urlsafe(32)
-    c.execute("INSERT INTO sessions(sid_hash, user_id, created_at, last_seen, ip, limited) VALUES(?,?,?,?,?,?)",
-              (hash_secret(sid), user_id, now, now, ip[:64], int(limited)))
+    c.execute(
+        "INSERT INTO sessions(sid_hash, user_id, created_at, last_seen, ip, limited) VALUES(?,?,?,?,?,?)",
+        (hash_secret(sid), user_id, now, now, ip[:64], int(limited)),
+    )
     c.execute("UPDATE users SET last_login=? WHERE id=?", (now, user_id))
-    c.execute("DELETE FROM sessions WHERE last_seen<? OR created_at<?", (now - IDLE, now - MAX_AGE))
+    c.execute(
+        "DELETE FROM sessions WHERE last_seen<? OR created_at<?",
+        (now - IDLE, now - MAX_AGE),
+    )
     return sid
 
 
@@ -159,9 +190,17 @@ def session_user(c, sid: str, now: float | None = None):
         return None
     now = now or time.time()
     h = hash_secret(sid)
-    r = c.execute("SELECT u.*, s.created_at AS s_created, s.last_seen AS s_seen, s.limited AS s_limited FROM sessions s "
-                  "JOIN users u ON u.id=s.user_id WHERE s.sid_hash=?", (h,)).fetchone()
-    if not r or r["disabled"] or r["s_seen"] < now - IDLE or r["s_created"] < now - MAX_AGE:
+    r = c.execute(
+        "SELECT u.*, s.created_at AS s_created, s.last_seen AS s_seen, s.limited AS s_limited FROM sessions s "
+        "JOIN users u ON u.id=s.user_id WHERE s.sid_hash=?",
+        (h,),
+    ).fetchone()
+    if (
+        not r
+        or r["disabled"]
+        or r["s_seen"] < now - IDLE
+        or r["s_created"] < now - MAX_AGE
+    ):
         if r:
             c.execute("DELETE FROM sessions WHERE sid_hash=?", (h,))
         return None
@@ -190,11 +229,15 @@ def bootstrap(db_path, settings) -> str | None:
                 user, h = j.get("user") or user, j["hash"]
             except (OSError, ValueError, KeyError):
                 return None
-        if not (USERNAME_RE.match(user) and h.startswith("scrypt$")) or get_user(c, user):
+        if not (USERNAME_RE.match(user) and h.startswith("scrypt$")) or get_user(
+            c, user
+        ):
             return None
         now = time.time()
-        c.execute("INSERT INTO users(username, pw_hash, role, created_at, pw_changed_at) VALUES(?,?,?,?,?)",
-                  (user, h, "admin", now, now))
+        c.execute(
+            "INSERT INTO users(username, pw_hash, role, created_at, pw_changed_at) VALUES(?,?,?,?,?)",
+            (user, h, "admin", now, now),
+        )
         dbm.audit(c, "system", "user-imported", f"{user}:admin")
         return user
 
@@ -222,7 +265,7 @@ def totp(secret: str, step: int) -> str:
     key = _b64.b32decode(secret.upper() + "=" * (-len(secret) % 8))
     d = _hmac.new(key, _struct.pack(">Q", step), _hl.sha1).digest()
     o = d[-1] & 0x0F
-    return "%06d" % ((_struct.unpack(">I", d[o:o + 4])[0] & 0x7FFFFFFF) % 1_000_000)
+    return f"{(_struct.unpack('>I', d[o : o + 4])[0] & 0x7FFFFFFF) % 1_000_000:06d}"
 
 
 def _match_totp(secret: str, code: str, last_step: int, now: float) -> int | None:
@@ -238,12 +281,16 @@ def _match_totp(secret: str, code: str, last_step: int, now: float) -> int | Non
 
 def otpauth_uri(secret: str, username: str, issuer: str = "VigiCortex") -> str:
     from urllib.parse import quote
-    return (f"otpauth://totp/{quote(issuer)}:{quote(username)}?secret={secret}"
-            f"&issuer={quote(issuer)}&algorithm=SHA1&digits=6&period={TOTP_STEP}")
+
+    return (
+        f"otpauth://totp/{quote(issuer)}:{quote(username)}?secret={secret}"
+        f"&issuer={quote(issuer)}&algorithm=SHA1&digits=6&period={TOTP_STEP}"
+    )
 
 
 def qr_data_uri(text: str) -> str:
     import segno
+
     return segno.make(text, error="m").svg_data_uri(scale=5, border=2)
 
 
@@ -253,13 +300,15 @@ def mask_email(addr: str) -> str:
 
 
 def _code6() -> str:
-    return "%06d" % secrets.randbelow(1_000_000)
+    return f"{secrets.randbelow(1_000_000):06d}"
 
 
 def _new_recovery(c, user_id: int) -> list[str]:
-    codes = ["%s-%s" % (secrets.token_hex(3), secrets.token_hex(3)) for _ in range(10)]
-    c.execute("UPDATE users SET recovery=? WHERE id=?",
-              (json.dumps([hash_secret(x) for x in codes]), user_id))
+    codes = [f"{secrets.token_hex(3)}-{secrets.token_hex(3)}" for _ in range(10)]
+    c.execute(
+        "UPDATE users SET recovery=? WHERE id=?",
+        (json.dumps([hash_secret(x) for x in codes]), user_id),
+    )
     return codes
 
 
@@ -284,29 +333,48 @@ EMAIL_RE = re.compile(r"^[^@\s<>\"']{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,}$")
 
 
 # ---- login, second step
-def start_login(c, u, ip: str, now: float | None = None, may_mail=lambda: True) -> tuple[str, str]:
+def start_login(
+    c, u, ip: str, now: float | None = None, may_mail=lambda: True
+) -> tuple[str, str]:
     """Second step of a login. Returns (handle for the cookie, e-mail code to send or '').
     A live challenge of the account is reused (new handle, same row) so repeated sign-ins do
     not pile up rows or mail: a new code only goes out once RESEND_AFTER passed, and only if
     may_mail() agrees. Without a new code the last one sent stays valid."""
     now = now or time.time()
     c.execute("DELETE FROM mfa_challenges WHERE created_at<?", (now - CHALLENGE_TTL,))
-    old = c.execute("SELECT * FROM mfa_challenges WHERE user_id=? AND purpose='login' AND created_at>=? "
-                    "AND attempts<? ORDER BY created_at DESC LIMIT 1",
-                    (u["id"], now - CHALLENGE_TTL, MAX_ATTEMPTS)).fetchone()
+    old = c.execute(
+        "SELECT * FROM mfa_challenges WHERE user_id=? AND purpose='login' AND created_at>=? "
+        "AND attempts<? ORDER BY created_at DESC LIMIT 1",
+        (u["id"], now - CHALLENGE_TTL, MAX_ATTEMPTS),
+    ).fetchone()
     handle = secrets.token_urlsafe(32)
     if old:
-        c.execute("UPDATE mfa_challenges SET id_hash=? WHERE id_hash=?", (hash_secret(handle), old["id_hash"]))
+        c.execute(
+            "UPDATE mfa_challenges SET id_hash=? WHERE id_hash=?",
+            (hash_secret(handle), old["id_hash"]),
+        )
         if u["mfa"] == "email" and now - old["sent_at"] >= RESEND_AFTER and may_mail():
             code = _code6()
-            c.execute("UPDATE mfa_challenges SET code_hash=?, sent_at=? WHERE id_hash=?",
-                      (hash_secret(code), now, hash_secret(handle)))
+            c.execute(
+                "UPDATE mfa_challenges SET code_hash=?, sent_at=? WHERE id_hash=?",
+                (hash_secret(code), now, hash_secret(handle)),
+            )
             return handle, code
         return handle, ""
     code = _code6() if u["mfa"] == "email" and may_mail() else ""
-    c.execute("INSERT INTO mfa_challenges(id_hash, user_id, purpose, created_at, sent_at, code_hash, ip) "
-              "VALUES(?,?,?,?,?,?,?)", (hash_secret(handle), u["id"], "login", now, now if code else 0,
-                                        hash_secret(code) if code else "", ip[:64]))
+    c.execute(
+        "INSERT INTO mfa_challenges(id_hash, user_id, purpose, created_at, sent_at, code_hash, ip) "
+        "VALUES(?,?,?,?,?,?,?)",
+        (
+            hash_secret(handle),
+            u["id"],
+            "login",
+            now,
+            now if code else 0,
+            hash_secret(code) if code else "",
+            ip[:64],
+        ),
+    )
     return handle, code
 
 
@@ -315,9 +383,15 @@ def login_challenge(c, handle: str, now: float | None = None):
     now = now or time.time()
     if not handle or len(handle) > 100:
         return None, None
-    ch = c.execute("SELECT * FROM mfa_challenges WHERE id_hash=? AND purpose='login'",
-                   (hash_secret(handle),)).fetchone()
-    if not ch or ch["created_at"] < now - CHALLENGE_TTL or ch["attempts"] >= MAX_ATTEMPTS:
+    ch = c.execute(
+        "SELECT * FROM mfa_challenges WHERE id_hash=? AND purpose='login'",
+        (hash_secret(handle),),
+    ).fetchone()
+    if (
+        not ch
+        or ch["created_at"] < now - CHALLENGE_TTL
+        or ch["attempts"] >= MAX_ATTEMPTS
+    ):
         return None, None
     u = c.execute("SELECT * FROM users WHERE id=?", (ch["user_id"],)).fetchone()
     if not u or u["disabled"] or not u["mfa"]:
@@ -325,15 +399,25 @@ def login_challenge(c, handle: str, now: float | None = None):
     return ch, u
 
 
-def resend_login_code(c, handle: str, now: float | None = None, may_mail=lambda: True) -> str:
+def resend_login_code(
+    c, handle: str, now: float | None = None, may_mail=lambda: True
+) -> str:
     """A new e-mail code if the last one is older than RESEND_AFTER seconds and may_mail()
     agrees, else ''."""
     now = now or time.time()
     ch, u = login_challenge(c, handle, now)
-    if not ch or u["mfa"] != "email" or now - ch["sent_at"] < RESEND_AFTER or not may_mail():
+    if (
+        not ch
+        or u["mfa"] != "email"
+        or now - ch["sent_at"] < RESEND_AFTER
+        or not may_mail()
+    ):
         return ""
     code = _code6()
-    c.execute("UPDATE mfa_challenges SET code_hash=?, sent_at=? WHERE id_hash=?", (hash_secret(code), now, ch["id_hash"]))
+    c.execute(
+        "UPDATE mfa_challenges SET code_hash=?, sent_at=? WHERE id_hash=?",
+        (hash_secret(code), now, ch["id_hash"]),
+    )
     return code
 
 
@@ -351,13 +435,20 @@ def finish_login(c, handle: str, code: str, now: float | None = None):
         if step is not None:
             c.execute("UPDATE users SET totp_last_step=? WHERE id=?", (step, u["id"]))
             ok = True
-    elif u["mfa"] == "email" and re.fullmatch(r"\d{6}", code) and ch["code_hash"] \
-            and now - ch["sent_at"] <= CHALLENGE_TTL:
+    elif (
+        u["mfa"] == "email"
+        and re.fullmatch(r"\d{6}", code)
+        and ch["code_hash"]
+        and now - ch["sent_at"] <= CHALLENGE_TTL
+    ):
         ok = _hmac.compare_digest(hash_secret(code), ch["code_hash"])
     if not ok:
         ok = _use_recovery(c, u, code)
     if not ok:
-        c.execute("UPDATE mfa_challenges SET attempts=attempts+1 WHERE id_hash=?", (ch["id_hash"],))
+        c.execute(
+            "UPDATE mfa_challenges SET attempts=attempts+1 WHERE id_hash=?",
+            (ch["id_hash"],),
+        )
         return None
     c.execute("DELETE FROM mfa_challenges WHERE id_hash=?", (ch["id_hash"],))
     return u
@@ -365,8 +456,10 @@ def finish_login(c, handle: str, code: str, now: float | None = None):
 
 # ---- set up / change / turn off (from "My account")
 def _pending(c, user_id: int, purpose: str, now: float):
-    r = c.execute("SELECT * FROM mfa_challenges WHERE user_id=? AND purpose=? ORDER BY created_at DESC LIMIT 1",
-                  (user_id, purpose)).fetchone()
+    r = c.execute(
+        "SELECT * FROM mfa_challenges WHERE user_id=? AND purpose=? ORDER BY created_at DESC LIMIT 1",
+        (user_id, purpose),
+    ).fetchone()
     if not r or r["created_at"] < now - CHALLENGE_TTL or r["attempts"] >= MAX_ATTEMPTS:
         return None
     return r
@@ -374,10 +467,15 @@ def _pending(c, user_id: int, purpose: str, now: float):
 
 def setup_totp_start(c, u, now: float | None = None) -> dict:
     now = now or time.time()
-    c.execute("DELETE FROM mfa_challenges WHERE user_id=? AND purpose LIKE 'setup-%'", (u["id"],))
+    c.execute(
+        "DELETE FROM mfa_challenges WHERE user_id=? AND purpose LIKE 'setup-%'",
+        (u["id"],),
+    )
     secret = new_totp_secret()
-    c.execute("INSERT INTO mfa_challenges(id_hash, user_id, purpose, created_at, secret) VALUES(?,?,?,?,?)",
-              (hash_secret(secrets.token_urlsafe(16)), u["id"], "setup-totp", now, secret))
+    c.execute(
+        "INSERT INTO mfa_challenges(id_hash, user_id, purpose, created_at, secret) VALUES(?,?,?,?,?)",
+        (hash_secret(secrets.token_urlsafe(16)), u["id"], "setup-totp", now, secret),
+    )
     uri = otpauth_uri(secret, u["username"])
     return {"secret": secret, "uri": uri, "qr": qr_data_uri(uri)}
 
@@ -391,15 +489,30 @@ def setup_email_start(c, u, email: str, now: float | None = None) -> str:
     prev = _pending(c, u["id"], "setup-email", now)
     if prev and now - prev["sent_at"] < RESEND_AFTER:
         raise AccountError("a code was sent less than a minute ago")
-    c.execute("DELETE FROM mfa_challenges WHERE user_id=? AND purpose LIKE 'setup-%'", (u["id"],))
+    c.execute(
+        "DELETE FROM mfa_challenges WHERE user_id=? AND purpose LIKE 'setup-%'",
+        (u["id"],),
+    )
     code = _code6()
-    c.execute("INSERT INTO mfa_challenges(id_hash, user_id, purpose, created_at, sent_at, code_hash, secret) "
-              "VALUES(?,?,?,?,?,?,?)", (hash_secret(secrets.token_urlsafe(16)), u["id"], "setup-email", now, now,
-                                        hash_secret(code), email))
+    c.execute(
+        "INSERT INTO mfa_challenges(id_hash, user_id, purpose, created_at, sent_at, code_hash, secret) "
+        "VALUES(?,?,?,?,?,?,?)",
+        (
+            hash_secret(secrets.token_urlsafe(16)),
+            u["id"],
+            "setup-email",
+            now,
+            now,
+            hash_secret(code),
+            email,
+        ),
+    )
     return code
 
 
-def setup_confirm(c, u, kind: str, code: str, keep_sid: str = "", now: float | None = None) -> list[str]:
+def setup_confirm(
+    c, u, kind: str, code: str, keep_sid: str = "", now: float | None = None
+) -> list[str]:
     """Turns 2FA on (or switches method) once the user proved they receive codes. Returns the
     recovery codes (shown once). Other sessions of the user are closed."""
     now = now or time.time()
@@ -411,17 +524,30 @@ def setup_confirm(c, u, kind: str, code: str, keep_sid: str = "", now: float | N
         step = _match_totp(p["secret"], code, 0, now)
         ok = step is not None
     else:
-        ok = bool(re.fullmatch(r"\d{6}", code)) and _hmac.compare_digest(hash_secret(code), p["code_hash"])
+        ok = bool(re.fullmatch(r"\d{6}", code)) and _hmac.compare_digest(
+            hash_secret(code), p["code_hash"]
+        )
     if not ok:
-        c.execute("UPDATE mfa_challenges SET attempts=attempts+1 WHERE id_hash=?", (p["id_hash"],))
+        c.execute(
+            "UPDATE mfa_challenges SET attempts=attempts+1 WHERE id_hash=?",
+            (p["id_hash"],),
+        )
         raise AccountError("wrong code")
     if kind == "totp":
-        c.execute("UPDATE users SET mfa='totp', totp_secret=?, totp_last_step=? WHERE id=?", (p["secret"], step, u["id"]))
+        c.execute(
+            "UPDATE users SET mfa='totp', totp_secret=?, totp_last_step=? WHERE id=?",
+            (p["secret"], step, u["id"]),
+        )
     else:
-        c.execute("UPDATE users SET mfa='email', email=?, totp_secret='', totp_last_step=0 WHERE id=?",
-                  (p["secret"], u["id"]))
+        c.execute(
+            "UPDATE users SET mfa='email', email=?, totp_secret='', totp_last_step=0 WHERE id=?",
+            (p["secret"], u["id"]),
+        )
     c.execute("DELETE FROM mfa_challenges WHERE user_id=?", (u["id"],))
-    c.execute("DELETE FROM sessions WHERE user_id=? AND sid_hash<>?", (u["id"], hash_secret(keep_sid) if keep_sid else ""))
+    c.execute(
+        "DELETE FROM sessions WHERE user_id=? AND sid_hash<>?",
+        (u["id"], hash_secret(keep_sid) if keep_sid else ""),
+    )
     c.execute("UPDATE sessions SET limited=0 WHERE user_id=?", (u["id"],))
     return _new_recovery(c, u["id"])
 
@@ -436,6 +562,9 @@ def disable_mfa(c, username: str) -> None:
     u = get_user(c, username)
     if not u:
         raise AccountError(f"no user {username!r}")
-    c.execute("UPDATE users SET mfa='', totp_secret='', totp_last_step=0, recovery='[]' WHERE id=?", (u["id"],))
+    c.execute(
+        "UPDATE users SET mfa='', totp_secret='', totp_last_step=0, recovery='[]' WHERE id=?",
+        (u["id"],),
+    )
     c.execute("DELETE FROM mfa_challenges WHERE user_id=?", (u["id"],))
     c.execute("DELETE FROM sessions WHERE user_id=?", (u["id"],))

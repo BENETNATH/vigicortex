@@ -1,4 +1,5 @@
 """Shared HTTP plumbing: client IP, body limits, security headers."""
+
 from __future__ import annotations
 
 import ipaddress
@@ -19,7 +20,9 @@ def client_ip(request: Request, trusted_proxies: tuple[str, ...]) -> str:
     if peer and trusted_proxies:
         try:
             addr = ipaddress.ip_address(peer)
-            if any(addr in ipaddress.ip_network(p, strict=False) for p in trusted_proxies):
+            if any(
+                addr in ipaddress.ip_network(p, strict=False) for p in trusted_proxies
+            ):
                 xff = request.headers.get("x-forwarded-for", "")
                 if xff:
                     cand = xff.split(",")[-1].strip()  # rightmost = added by our proxy
@@ -69,17 +72,23 @@ SECURITY_HEADERS = {
     "Permissions-Policy": "geolocation=(), camera=(), microphone=()",
     "Cache-Control": "no-store",
 }
-PORTAL_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
-              "connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+PORTAL_CSP = (
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+    "connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+)
 
 
-def add_security_headers(response: Response, https: bool, portal: bool = False) -> Response:
+def add_security_headers(
+    response: Response, https: bool, portal: bool = False
+) -> Response:
     for k, v in SECURITY_HEADERS.items():
         response.headers.setdefault(k, v)
     if portal:
         response.headers.setdefault("Content-Security-Policy", PORTAL_CSP)
     else:
-        response.headers.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+        response.headers.setdefault(
+            "Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'"
+        )
     if https:
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
     return response

@@ -3,6 +3,7 @@
 Pure standard library. tests/test_cve.py cross-checks it against the real
 `dpkg --compare-versions` on every pair of a large sample when dpkg is available.
 """
+
 from __future__ import annotations
 
 
@@ -15,7 +16,7 @@ def _epoch_up_rev(v: str):
         e, rest = 0, v
     idx = rest.rfind("-")
     if idx >= 0:
-        return e, rest[:idx], rest[idx + 1:]
+        return e, rest[:idx], rest[idx + 1 :]
     return e, rest, ""
 
 

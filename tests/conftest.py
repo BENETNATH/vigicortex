@@ -41,6 +41,7 @@ def agent(tmp_path, monkeypatch):
 @pytest.fixture()
 def settings(tmp_path, monkeypatch):
     from vigicortex import config
+
     monkeypatch.setenv("VC_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("VC_ALLOW_INSECURE_HTTP", "1")
     monkeypatch.setenv("VC_DISABLE_FEEDS", "1")
@@ -48,6 +49,7 @@ def settings(tmp_path, monkeypatch):
     s = config.load()
     s.data_dir.mkdir(parents=True, exist_ok=True)
     from vigicortex import db
+
     db.init(s.db_path)
     return s
 
@@ -62,10 +64,17 @@ def free_port():
 def live_ingest(settings):
     """Real uvicorn serving the ingest app on loopback (what clients talk to)."""
     import uvicorn
+
     from vigicortex import app_ingest
+
     port = free_port()
-    cfg = uvicorn.Config(app_ingest.create_app(settings), host="127.0.0.1", port=port,
-                         log_level="error", access_log=False)
+    cfg = uvicorn.Config(
+        app_ingest.create_app(settings),
+        host="127.0.0.1",
+        port=port,
+        log_level="error",
+        access_log=False,
+    )
     srv = uvicorn.Server(cfg)
     t = threading.Thread(target=srv.run, daemon=True)
     t.start()
@@ -73,6 +82,6 @@ def live_ingest(settings):
         if srv.started:
             break
         time.sleep(0.05)
-    yield "http://127.0.0.1:%d" % port, settings
+    yield f"http://127.0.0.1:{port}", settings
     srv.should_exit = True
     t.join(timeout=5)

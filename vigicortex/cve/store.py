@@ -4,12 +4,19 @@ Everything here is read-only against client data: the hub never contacts a
 client. "Is host H exposed to CVE-X?" is answered from the package list H
 pushed (<= 15 min old) and the vulnerability feeds.
 """
+
 from __future__ import annotations
 
 import re
 
-from .match import (OPEN_NO_FIX, _major_minor, build_scan,
-                    classify_release, match_debian, match_ubuntu)
+from .match import (
+    OPEN_NO_FIX,
+    _major_minor,
+    build_scan,
+    classify_release,
+    match_debian,
+    match_ubuntu,
+)
 from .versions import vercmp
 
 CVE_RE = re.compile(r"^CVE-\d{4}-\d{4,9}$")
@@ -39,9 +46,19 @@ def host_target(h, debian_suites, ubuntu_codenames) -> tuple[str, str, str]:
 
 def feed_has_data(conn, family: str, suite: str) -> bool:
     if family == "debian":
-        return conn.execute("SELECT 1 FROM st_entries WHERE suite=? LIMIT 1", (suite,)).fetchone() is not None
+        return (
+            conn.execute(
+                "SELECT 1 FROM st_entries WHERE suite=? LIMIT 1", (suite,)
+            ).fetchone()
+            is not None
+        )
     if family == "ubuntu":
-        return conn.execute("SELECT 1 FROM oval_entries WHERE codename=? LIMIT 1", (suite,)).fetchone() is not None
+        return (
+            conn.execute(
+                "SELECT 1 FROM oval_entries WHERE codename=? LIMIT 1", (suite,)
+            ).fetchone()
+            is not None
+        )
     return False
 
 
@@ -55,18 +72,34 @@ class DbSt:
     def cves(self, source: str):
         rows = self.conn.execute(
             "SELECT cve, status, sec, arc, fver, urgency, nodsa FROM st_entries "
-            "WHERE source=? AND suite=?", (source, self.suite)).fetchall()
+            "WHERE source=? AND suite=?",
+            (source, self.suite),
+        ).fetchall()
         if not rows:
             return None
-        return {r["cve"]: {self.suite: {
-            "status": r["status"], "sec": r["sec"], "arc": r["arc"],
-            "fver": r["fver"], "urgency": r["urgency"], "nodsa_reason": r["nodsa"]}}
-            for r in rows}
+        return {
+            r["cve"]: {
+                self.suite: {
+                    "status": r["status"],
+                    "sec": r["sec"],
+                    "arc": r["arc"],
+                    "fver": r["fver"],
+                    "urgency": r["urgency"],
+                    "nodsa_reason": r["nodsa"],
+                }
+            }
+            for r in rows
+        }
 
     def kernel_sources(self) -> list[str]:
-        return [r[0] for r in self.conn.execute(
-            "SELECT DISTINCT source FROM st_entries WHERE suite=? AND "
-            "(source='linux' OR source LIKE 'linux-%')", (self.suite,))]
+        return [
+            r[0]
+            for r in self.conn.execute(
+                "SELECT DISTINCT source FROM st_entries WHERE suite=? AND "
+                "(source='linux' OR source LIKE 'linux-%')",
+                (self.suite,),
+            )
+        ]
 
 
 class DbOval:
@@ -76,15 +109,23 @@ class DbOval:
     def cves(self, pkg: str):
         rows = self.conn.execute(
             "SELECT cve, sec, sev FROM oval_entries WHERE pkg=? AND codename=?",
-            (pkg, self.codename)).fetchall()
+            (pkg, self.codename),
+        ).fetchall()
         if not rows:
             return None
-        return {r["cve"]: {self.codename: {"sec": r["sec"], "sev": r["sev"]}} for r in rows}
+        return {
+            r["cve"]: {self.codename: {"sec": r["sec"], "sev": r["sev"]}} for r in rows
+        }
 
 
 def _pkg_rows(conn, host_id: int) -> list[dict]:
-    return [dict(r) for r in conn.execute(
-        "SELECT name, version, source, srcversion FROM packages WHERE host_id=?", (host_id,))]
+    return [
+        dict(r)
+        for r in conn.execute(
+            "SELECT name, version, source, srcversion FROM packages WHERE host_id=?",
+            (host_id,),
+        )
+    ]
 
 
 # --------------------------------------------------------------------- matching --
@@ -121,8 +162,19 @@ def rematch_host(conn, host, debian_suites, ubuntu_codenames) -> dict:
     conn.executemany(
         "INSERT OR REPLACE INTO cve_matches(host_id, cve, package, installed, fixed, "
         "severity, classification) VALUES(?,?,?,?,?,?,?)",
-        [(host["id"], v["id"], v["package"], v["installed"], v["fixed"],
-          v.get("severity"), v["classification"]) for v in keep])
+        [
+            (
+                host["id"],
+                v["id"],
+                v["package"],
+                v["installed"],
+                v["fixed"],
+                v.get("severity"),
+                v["classification"],
+            )
+            for v in keep
+        ],
+    )
     return {"status": status, "matched": len(vulns), "stored": len(keep)}
 
 
@@ -131,9 +183,10 @@ def _host_sources(conn, host_id: int) -> dict[str, str]:
     """source package -> installed source version."""
     out: dict[str, str] = {}
     for r in conn.execute(
-            "SELECT COALESCE(NULLIF(source,''), name) AS src, "
-            "COALESCE(NULLIF(srcversion,''), version) AS sv FROM packages WHERE host_id=?",
-            (host_id,)):
+        "SELECT COALESCE(NULLIF(source,''), name) AS src, "
+        "COALESCE(NULLIF(srcversion,''), version) AS sv FROM packages WHERE host_id=?",
+        (host_id,),
+    ):
         out.setdefault(r["src"], r["sv"])
     return out
 
@@ -160,31 +213,58 @@ def who_is_affected(conn, cve: str, debian_suites, ubuntu_codenames) -> dict:
     ov_rows = conn.execute("SELECT * FROM oval_entries WHERE cve=?", (cve,)).fetchall()
     known = bool(st_rows or ov_rows)
     hosts = conn.execute(
-        "SELECT * FROM hosts WHERE status='active' ORDER BY name").fetchall()
+        "SELECT * FROM hosts WHERE status='active' ORDER BY name"
+    ).fetchall()
     result = []
     for h in hosts:
         family, suite, tstatus = host_target(h, debian_suites, ubuntu_codenames)
-        row: dict = {"host": h["name"], "os": h["os_pretty"] or f"{h['os_id']} {h['os_version']}",
-                     "last_seen": h["last_seen"], "state": "no-entry", "package": None,
-                     "installed": None, "fixed": None, "severity": None}
+        row: dict = {
+            "host": h["name"],
+            "os": h["os_pretty"] or f"{h['os_id']} {h['os_version']}",
+            "last_seen": h["last_seen"],
+            "state": "no-entry",
+            "package": None,
+            "installed": None,
+            "fixed": None,
+            "severity": None,
+        }
         if tstatus != "ok":
             row["state"] = "unsupported"
-        elif conn.execute("SELECT 1 FROM packages WHERE host_id=? LIMIT 1", (h["id"],)).fetchone() is None:
+        elif (
+            conn.execute(
+                "SELECT 1 FROM packages WHERE host_id=? LIMIT 1", (h["id"],)
+            ).fetchone()
+            is None
+        ):
             row["state"] = "no-inventory"
         elif not feed_has_data(conn, family, suite):
             row["state"] = "no-feed"
         elif family == "debian":
-            _debian_state(conn, h, suite, [r for r in st_rows if r["suite"] == suite], row)
+            _debian_state(
+                conn, h, suite, [r for r in st_rows if r["suite"] == suite], row
+            )
         else:
-            _ubuntu_state(conn, h, suite, [r for r in ov_rows if r["codename"] == suite], row)
+            _ubuntu_state(
+                conn, h, suite, [r for r in ov_rows if r["codename"] == suite], row
+            )
         result.append(row)
     counts: dict[str, int] = {}
     for r in result:
         counts[r["state"]] = counts.get(r["state"], 0) + 1
-    meta = {r["name"]: {"fetched_at": r["fetched_at"], "ok": bool(r["ok"])}
-            for r in conn.execute("SELECT * FROM feed_meta")}
-    return {"cve": cve, "known": known, "counts": counts, "hosts": result, "feeds": meta,
-            "exposed": [r["host"] for r in result if r["state"] in ("affected", "exposed-nofix")]}
+    meta = {
+        r["name"]: {"fetched_at": r["fetched_at"], "ok": bool(r["ok"])}
+        for r in conn.execute("SELECT * FROM feed_meta")
+    }
+    return {
+        "cve": cve,
+        "known": known,
+        "counts": counts,
+        "hosts": result,
+        "feeds": meta,
+        "exposed": [
+            r["host"] for r in result if r["state"] in ("affected", "exposed-nofix")
+        ],
+    }
 
 
 def _debian_state(conn, h, suite, rows, out) -> None:
@@ -192,10 +272,23 @@ def _debian_state(conn, h, suite, rows, out) -> None:
         return
     srcs = _host_sources(conn, h["id"])
     kernel = h["kernel"] or ""
-    kimg = ((conn.execute("SELECT version FROM packages WHERE host_id=? AND name=?",
-                          (h["id"], f"linux-image-{kernel}")).fetchone()) or [None])[0] if kernel else None
+    kimg = (
+        (
+            (
+                conn.execute(
+                    "SELECT version FROM packages WHERE host_id=? AND name=?",
+                    (h["id"], f"linux-image-{kernel}"),
+                ).fetchone()
+            )
+            or [None]
+        )[0]
+        if kernel
+        else None
+    )
     candidates = []
-    krows = [r for r in rows if r["source"] == "linux" or r["source"].startswith("linux-")]
+    krows = [
+        r for r in rows if r["source"] == "linux" or r["source"].startswith("linux-")
+    ]
     other = [r for r in rows if r not in krows]
     for r in other:
         inst = srcs.get(r["source"])
@@ -203,8 +296,9 @@ def _debian_state(conn, h, suite, rows, out) -> None:
             candidates.append((r, inst, False))
     if krows and kimg:
         mm = _major_minor(kimg)
-        pick = next((r for r in krows if r["sec"] and _major_minor(r["sec"]) == mm), None) \
-            or next((r for r in krows if r["source"] == "linux"), None)
+        pick = next(
+            (r for r in krows if r["sec"] and _major_minor(r["sec"]) == mm), None
+        ) or next((r for r in krows if r["source"] == "linux"), None)
         if pick:
             candidates.append((pick, kimg, True))
     if not candidates:
@@ -212,24 +306,43 @@ def _debian_state(conn, h, suite, rows, out) -> None:
         return
     best = None
     for r, inst, is_kernel in candidates:
-        cls = classify_release(r["status"], r["sec"], r["arc"], inst, r["fver"],
-                               nodsa_reason=r["nodsa"], kernel=is_kernel)
+        cls = classify_release(
+            r["status"],
+            r["sec"],
+            r["arc"],
+            inst,
+            r["fver"],
+            nodsa_reason=r["nodsa"],
+            kernel=is_kernel,
+        )
         item = (cls, r, inst)
         if best is None or _state_rank(cls) > _state_rank(best[0]):
             best = item
-    if best is not None:                      # candidates non-vide : toujours assigné
+    if best is not None:  # candidates non-vide : toujours assigné
         cls, r, inst = best
-        out.update({"package": r["source"], "installed": inst,
-                    "fixed": r["sec"] or r["arc"], "classification": cls,
-                    "severity": {"high": "high", "medium": "medium", "low": "low"}.get(r["urgency"])})
+        out.update(
+            {
+                "package": r["source"],
+                "installed": inst,
+                "fixed": r["sec"] or r["arc"],
+                "classification": cls,
+                "severity": {"high": "high", "medium": "medium", "low": "low"}.get(
+                    r["urgency"]
+                ),
+            }
+        )
         out["state"] = _state_from_class(cls)
 
 
 def _ubuntu_state(conn, h, codename, rows, out) -> None:
     if not rows:
         return
-    have = {r["name"]: r["version"] for r in conn.execute(
-        "SELECT name, version FROM packages WHERE host_id=?", (h["id"],))}
+    have = {
+        r["name"]: r["version"]
+        for r in conn.execute(
+            "SELECT name, version FROM packages WHERE host_id=?", (h["id"],)
+        )
+    }
     best = None
     for r in rows:
         inst = have.get(r["pkg"])
@@ -242,14 +355,28 @@ def _ubuntu_state(conn, h, codename, rows, out) -> None:
         out["state"] = "not-installed"
         return
     cls, r, inst = best
-    out.update({"package": r["pkg"], "installed": inst, "fixed": r["sec"],
-                "classification": cls, "severity": r["sev"]})
+    out.update(
+        {
+            "package": r["pkg"],
+            "installed": inst,
+            "fixed": r["sec"],
+            "classification": cls,
+            "severity": r["sev"],
+        }
+    )
     out["state"] = _state_from_class(cls)
 
 
 def _state_rank(cls: str) -> int:
-    return {"update-available": 5, "unfixed": 4, "debian-wont-fix": 4, "unfixable-release": 4,
-            "undetermined": 3, "fixed": 1, "package-removed": 0}.get(cls, 2)
+    return {
+        "update-available": 5,
+        "unfixed": 4,
+        "debian-wont-fix": 4,
+        "unfixable-release": 4,
+        "undetermined": 3,
+        "fixed": 1,
+        "package-removed": 0,
+    }.get(cls, 2)
 
 
 def _state_from_class(cls: str) -> str:
@@ -261,7 +388,9 @@ def _state_from_class(cls: str) -> str:
 
 
 # ------------------------------------------------------------ package query --
-_PKGQ = re.compile(r"^([a-z0-9][a-z0-9+.\-]*)\s*(<=|<|>=|>|=)?\s*([A-Za-z0-9:.+~\-]+)?$")
+_PKGQ = re.compile(
+    r"^([a-z0-9][a-z0-9+.\-]*)\s*(<=|<|>=|>|=)?\s*([A-Za-z0-9:.+~\-]+)?$"
+)
 
 
 def parse_package_target(target: str):
@@ -281,9 +410,16 @@ def package_query(conn, target: str) -> dict:
     rows = conn.execute(
         "SELECT h.name AS host, h.last_seen, p.name, p.version, p.source FROM packages p "
         "JOIN hosts h ON h.id=p.host_id WHERE h.status='active' AND "
-        "(p.name=? OR p.source=?) ORDER BY h.name, p.name", (name, name)).fetchall()
-    cmp_ok = {"<": lambda c: c < 0, "<=": lambda c: c <= 0, ">": lambda c: c > 0,
-              ">=": lambda c: c >= 0, "=": lambda c: c == 0}
+        "(p.name=? OR p.source=?) ORDER BY h.name, p.name",
+        (name, name),
+    ).fetchall()
+    cmp_ok = {
+        "<": lambda c: c < 0,
+        "<=": lambda c: c <= 0,
+        ">": lambda c: c > 0,
+        ">=": lambda c: c >= 0,
+        "=": lambda c: c == 0,
+    }
     out, seen = [], set()
     for r in rows:
         match = True if op is None else cmp_ok[op](vercmp(r["version"], ver))
@@ -291,8 +427,21 @@ def package_query(conn, target: str) -> dict:
         if key in seen:
             continue
         seen.add(key)
-        out.append({"host": r["host"], "package": r["name"], "version": r["version"],
-                    "matches": match, "last_seen": r["last_seen"]})
-    total = conn.execute("SELECT COUNT(*) FROM hosts WHERE status='active'").fetchone()[0]
-    return {"target": target, "hosts_checked": total,
-            "matching": [x["host"] for x in out if x["matches"]], "details": out}
+        out.append(
+            {
+                "host": r["host"],
+                "package": r["name"],
+                "version": r["version"],
+                "matches": match,
+                "last_seen": r["last_seen"],
+            }
+        )
+    total = conn.execute("SELECT COUNT(*) FROM hosts WHERE status='active'").fetchone()[
+        0
+    ]
+    return {
+        "target": target,
+        "hosts_checked": total,
+        "matching": [x["host"] for x in out if x["matches"]],
+        "details": out,
+    }

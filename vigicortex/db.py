@@ -1,4 +1,5 @@
 """SQLite storage. One short-lived connection per unit of work (WAL mode)."""
+
 from __future__ import annotations
 
 import sqlite3
@@ -184,7 +185,8 @@ def connect(path: Path | str) -> sqlite3.Connection:
 MIGRATIONS = {
     # 1 -> 2: AI-agent-first alerts (grace timestamp per finding, agent messages queue)
     1: "ALTER TABLE findings ADD COLUMN alert_since REAL;\n"
-       "UPDATE findings SET alert_since=last_seen;\n" + """CREATE TABLE agent_messages(
+    "UPDATE findings SET alert_since=last_seen;\n"
+    + """CREATE TABLE agent_messages(
   id INTEGER PRIMARY KEY, ts REAL NOT NULL, author TEXT NOT NULL,
   title TEXT NOT NULL, body TEXT NOT NULL, severity TEXT NOT NULL,
   findings TEXT NOT NULL DEFAULT '[]',      -- [{"id": n, "severity": s}] snapshot at posting time
@@ -217,7 +219,9 @@ CREATE INDEX sessions_user ON sessions(user_id);
 
 def _migrate(conn, ver: int) -> None:
     while ver < SCHEMA_VERSION:
-        conn.executescript("BEGIN;" + MIGRATIONS[ver] + f"PRAGMA user_version={ver + 1};COMMIT;")
+        conn.executescript(
+            "BEGIN;" + MIGRATIONS[ver] + f"PRAGMA user_version={ver + 1};COMMIT;"
+        )
         ver += 1
 
 
@@ -270,5 +274,7 @@ def reader(path: Path | str):
 
 
 def audit(conn: sqlite3.Connection, actor: str, action: str, detail: str = "") -> None:
-    conn.execute("INSERT INTO audit(ts, actor, action, detail) VALUES(?,?,?,?)",
-                 (time.time(), actor, action, detail[:500]))
+    conn.execute(
+        "INSERT INTO audit(ts, actor, action, detail) VALUES(?,?,?,?)",
+        (time.time(), actor, action, detail[:500]),
+    )

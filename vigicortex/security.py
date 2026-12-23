@@ -1,4 +1,5 @@
 """Security primitives: secrets, password hashing, lockout, rate limits, text hygiene."""
+
 from __future__ import annotations
 
 import base64
@@ -10,7 +11,7 @@ import secrets
 import threading
 import time
 
-_SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2 ** 15, 8, 1
+_SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2**15, 8, 1
 _SCRYPT_MAXMEM = 64 * 1024 * 1024
 
 
@@ -24,7 +25,7 @@ def new_enroll_code() -> str:
     """Single-use enrollment code, 80 bits: VC-XXXX-XXXX-XXXX-XXXX."""
     alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O/1/I
     raw = "".join(secrets.choice(alphabet) for _ in range(16))
-    return "VC-" + "-".join(raw[i:i + 4] for i in range(0, 16, 4))
+    return "VC-" + "-".join(raw[i : i + 4] for i in range(0, 16, 4))
 
 
 def normalize_code(code: str) -> str:
@@ -44,9 +45,16 @@ def eq(a: str, b: str) -> bool:
 # ---------------------------------------------------------------- passwords --
 def hash_password(password: str) -> str:
     salt = secrets.token_bytes(16)
-    dk = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=_SCRYPT_N,
-                        r=_SCRYPT_R, p=_SCRYPT_P, maxmem=_SCRYPT_MAXMEM, dklen=32)
-    b = lambda x: base64.b64encode(x).decode("ascii")  # noqa: E731
+    dk = hashlib.scrypt(
+        password.encode("utf-8"),
+        salt=salt,
+        n=_SCRYPT_N,
+        r=_SCRYPT_R,
+        p=_SCRYPT_P,
+        maxmem=_SCRYPT_MAXMEM,
+        dklen=32,
+    )
+    b = lambda x: base64.b64encode(x).decode("ascii")
     return f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}${b(salt)}${b(dk)}"
 
 
@@ -56,10 +64,17 @@ def verify_password(password: str, stored: str) -> bool:
         if scheme != "scrypt":
             return False
         n, r, p = int(n), int(r), int(p)
-        if n > 2 ** 20 or r > 16 or p > 4:  # refuse absurd cost parameters
+        if n > 2**20 or r > 16 or p > 4:  # refuse absurd cost parameters
             return False
-        dk = hashlib.scrypt(password.encode("utf-8"), salt=base64.b64decode(salt),
-                            n=n, r=r, p=p, maxmem=_SCRYPT_MAXMEM * 4, dklen=32)
+        dk = hashlib.scrypt(
+            password.encode("utf-8"),
+            salt=base64.b64decode(salt),
+            n=n,
+            r=r,
+            p=p,
+            maxmem=_SCRYPT_MAXMEM * 4,
+            dklen=32,
+        )
         return hmac.compare_digest(dk, base64.b64decode(want))
     except (ValueError, TypeError):
         return False
@@ -161,7 +176,9 @@ def ip_allowed(ip: str, cidrs: tuple[str, ...]) -> bool:
 
 
 # ------------------------------------------------------------ text hygiene --
-_CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f  ‪-‮⁦-⁩]")
+_CTRL = re.compile(
+    r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]"
+)
 
 
 def clean_text(value, maxlen: int = 300, multiline: bool = False) -> str:

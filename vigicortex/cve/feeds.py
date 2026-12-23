@@ -8,6 +8,7 @@ previous data untouched.
 
 Network access is injectable (`fetch`) so the whole module is tested offline.
 """
+
 from __future__ import annotations
 
 import bz2
@@ -20,7 +21,8 @@ import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
-from typing import IO, Callable, Iterator
+from collections.abc import Callable, Iterator
+from typing import IO
 
 from .. import db as dbm
 
@@ -30,15 +32,15 @@ _OVAL_NS = "http://oval.mitre.org/XMLSchema/oval-definitions-5"
 
 
 # ------------------------------------------------------------------ download --
-def download(url: str, dest: str, max_bytes: int, etag: str | None = None,
-             timeout: int = 300) -> dict:
+def download(
+    url: str, dest: str, max_bytes: int, etag: str | None = None, timeout: int = 300
+) -> dict:
     """GET url -> dest (streamed, size-capped, gzip-aware, conditional).
 
     Only https is accepted (plus plain http to loopback for local mirrors).
     Returns {"status": "ok"|"not-modified", "etag": str|None}.
     """
-    if not (url.startswith("https://") or url.startswith("http://127.0.0.1")
-            or url.startswith("http://localhost")):
+    if not (url.startswith(("https://", "http://127.0.0.1", "http://localhost"))):
         raise ValueError(f"refusing non-https feed URL: {url}")
     headers = {"User-Agent": "vigicortex-feed/2", "Accept-Encoding": "gzip"}
     if etag:
@@ -51,7 +53,11 @@ def download(url: str, dest: str, max_bytes: int, etag: str | None = None,
             return {"status": "not-modified", "etag": etag}
         raise
     with resp:
-        src = gzip.GzipFile(fileobj=resp) if resp.headers.get("Content-Encoding") == "gzip" else resp
+        src = (
+            gzip.GzipFile(fileobj=resp)
+            if resp.headers.get("Content-Encoding") == "gzip"
+            else resp
+        )
         total = 0
         with open(dest, "wb") as out:
             while True:
@@ -66,7 +72,9 @@ def download(url: str, dest: str, max_bytes: int, etag: str | None = None,
 
 
 # --------------------------------------------------------- streaming JSON ----
-def iter_json_object_items(fp, chunk_size: int = 1 << 20) -> Iterator[tuple[str, object]]:
+def iter_json_object_items(
+    fp, chunk_size: int = 1 << 20
+) -> Iterator[tuple[str, object]]:
     """Yield (key, value) for each member of a top-level JSON object, reading
     the stream incrementally (memory = one member, not the whole document)."""
     dec = json.JSONDecoder()
@@ -160,9 +168,17 @@ def _st_rows(source: str, cves: object, suites: tuple[str, ...]):
             if not isinstance(rel, dict):
                 continue
             repos = rel.get("repositories") or {}
-            yield (source, cid, suite, rel.get("status"),
-                   repos.get(f"{suite}-security"), repos.get(suite),
-                   rel.get("fixed_version"), rel.get("urgency"), rel.get("nodsa_reason"))
+            yield (
+                source,
+                cid,
+                suite,
+                rel.get("status"),
+                repos.get(f"{suite}-security"),
+                repos.get(suite),
+                rel.get("fixed_version"),
+                rel.get("urgency"),
+                rel.get("nodsa_reason"),
+            )
 
 
 def load_debian_st(db_path, fp, suites: tuple[str, ...]) -> int:
@@ -176,11 +192,14 @@ def load_debian_st(db_path, fp, suites: tuple[str, ...]) -> int:
             batch.extend(_st_rows(source, cves, suites))
             if len(batch) >= 5000:
                 conn.executemany(
-                    "INSERT OR REPLACE INTO stage_st VALUES(?,?,?,?,?,?,?,?,?)", batch)
+                    "INSERT OR REPLACE INTO stage_st VALUES(?,?,?,?,?,?,?,?,?)", batch
+                )
                 total += len(batch)
                 batch.clear()
         if batch:
-            conn.executemany("INSERT OR REPLACE INTO stage_st VALUES(?,?,?,?,?,?,?,?,?)", batch)
+            conn.executemany(
+                "INSERT OR REPLACE INTO stage_st VALUES(?,?,?,?,?,?,?,?,?)", batch
+            )
             total += len(batch)
         if total == 0:
             raise ValueError("Debian tracker yielded no rows for the configured suites")
@@ -207,7 +226,7 @@ def parse_oval(open_stream: Callable[[], IO[bytes]], codename: str) -> Iterator[
     carry several CVEs and several packages, first entry wins.
     """
     tests: dict[str, tuple[str, str]] = {}
-    objects: dict[str, tuple[str, object]] = {}   # id -> ("names", [..]) | ("var", ref)
+    objects: dict[str, tuple[str, object]] = {}  # id -> ("names", [..]) | ("var", ref)
     states: dict[str, str] = {}
     variables: dict[str, list[str]] = {}
 
@@ -231,24 +250,34 @@ def parse_oval(open_stream: Callable[[], IO[bytes]], codename: str) -> Iterator[
                     for c in el:
                         if _local(c.tag) == "name":
                             objects[el.get("id")] = (
-                                ("names", [c.get("name")]) if c.get("name")
-                                else ("var", c.get("var_ref")))
+                                ("names", [c.get("name")])
+                                if c.get("name")
+                                else ("var", c.get("var_ref"))
+                            )
                             break
             elif tag.endswith("_state") and el.get("id"):
                 sec = None
                 for c in el:
                     if _local(c.tag) in ("evr", "version") and c.get("operation") in (
-                            "less than", "less than or equal"):
+                        "less than",
+                        "less than or equal",
+                    ):
                         sec = (c.text or "").strip() or None
                 if sec:
                     states[el.get("id")] = sec
             elif tag == "constant_variable" and el.get("id"):
                 variables[el.get("id")] = [
-                    (c.text or "").strip() for c in el
-                    if _local(c.tag) == "value" and (c.text or "").strip()]
-            if tag in ("definition", "dpkginfo_test", "dpkginfo_object",
-                       "dpkginfo_state", "constant_variable") or tag.endswith(
-                           ("_test", "_object", "_state")):
+                    (c.text or "").strip()
+                    for c in el
+                    if _local(c.tag) == "value" and (c.text or "").strip()
+                ]
+            if tag in (
+                "definition",
+                "dpkginfo_test",
+                "dpkginfo_object",
+                "dpkginfo_state",
+                "constant_variable",
+            ) or tag.endswith(("_test", "_object", "_state")):
                 el.clear()
 
     def obj_names(ref):
@@ -265,12 +294,21 @@ def parse_oval(open_stream: Callable[[], IO[bytes]], codename: str) -> Iterator[
         for _ev, d in ET.iterparse(fh, events=("end",)):
             t = _local(d.tag)
             if t != "definition":
-                if t.endswith(("_test", "_object", "_state")) or t == "constant_variable":
+                if (
+                    t.endswith(("_test", "_object", "_state"))
+                    or t == "constant_variable"
+                ):
                     d.clear()
                 continue
-            cves = sorted({r.get("ref_id") for r in d.iter()
-                           if _local(r.tag) == "reference"
-                           and r.get("source") == "CVE" and r.get("ref_id")})
+            cves = sorted(
+                {
+                    r.get("ref_id")
+                    for r in d.iter()
+                    if _local(r.tag) == "reference"
+                    and r.get("source") == "CVE"
+                    and r.get("ref_id")
+                }
+            )
             if cves:
                 sev = None
                 md = next((c for c in d if _local(c.tag) == "metadata"), None)
@@ -282,7 +320,7 @@ def parse_oval(open_stream: Callable[[], IO[bytes]], codename: str) -> Iterator[
                 if root_c is not None:
                     conds: list = []
 
-                    def walk(node, negated: bool) -> None:
+                    def walk(node, negated: bool, conds=conds) -> None:
                         for child in node:
                             t = _local(child.tag)
                             n = negated
@@ -315,17 +353,23 @@ def parse_oval(open_stream: Callable[[], IO[bytes]], codename: str) -> Iterator[
 def load_oval(db_path, open_stream: Callable[[], IO[bytes]], codename: str) -> int:
     conn = dbm.connect(db_path)
     try:
-        conn.execute("CREATE TEMP TABLE stage_oval AS SELECT * FROM oval_entries WHERE 0")
+        conn.execute(
+            "CREATE TEMP TABLE stage_oval AS SELECT * FROM oval_entries WHERE 0"
+        )
         batch: list[tuple] = []
         total = 0
         for row in parse_oval(open_stream, codename):
             batch.append(row)
             if len(batch) >= 5000:
-                conn.executemany("INSERT OR IGNORE INTO stage_oval VALUES(?,?,?,?,?)", batch)
+                conn.executemany(
+                    "INSERT OR IGNORE INTO stage_oval VALUES(?,?,?,?,?)", batch
+                )
                 total += len(batch)
                 batch.clear()
         if batch:
-            conn.executemany("INSERT OR IGNORE INTO stage_oval VALUES(?,?,?,?,?)", batch)
+            conn.executemany(
+                "INSERT OR IGNORE INTO stage_oval VALUES(?,?,?,?,?)", batch
+            )
             total += len(batch)
         if total == 0:
             raise ValueError(f"OVAL for {codename} yielded no rows")
@@ -341,9 +385,12 @@ def load_oval(db_path, open_stream: Callable[[], IO[bytes]], codename: str) -> i
 # ------------------------------------------------------------------- driver --
 def _meta(db_path, name: str, ok: bool, detail: str) -> None:
     with dbm.session(db_path) as c:
-        c.execute("INSERT INTO feed_meta(name, fetched_at, ok, detail) VALUES(?,?,?,?) "
-                  "ON CONFLICT(name) DO UPDATE SET fetched_at=excluded.fetched_at, "
-                  "ok=excluded.ok, detail=excluded.detail", (name, time.time(), int(ok), detail[:300]))
+        c.execute(
+            "INSERT INTO feed_meta(name, fetched_at, ok, detail) VALUES(?,?,?,?) "
+            "ON CONFLICT(name) DO UPDATE SET fetched_at=excluded.fetched_at, "
+            "ok=excluded.ok, detail=excluded.detail",
+            (name, time.time(), int(ok), detail[:300]),
+        )
 
 
 def _etag(db_path, name: str) -> str | None:
@@ -356,12 +403,23 @@ def _set_etag(db_path, name: str, etag: str | None) -> None:
     if not etag:
         return
     with dbm.session(db_path) as c:
-        c.execute("INSERT INTO kv(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE "
-                  "SET value=excluded.value", (f"etag:{name}", etag))
+        c.execute(
+            "INSERT INTO kv(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE "
+            "SET value=excluded.value",
+            (f"etag:{name}", etag),
+        )
 
 
-def _sync_feed(db_path, name: str, url: str, filename: str, max_bytes: int, load, fetch=download,
-               tmp_root: str | None = None) -> dict:
+def _sync_feed(
+    db_path,
+    name: str,
+    url: str,
+    filename: str,
+    max_bytes: int,
+    load,
+    fetch=download,
+    tmp_root: str | None = None,
+) -> dict:
     tmpdir = tempfile.mkdtemp(prefix="vc-feed-", dir=tmp_root)
     try:
         dest = os.path.join(tmpdir, filename)
@@ -380,45 +438,89 @@ def _sync_feed(db_path, name: str, url: str, filename: str, max_bytes: int, load
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
-def sync_debian(db_path, url: str, suites: tuple[str, ...], fetch=download, tmp_root: str | None = None) -> dict:
+def sync_debian(
+    db_path,
+    url: str,
+    suites: tuple[str, ...],
+    fetch=download,
+    tmp_root: str | None = None,
+) -> dict:
     def load(db, dest):
         with open(dest, "r", encoding="utf-8") as fp:
             return load_debian_st(db, fp, suites)
-    return _sync_feed(db_path, "debian-st", url, "st.json", MAX_ST_BYTES, load, fetch, tmp_root)
+
+    return _sync_feed(
+        db_path, "debian-st", url, "st.json", MAX_ST_BYTES, load, fetch, tmp_root
+    )
 
 
-def sync_ubuntu(db_path, base: str, codename: str, fetch=download, tmp_root: str | None = None) -> dict:
+def sync_ubuntu(
+    db_path, base: str, codename: str, fetch=download, tmp_root: str | None = None
+) -> dict:
     def load(db, dest):
         return load_oval(db, lambda: bz2.open(dest, "rb"), codename)
-    return _sync_feed(db_path, f"ubuntu-{codename}",
-                      f"{base.rstrip('/')}/com.ubuntu.{codename}.usn.oval.xml.bz2",
-                      "oval.xml.bz2", MAX_OVAL_BYTES, load, fetch, tmp_root)
+
+    return _sync_feed(
+        db_path,
+        f"ubuntu-{codename}",
+        f"{base.rstrip('/')}/com.ubuntu.{codename}.usn.oval.xml.bz2",
+        "oval.xml.bz2",
+        MAX_OVAL_BYTES,
+        load,
+        fetch,
+        tmp_root,
+    )
 
 
-MIN_FEED_FREE_BYTES = 512 * 1024 * 1024   # download + staging tables + swap need room; refuse early otherwise
+MIN_FEED_FREE_BYTES = (
+    512 * 1024 * 1024
+)  # download + staging tables + swap need room; refuse early otherwise
 
 
 def sync_all(settings, fetch=download) -> list[dict]:
     """Downloads go to the data directory (on disk), never to /tmp: on small VMs /tmp is often a
     RAM-backed tmpfs and a large feed would eat the hub's memory budget."""
-    names = (["debian-st"] if settings.debian_suites else []) + [f"ubuntu-{cn}" for cn in settings.ubuntu_codenames]
+    names = (["debian-st"] if settings.debian_suites else []) + [
+        f"ubuntu-{cn}" for cn in settings.ubuntu_codenames
+    ]
     tmp_root = os.path.join(str(settings.data_dir), "feeds-tmp")
     try:
         os.makedirs(tmp_root, mode=0o700, exist_ok=True)
-        for old in os.listdir(tmp_root):          # leftovers of an interrupted sync
+        for old in os.listdir(tmp_root):  # leftovers of an interrupted sync
             shutil.rmtree(os.path.join(tmp_root, old), ignore_errors=True)
         free = shutil.disk_usage(tmp_root).free
     except OSError as e:
         free, err = 0, f"data directory not usable: {e}"
     else:
-        err = (f"not enough disk space for feeds: {free // 2**20} MB free in {settings.data_dir}, "
-               f"{MIN_FEED_FREE_BYTES // 2**20} MB needed") if free < MIN_FEED_FREE_BYTES else ""
-    if err:   # previous feed data stays in place; the hub raises a 'feed failing' finding
+        err = (
+            (
+                f"not enough disk space for feeds: {free // 2**20} MB free in {settings.data_dir}, "
+                f"{MIN_FEED_FREE_BYTES // 2**20} MB needed"
+            )
+            if free < MIN_FEED_FREE_BYTES
+            else ""
+        )
+    if (
+        err
+    ):  # previous feed data stays in place; the hub raises a 'feed failing' finding
         for n in names:
             _meta(settings.db_path, n, False, err)
         return [{"feed": n, "status": "error", "error": err} for n in names]
-    out = [sync_debian(settings.db_path, settings.feed_debian_url,
-                       settings.debian_suites, fetch, tmp_root)] if settings.debian_suites else []
+    out = (
+        [
+            sync_debian(
+                settings.db_path,
+                settings.feed_debian_url,
+                settings.debian_suites,
+                fetch,
+                tmp_root,
+            )
+        ]
+        if settings.debian_suites
+        else []
+    )
     for cn in settings.ubuntu_codenames:
-        out.append(sync_ubuntu(settings.db_path, settings.feed_oval_base, cn, fetch, tmp_root))
+        out.append(
+            sync_ubuntu(settings.db_path, settings.feed_oval_base, cn, fetch, tmp_root)
+        )
     return out

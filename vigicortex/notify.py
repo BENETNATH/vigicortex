@@ -1,5 +1,6 @@
 """Alert delivery: ntfy, SMTP e-mail, Matrix, signed webhook. Targets are operator
 configuration only (environment); nothing client-provided is ever a URL."""
+
 from __future__ import annotations
 
 import hashlib
@@ -15,7 +16,9 @@ import urllib.parse
 import urllib.request
 from email.message import EmailMessage
 
-from . import agent_alerts, db as dbm, findings as fnd
+from . import agent_alerts
+from . import db as dbm
+from . import findings as fnd
 
 log = logging.getLogger("vigicortex.notify")
 _PRIO = {"info": "2", "low": "2", "medium": "3", "high": "4", "critical": "5"}
@@ -27,8 +30,13 @@ def channels(settings) -> list[str]:
         out.append("ntfy")
     if settings.smtp_host and settings.smtp_to and settings.smtp_from:
         out.append("email")
-    if settings.matrix_url and settings.matrix_room and (
-            settings.matrix_token or (settings.matrix_user and settings.matrix_password)):
+    if (
+        settings.matrix_url
+        and settings.matrix_room
+        and (
+            settings.matrix_token or (settings.matrix_user and settings.matrix_password)
+        )
+    ):
         out.append("matrix")
     if settings.webhook_url:
         out.append("webhook")
@@ -39,15 +47,19 @@ def config_problems(settings) -> list[str]:
     """Half-configured channels: these are silently unused or fail, so `check` says why."""
     out = []
     if settings.ntfy_token and not settings.ntfy_url:
-        out.append("VC_NTFY_TOKEN is set but VC_NTFY_URL is empty: ntfy is OFF. Put the full topic URL in "
-                   "VC_NTFY_URL (e.g. https://ntfy.sh/<topic>); VC_NTFY_TOKEN is only for an account token")
+        out.append(
+            "VC_NTFY_TOKEN is set but VC_NTFY_URL is empty: ntfy is OFF. Put the full topic URL in "
+            "VC_NTFY_URL (e.g. https://ntfy.sh/<topic>); VC_NTFY_TOKEN is only for an account token"
+        )
     if settings.ntfy_url:
         path = urllib.parse.urlsplit(settings.ntfy_url).path.strip("/")
         if not path:
             out.append("VC_NTFY_URL has no topic: it must be https://<server>/<topic>")
         if settings.ntfy_token and not settings.ntfy_token.startswith("tk_"):
-            out.append("VC_NTFY_TOKEN does not look like an ntfy access token (tk_...). For a public topic, "
-                       "leave it empty: a wrong token makes the server answer 401")
+            out.append(
+                "VC_NTFY_TOKEN does not look like an ntfy access token (tk_...). For a public topic, "
+                "leave it empty: a wrong token makes the server answer 401"
+            )
     if settings.smtp_host and not settings.smtp_to:
         out.append("VC_SMTP_HOST is set but VC_SMTP_TO is empty: e-mail is OFF")
     return out
@@ -65,17 +77,23 @@ def _post(url: str, data: bytes, headers: dict, timeout: int = 15) -> None:
         r.read(1024)
 
 
-def _json_request(method: str, url: str, body: dict | None, headers: dict, timeout: int = 15) -> dict:
+def _json_request(
+    method: str, url: str, body: dict | None, headers: dict, timeout: int = 15
+) -> dict:
     _check_url(url)
     data = json.dumps(body).encode("utf-8") if body is not None else None
-    req = urllib.request.Request(url, data=data, method=method,
-                                 headers={"Content-Type": "application/json", **headers})
+    req = urllib.request.Request(
+        url,
+        data=data,
+        method=method,
+        headers={"Content-Type": "application/json", **headers},
+    )
     with urllib.request.urlopen(req, timeout=timeout) as r:
         out = json.loads(r.read(65536) or b"{}")
     return out if isinstance(out, dict) else {}
 
 
-NTFY_MAX_BYTES = 3900   # ntfy turns larger messages into attachments: keep the text readable in the app
+NTFY_MAX_BYTES = 3900  # ntfy turns larger messages into attachments: keep the text readable in the app
 
 
 def _header_text(s: str, limit: int = 200) -> str:
@@ -84,19 +102,26 @@ def _header_text(s: str, limit: int = 200) -> str:
     if s.isascii():
         return s
     import base64
+
     return "=?UTF-8?B?" + base64.b64encode(s.encode("utf-8")).decode("ascii") + "?="
 
 
 def send_ntfy(settings, title: str, body: str, severity: str) -> None:
-    h = {"Title": _header_text(title, 120), "Priority": _PRIO.get(severity, "3"),
-         "Tags": "rotating_light" if severity in ("high", "critical") else "warning",
-         "Markdown": "yes"}
+    h = {
+        "Title": _header_text(title, 120),
+        "Priority": _PRIO.get(severity, "3"),
+        "Tags": "rotating_light" if severity in ("high", "critical") else "warning",
+        "Markdown": "yes",
+    }
     if settings.ntfy_token:
         h["Authorization"] = "Bearer " + settings.ntfy_token
     raw = body.encode("utf-8")
     if len(raw) > NTFY_MAX_BYTES:
-        note = "\n\n[truncated: full text by e-mail and in the portal]".encode()
-        raw = raw[:NTFY_MAX_BYTES - len(note)].decode("utf-8", "ignore").encode("utf-8") + note
+        note = b"\n\n[truncated: full text by e-mail and in the portal]"
+        raw = (
+            raw[: NTFY_MAX_BYTES - len(note)].decode("utf-8", "ignore").encode("utf-8")
+            + note
+        )
     _post(settings.ntfy_url, raw, h)
 
 
@@ -111,43 +136,61 @@ def smtp_context(settings) -> ssl.SSLContext:
 
 
 _HTTP_HINTS = {
-    "ntfy": {401: "the server refused VC_NTFY_TOKEN. For a public topic on ntfy.sh, leave VC_NTFY_TOKEN empty: "
-                  "the topic is the end of VC_NTFY_URL. VC_NTFY_TOKEN is only for an ntfy account access token (tk_...)",
-             403: "this topic is reserved or needs an account: pick another topic name, or set VC_NTFY_TOKEN "
-                  "to an access token (tk_...) that may publish to it",
-             404: "VC_NTFY_URL must be the full topic URL, e.g. https://ntfy.sh/<topic>",
-             429: "rate limited by the ntfy server (too many messages); it will be retried"},
-    "webhook": {401: "the receiver refused the request (check VC_WEBHOOK_SECRET on both sides)",
-                403: "the receiver refused the request (check VC_WEBHOOK_SECRET on both sides)"},
-    "matrix": {401: "Matrix login refused (check VC_MATRIX_TOKEN or VC_MATRIX_USER / VC_MATRIX_PASSWORD)",
-               403: "the Matrix account may not post in VC_MATRIX_ROOM (invite it to the room)"},
+    "ntfy": {
+        401: "the server refused VC_NTFY_TOKEN. For a public topic on ntfy.sh, leave VC_NTFY_TOKEN empty: "
+        "the topic is the end of VC_NTFY_URL. VC_NTFY_TOKEN is only for an ntfy account access token (tk_...)",
+        403: "this topic is reserved or needs an account: pick another topic name, or set VC_NTFY_TOKEN "
+        "to an access token (tk_...) that may publish to it",
+        404: "VC_NTFY_URL must be the full topic URL, e.g. https://ntfy.sh/<topic>",
+        429: "rate limited by the ntfy server (too many messages); it will be retried",
+    },
+    "webhook": {
+        401: "the receiver refused the request (check VC_WEBHOOK_SECRET on both sides)",
+        403: "the receiver refused the request (check VC_WEBHOOK_SECRET on both sides)",
+    },
+    "matrix": {
+        401: "Matrix login refused (check VC_MATRIX_TOKEN or VC_MATRIX_USER / VC_MATRIX_PASSWORD)",
+        403: "the Matrix account may not post in VC_MATRIX_ROOM (invite it to the room)",
+    },
 }
 
 
 def explain_error(e: Exception, channel: str = "") -> str:
     """A short reason an operator can act on (never includes credentials)."""
-    if isinstance(e, urllib.error.HTTPError):  # the server answered: not a network problem
+    if isinstance(
+        e, urllib.error.HTTPError
+    ):  # the server answered: not a network problem
         hint = _HTTP_HINTS.get(channel, {}).get(e.code)
-        return f"the server answered HTTP {e.code} {e.reason}" + (f": {hint}" if hint else "")
+        return f"the server answered HTTP {e.code} {e.reason}" + (
+            f": {hint}" if hint else ""
+        )
     if isinstance(e, urllib.error.URLError) and not isinstance(e.reason, ssl.SSLError):
         return f"cannot reach the server ({e.reason})"
     if isinstance(e, ssl.SSLCertVerificationError):
         why = getattr(e, "verify_message", "") or str(e)
-        return (f"server certificate not trusted ({why}). The mail server uses a self-signed or internal "
-                "certificate, or VC_SMTP_HOST is not the name in its certificate. Fix: VC_SMTP_HOST = the name "
-                "in the certificate, or VC_SMTP_CA_FILE = its CA (PEM); last resort VC_SMTP_TLS_VERIFY=0")
+        return (
+            f"server certificate not trusted ({why}). The mail server uses a self-signed or internal "
+            "certificate, or VC_SMTP_HOST is not the name in its certificate. Fix: VC_SMTP_HOST = the name "
+            "in the certificate, or VC_SMTP_CA_FILE = its CA (PEM); last resort VC_SMTP_TLS_VERIFY=0"
+        )
     if isinstance(e, smtplib.SMTPAuthenticationError):
         return "login refused (check VC_SMTP_USER / VC_SMTP_PASSWORD)"
     if isinstance(e, smtplib.SMTPNotSupportedError):
-        return "the server does not offer STARTTLS on this port (port 465 = implicit TLS)"
-    if isinstance(e, (ConnectionRefusedError, TimeoutError, OSError)) and not isinstance(e, ssl.SSLError):
+        return (
+            "the server does not offer STARTTLS on this port (port 465 = implicit TLS)"
+        )
+    if isinstance(
+        e, (ConnectionRefusedError, TimeoutError, OSError)
+    ) and not isinstance(e, ssl.SSLError):
         return f"cannot reach the server ({type(e).__name__}: {e})"
     return f"{type(e).__name__}: {e}"[:300]
 
 
 def send_email(settings, subject: str, body: str, severity: str = "") -> None:
     to = list(settings.smtp_to)
-    if severity == "critical":   # extra recipients for critical alerts only (v1 VIGICORTEX_CRITICAL_TO)
+    if (
+        severity == "critical"
+    ):  # extra recipients for critical alerts only (v1 VIGICORTEX_CRITICAL_TO)
         to += [a for a in settings.smtp_critical_to if a not in to]
     send_email_to(settings, to, subject, body)
 
@@ -158,13 +201,21 @@ def email_ready(settings) -> bool:
 
 def send_email_to(settings, to: list, subject: str, body: str) -> None:
     if not email_ready(settings):
-        raise RuntimeError("e-mail is not configured on the hub (VC_SMTP_HOST, VC_SMTP_FROM)")
+        raise RuntimeError(
+            "e-mail is not configured on the hub (VC_SMTP_HOST, VC_SMTP_FROM)"
+        )
     msg = EmailMessage()
-    msg["Subject"], msg["From"], msg["To"] = subject[:200], settings.smtp_from, ", ".join(to)
+    msg["Subject"], msg["From"], msg["To"] = (
+        subject[:200],
+        settings.smtp_from,
+        ", ".join(to),
+    )
     msg.set_content(body)
     ctx = smtp_context(settings)
-    if settings.smtp_port == 465:          # implicit TLS ("SMTPS")
-        server = smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port, timeout=20, context=ctx)
+    if settings.smtp_port == 465:  # implicit TLS ("SMTPS")
+        server = smtplib.SMTP_SSL(
+            settings.smtp_host, settings.smtp_port, timeout=20, context=ctx
+        )
     else:
         server = smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=20)
     with server as s:
@@ -176,7 +227,7 @@ def send_email_to(settings, to: list, subject: str, body: str) -> None:
 
 
 _matrix_lock = threading.Lock()
-_matrix_cache: dict = {}   # access token from a password login and resolved room id, per process
+_matrix_cache: dict = {}  # access token from a password login and resolved room id, per process
 
 
 def send_matrix(settings, title: str, body: str, severity: str) -> None:
@@ -185,11 +236,21 @@ def send_matrix(settings, title: str, body: str, severity: str) -> None:
     base = settings.matrix_url.rstrip("/")
     api = base + "/_matrix/client/v3"
     with _matrix_lock:
-        token = settings.matrix_token or _matrix_cache.get(("token", base, settings.matrix_user))
+        token = settings.matrix_token or _matrix_cache.get(
+            ("token", base, settings.matrix_user)
+        )
         if not token:
-            r = _json_request("POST", api + "/login", {
-                "type": "m.login.password", "identifier": {"type": "m.id.user", "user": settings.matrix_user},
-                "password": settings.matrix_password, "initial_device_display_name": "VigiCortex hub"}, {})
+            r = _json_request(
+                "POST",
+                api + "/login",
+                {
+                    "type": "m.login.password",
+                    "identifier": {"type": "m.id.user", "user": settings.matrix_user},
+                    "password": settings.matrix_password,
+                    "initial_device_display_name": "VigiCortex hub",
+                },
+                {},
+            )
             token = r.get("access_token") or ""
             if not token:
                 raise ValueError("matrix login refused")
@@ -198,20 +259,32 @@ def send_matrix(settings, title: str, body: str, severity: str) -> None:
         if room.startswith("#"):
             rid = _matrix_cache.get(("room", base, room))
             if not rid:
-                r = _json_request("GET", api + "/directory/room/" + urllib.parse.quote(room, safe=""), None,
-                                  {"Authorization": "Bearer " + token})
+                r = _json_request(
+                    "GET",
+                    api + "/directory/room/" + urllib.parse.quote(room, safe=""),
+                    None,
+                    {"Authorization": "Bearer " + token},
+                )
                 rid = r.get("room_id") or ""
                 if not rid:
                     raise ValueError("matrix room alias not found")
                 _matrix_cache[("room", base, room)] = rid
             room = rid
-    txn = "vc%d%04d" % (time.time() * 1000, threading.get_ident() % 10000)
-    text = "[%s] %s\n\n%s" % (severity.upper(), title, body)
+    txn = f"vc{int(time.time() * 1000)}{threading.get_ident() % 10000:04d}"
+    text = f"[{severity.upper()}] {title}\n\n{body}"
     try:
-        _json_request("PUT", "%s/rooms/%s/send/m.room.message/%s" % (api, urllib.parse.quote(room, safe=""), txn),
-                      {"msgtype": "m.text", "body": text[:8000]}, {"Authorization": "Bearer " + token})
+        _json_request(
+            "PUT",
+            "{}/rooms/{}/send/m.room.message/{}".format(
+                api, urllib.parse.quote(room, safe=""), txn
+            ),
+            {"msgtype": "m.text", "body": text[:8000]},
+            {"Authorization": "Bearer " + token},
+        )
     except urllib.error.HTTPError as e:
-        if e.code == 401 and not settings.matrix_token:   # cached session expired: log in again next time
+        if (
+            e.code == 401 and not settings.matrix_token
+        ):  # cached session expired: log in again next time
             with _matrix_lock:
                 _matrix_cache.pop(("token", base, settings.matrix_user), None)
         raise
@@ -221,13 +294,23 @@ def send_webhook(settings, payload: dict) -> None:
     raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     h = {"Content-Type": "application/json"}
     if settings.webhook_secret:
-        h["X-VigiCortex-Signature"] = "sha256=" + hmac.new(
-            settings.webhook_secret.encode(), raw, hashlib.sha256).hexdigest()
+        h["X-VigiCortex-Signature"] = (
+            "sha256="
+            + hmac.new(
+                settings.webhook_secret.encode(), raw, hashlib.sha256
+            ).hexdigest()
+        )
     _post(settings.webhook_url, raw, h)
 
 
-def deliver(settings, title: str, body: str, severity: str, payload: dict | None = None,
-            errors: dict | None = None) -> list[str]:
+def deliver(
+    settings,
+    title: str,
+    body: str,
+    severity: str,
+    payload: dict | None = None,
+    errors: dict | None = None,
+) -> list[str]:
     """Send on every configured channel. Returns the channels that succeeded; `errors` (optional)
     receives a readable reason per failed channel."""
     ok = []
@@ -240,7 +323,10 @@ def deliver(settings, title: str, body: str, severity: str, payload: dict | None
             elif ch == "matrix":
                 send_matrix(settings, title, body, severity)
             else:
-                send_webhook(settings, payload or {"title": title, "body": body, "severity": severity})
+                send_webhook(
+                    settings,
+                    payload or {"title": title, "body": body, "severity": severity},
+                )
             ok.append(ch)
         except Exception as e:  # noqa: BLE001 — one broken channel must not block the others
             reason = explain_error(e, ch)
@@ -250,8 +336,8 @@ def deliver(settings, title: str, body: str, severity: str, payload: dict | None
     return ok
 
 
-RETRY_AFTER = 300            # a failed delivery is retried at most every 5 minutes
-_retry_at: dict = {}         # ("finding"|"agent", id) -> time before which we do not retry
+RETRY_AFTER = 300  # a failed delivery is retried at most every 5 minutes
+_retry_at: dict = {}  # ("finding"|"agent", id) -> time before which we do not retry
 
 
 def _may_try(key, now: float) -> bool:
@@ -274,17 +360,36 @@ def dispatch_pending(settings, now: float | None = None) -> int:
         pending = fnd.pending_notifications(c, settings.notify_min_severity)
     sent = 0
     for f in pending:
-        if agent_alerts.held(settings, f, now) or not _may_try(("finding", f["id"]), now):
+        if agent_alerts.held(settings, f, now) or not _may_try(
+            ("finding", f["id"]), now
+        ):
             continue
         host = f["host"] or "hub"
-        link = f"{settings.public_url}/findings/{f['id']}" if settings.public_url else ""
+        link = (
+            f"{settings.public_url}/findings/{f['id']}" if settings.public_url else ""
+        )
         body = f"[{f['severity'].upper()}] {host}: {f['title']}\n{link}".strip()
         if settings.agent_alerts:
-            body = (f"No analysis from the AI agent within "
-                    f"{agent_alerts.grace_seconds(settings, f['severity']) // 60} min; raw alert:\n\n" + body)
-        ok = deliver(settings, f"VigiCortex {f['severity']}: {host}", body, f["severity"],
-                     {"id": f["id"], "host": host, "severity": f["severity"], "title": f["title"],
-                      "kind": f["kind"], "link": link, "raw": True})
+            body = (
+                f"No analysis from the AI agent within "
+                f"{agent_alerts.grace_seconds(settings, f['severity']) // 60} min; raw alert:\n\n"
+                + body
+            )
+        ok = deliver(
+            settings,
+            f"VigiCortex {f['severity']}: {host}",
+            body,
+            f["severity"],
+            {
+                "id": f["id"],
+                "host": host,
+                "severity": f["severity"],
+                "title": f["title"],
+                "kind": f["kind"],
+                "link": link,
+                "raw": True,
+            },
+        )
         if ok:
             with dbm.session(settings.db_path) as c:
                 fnd.mark_notified(c, f["id"], f["severity"])
@@ -300,21 +405,38 @@ def dispatch_agent_messages(settings, now: float | None = None) -> int:
         return 0
     now = now if now is not None else time.time()
     with dbm.reader(settings.db_path) as c:
-        queue = c.execute("SELECT * FROM agent_messages WHERE delivered_at IS NULL AND attempts<20 "
-                          "AND next_try<=? ORDER BY id", (now,)).fetchall()
+        queue = c.execute(
+            "SELECT * FROM agent_messages WHERE delivered_at IS NULL AND attempts<20 "
+            "AND next_try<=? ORDER BY id",
+            (now,),
+        ).fetchall()
         prepared = [(m, *agent_alerts.format_message(c, settings, m)) for m in queue]
     sent = 0
     for m, title, body in prepared:
-        ok = deliver(settings, title, body, m["severity"],
-                     {"title": title, "body": body, "severity": m["severity"], "agent_message": m["id"],
-                      "findings": [s["id"] for s in json.loads(m["findings"] or "[]")]})
+        ok = deliver(
+            settings,
+            title,
+            body,
+            m["severity"],
+            {
+                "title": title,
+                "body": body,
+                "severity": m["severity"],
+                "agent_message": m["id"],
+                "findings": [s["id"] for s in json.loads(m["findings"] or "[]")],
+            },
+        )
         with dbm.session(settings.db_path) as c:
             if ok:
-                c.execute("UPDATE agent_messages SET delivered_at=?, channels=?, attempts=attempts+1 WHERE id=?",
-                          (now, ",".join(ok), m["id"]))
+                c.execute(
+                    "UPDATE agent_messages SET delivered_at=?, channels=?, attempts=attempts+1 WHERE id=?",
+                    (now, ",".join(ok), m["id"]),
+                )
                 agent_alerts.mark_covered(c, m)
                 sent += 1
             else:
-                c.execute("UPDATE agent_messages SET attempts=attempts+1, next_try=? WHERE id=?",
-                          (now + RETRY_AFTER, m["id"]))
+                c.execute(
+                    "UPDATE agent_messages SET attempts=attempts+1, next_try=? WHERE id=?",
+                    (now + RETRY_AFTER, m["id"]),
+                )
     return sent

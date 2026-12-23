@@ -1,5 +1,6 @@
 """Ingest schema. Everything a client sends is hostile: every field is typed,
 pattern-checked and size-capped; unknown fields are dropped."""
+
 from __future__ import annotations
 
 import ipaddress
@@ -39,8 +40,12 @@ class OsInfo(_M):
 class Pkg(_M):
     name: str = Field(pattern=NAME)
     version: str = Field(pattern=VER)
-    source: str = Field("", max_length=128, pattern=r"^([A-Za-z0-9][A-Za-z0-9+._:~-]*)?$")
-    srcversion: str = Field("", max_length=128, pattern=r"^([A-Za-z0-9][A-Za-z0-9+.~:_-]*)?$")
+    source: str = Field(
+        "", max_length=128, pattern=r"^([A-Za-z0-9][A-Za-z0-9+._:~-]*)?$"
+    )
+    srcversion: str = Field(
+        "", max_length=128, pattern=r"^([A-Za-z0-9][A-Za-z0-9+.~:_-]*)?$"
+    )
     arch: str = Field("", max_length=16, pattern=r"^[A-Za-z0-9_-]*$")
 
 
@@ -50,14 +55,14 @@ class Metrics(_M):
     load15: float | None = Field(None, ge=0, le=1e5)
     mem_pct: float | None = Field(None, ge=0, le=100)
     swap_pct: float | None = Field(None, ge=0, le=100)
-    uptime_s: int | None = Field(None, ge=0, le=10 ** 10)
+    uptime_s: int | None = Field(None, ge=0, le=10**10)
     cpu_count: int | None = Field(None, ge=1, le=4096)
 
 
 class Disk(_M):
     mount: str = Field(max_length=64)
     used_pct: float = Field(ge=0, le=100)
-    avail_mb: int = Field(0, ge=0, le=10 ** 9)
+    avail_mb: int = Field(0, ge=0, le=10**9)
 
     @field_validator("mount")
     @classmethod
@@ -82,7 +87,7 @@ class Container(_M):
     image: str = Field("", max_length=128)
     state: str = Field("", max_length=16)
     status: str = Field("", max_length=64)
-    restarts: int = Field(0, ge=0, le=10 ** 7)
+    restarts: int = Field(0, ge=0, le=10**7)
     health: str = Field("", max_length=16)
 
     @field_validator("name", "image", "state", "status", "health")
@@ -95,7 +100,7 @@ class LogEvent(_M):
     src: str = Field(max_length=64)
     tpl: str = Field(max_length=300)
     sev: Literal["err", "warn", "info"] = "info"
-    n: int = Field(1, ge=1, le=10 ** 7)
+    n: int = Field(1, ge=1, le=10**7)
     ips: dict[str, int] = Field(default_factory=dict)
     sample: str = Field("", max_length=300)
     first: float | None = None
@@ -115,7 +120,7 @@ class LogEvent(_M):
                 ipaddress.ip_address(ip)
             except ValueError:
                 continue
-            if isinstance(n, int) and 0 < n <= 10 ** 7:
+            if isinstance(n, int) and 0 < n <= 10**7:
                 out[ip] = n
         return out
 
@@ -134,6 +139,7 @@ class SourceStatus(_M):
 
 class Collection(_M):
     """What the agent could read in this run (sent by agents >= 2.0 with log-collection status)."""
+
     journal: Literal["ok", "off", "unavailable"] = "ok"
     journal_skipped: bool = False
     syslog_files: list[str] = Field(default_factory=list, max_length=10)
@@ -159,7 +165,7 @@ class Collection(_M):
         out: dict[str, int] = {}
         for k, n in list(v.items())[:200]:
             k = clean_text(str(k), 64)
-            if k and isinstance(n, int) and 0 <= n <= 10 ** 9:
+            if k and isinstance(n, int) and 0 <= n <= 10**9:
                 out[k] = n
         return out
 

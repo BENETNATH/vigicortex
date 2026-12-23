@@ -1,4 +1,5 @@
 """install-hub.sh preflight, with a fake `df` reproducing a real hub (small /var, big /data)."""
+
 import os
 import subprocess
 from pathlib import Path
@@ -9,7 +10,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "deploy" / "install-hub.sh"
 
-FAKE_DF = r'''#!/usr/bin/env python3
+FAKE_DF = r"""#!/usr/bin/env python3
 import json, os, sys
 MOUNTS = json.loads(os.environ["FAKE_MOUNTS"])
 args = sys.argv[1:]
@@ -35,32 +36,54 @@ if paths:
 else:
     for m in MOUNTS:
         line(m)
-'''
+"""
 
 
 def mounts(tmp_path):
-    big = tmp_path / "data"          # stands for the real /data partition (must exist for the path walk)
+    big = (
+        tmp_path / "data"
+    )  # stands for the real /data partition (must exist for the path walk)
     big.mkdir(exist_ok=True)
-    return big, {"/": 3567, "/var": 893, "/home": 2820, "/tmp": 332, "/boot": 543, "/data": 42528,
-                 str(big): 42000, "/home/hermes": 4258}
+    return big, {
+        "/": 3567,
+        "/var": 893,
+        "/home": 2820,
+        "/tmp": 332,
+        "/boot": 543,
+        "/data": 42528,
+        str(big): 42000,
+        "/home/hermes": 4258,
+    }
 
 
 def run(tmp_path, *args):
     import json
+
     b = tmp_path / "bin"
     b.mkdir(exist_ok=True)
     (b / "df").write_text(FAKE_DF)
     (b / "df").chmod(0o755)
-    env = dict(os.environ, PATH=str(b) + os.pathsep + os.environ["PATH"],
-               FAKE_MOUNTS=json.dumps(mounts(tmp_path)[1]))
-    return subprocess.run(["bash", str(SCRIPT), "--preflight", *args], capture_output=True, text=True, env=env)
+    env = dict(
+        os.environ,
+        PATH=str(b) + os.pathsep + os.environ["PATH"],
+        FAKE_MOUNTS=json.dumps(mounts(tmp_path)[1]),
+    )
+    return subprocess.run(
+        ["bash", str(SCRIPT), "--preflight", *args],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
 
 
 def test_small_var_is_refused_and_a_partition_is_suggested(tmp_path):
     r = run(tmp_path, "--tls-ip", "192.0.2.10")
     assert r.returncode == 3
     assert "[FAIL] /var/lib/vigicortex: 893 MB free" in r.stdout
-    assert "[hint] /data has 42528 MB free: add  --data-dir /data/vigicortex" in r.stdout
+    assert (
+        "[hint] /data has 42528 MB free: add  --data-dir /data/vigicortex" in r.stdout
+    )
     assert "partition /var: 893 MB free" in r.stdout and "<- data" in r.stdout
 
 
@@ -88,13 +111,18 @@ def test_forbidden_data_dirs(tmp_path):
 def test_options_are_remembered_and_read_without_a_shell(tmp_path, monkeypatch):
     etc = tmp_path / "etc"
     etc.mkdir()
-    (etc / "install.conf").write_text("# saved\nTLS_IP=192.0.2.10\nTLS_NAME=hub-01\n"
-                                      "TLS_IP=$(touch /tmp/pwned-vc)\nTLS_NAME=a;b\n")
+    (etc / "install.conf").write_text(
+        "# saved\nTLS_IP=192.0.2.10\nTLS_NAME=hub-01\n"
+        "TLS_IP=$(touch /tmp/pwned-vc)\nTLS_NAME=a;b\n"
+    )
     monkeypatch.setenv("VC_TEST_ETC", str(etc))
     r = run(tmp_path)
-    assert "options remembered in" in r.stdout and "--tls-ip 192.0.2.10 --tls-name hub-01" in r.stdout
+    assert (
+        "options remembered in" in r.stdout
+        and "--tls-ip 192.0.2.10 --tls-name hub-01" in r.stdout
+    )
     assert "pwned" not in r.stdout and not os.path.exists("/tmp/pwned-vc")
-    r = run(tmp_path, "--tls-ip", "192.0.2.20")                  # explicit options win
+    r = run(tmp_path, "--tls-ip", "192.0.2.20")  # explicit options win
     assert "options remembered" not in r.stdout
 
 
@@ -102,7 +130,7 @@ def test_options_are_remembered_and_read_without_a_shell(tmp_path, monkeypatch):
 # The generated wrapper is materialized and run against fake `git` / `id` on PATH; the fake git
 # records every call, so a test can tell whether the checkout was ever moved.
 
-FAKE_GIT = r'''#!/usr/bin/env python3
+FAKE_GIT = r"""#!/usr/bin/env python3
 import os, sys
 a = sys.argv[1:]
 while a and a[0] in ("-c", "-C"):
@@ -123,7 +151,7 @@ elif cmd == "verify-tag":
 elif cmd == "log":
     print(" ".join(a))
 sys.exit(0)
-'''
+"""
 FAKE_ID = '#!/bin/sh\n[ "$1" = "-u" ] && { echo 0; exit 0; }\nexec /usr/bin/id "$@"\n'
 
 
@@ -132,7 +160,7 @@ def materialize_update_wrapper(tmp_path):
     text = SCRIPT.read_text()
     mark = "cat > /usr/local/bin/vigicortex-update <<UPD\n"
     start = text.index(mark) + len(mark)
-    body = text[start:text.index("\nUPD\n", start)]
+    body = text[start : text.index("\nUPD\n", start)]
     src = tmp_path / "src"
     (src / "deploy").mkdir(parents=True)
     stub = src / "deploy" / "install-hub.sh"
@@ -146,8 +174,11 @@ def materialize_update_wrapper(tmp_path):
 
 def run_update_wrapper(tmp_path, **env):
     """One run of the wrapper; the fake checkout state persists across runs in tmp_path."""
-    w = materialize_update_wrapper(tmp_path) if not (tmp_path / "vigicortex-update").exists() \
+    w = (
+        materialize_update_wrapper(tmp_path)
+        if not (tmp_path / "vigicortex-update").exists()
         else tmp_path / "vigicortex-update"
+    )
     b = tmp_path / "bin"
     b.mkdir(exist_ok=True)
     for name, text in (("git", FAKE_GIT), ("id", FAKE_ID)):
@@ -156,13 +187,24 @@ def run_update_wrapper(tmp_path, **env):
     calls = tmp_path / "git-calls"
     calls.write_text("")
     e = dict(os.environ)
-    e.update(PATH=str(b) + os.pathsep + os.environ["PATH"], FAKE_GIT_STATE=str(tmp_path / "gitstate"),
-             FAKE_GIT_CALLS=str(calls), FAKE_HEAD_OLD="1111111111111", FAKE_HEAD_NEW="2222222222222",
-             FAKE_TAGS="v2.1.0")
+    e.update(
+        PATH=str(b) + os.pathsep + os.environ["PATH"],
+        FAKE_GIT_STATE=str(tmp_path / "gitstate"),
+        FAKE_GIT_CALLS=str(calls),
+        FAKE_HEAD_OLD="1111111111111",
+        FAKE_HEAD_NEW="2222222222222",
+        FAKE_TAGS="v2.1.0",
+    )
     e.update(env)
-    r = subprocess.run(["sh", str(w)], capture_output=True, text=True, env=e)
-    return SimpleNamespace(returncode=r.returncode, stdout=r.stdout, stderr=r.stderr,
-                           git=calls.read_text().splitlines())
+    r = subprocess.run(
+        ["sh", str(w)], capture_output=True, text=True, env=e, check=False
+    )
+    return SimpleNamespace(
+        returncode=r.returncode,
+        stdout=r.stdout,
+        stderr=r.stderr,
+        git=calls.read_text().splitlines(),
+    )
 
 
 def merged(r):
@@ -181,17 +223,21 @@ def test_update_wrapper_proceeds_when_the_tag_verifies(tmp_path):
     r = run_update_wrapper(tmp_path, FAKE_VERIFY_RC="0", VC_REQUIRE_SIGNED_TAG="1")
     out = r.stdout + r.stderr
     assert r.returncode == 0 and "signature verified" in out and "INSTALL-RAN" in out
-    assert "2222222222222" in r.stdout                                    # the resolved revision is logged
+    assert "2222222222222" in r.stdout  # the resolved revision is logged
     verify = next(i for i, c in enumerate(r.git) if c.startswith("verify-tag"))
     move = next(i for i, c in enumerate(r.git) if c.startswith("merge "))
-    assert verify < move                                                  # checked before applied
+    assert verify < move  # checked before applied
 
 
 @pytest.mark.parametrize("tags,rc", [("v2.1.0", "1"), ("", "0")])
-def test_update_wrapper_refuses_an_unverified_revision_when_required(tmp_path, tags, rc):
+def test_update_wrapper_refuses_an_unverified_revision_when_required(
+    tmp_path, tags, rc
+):
     """A bad tag or no tag at all: nothing is applied, and the next run refuses again."""
     for _ in range(2):
-        r = run_update_wrapper(tmp_path, FAKE_TAGS=tags, FAKE_VERIFY_RC=rc, VC_REQUIRE_SIGNED_TAG="1")
+        r = run_update_wrapper(
+            tmp_path, FAKE_TAGS=tags, FAKE_VERIFY_RC=rc, VC_REQUIRE_SIGNED_TAG="1"
+        )
         out = r.stdout + r.stderr
         assert r.returncode != 0 and "REFUSING" in out and "INSTALL-RAN" not in out
         assert not merged(r) and "Already up to date" not in out
@@ -205,7 +251,14 @@ def test_update_wrapper_warns_but_proceeds_by_default(tmp_path):
 
 def test_update_wrapper_untagged_revision_is_quiet_by_default(tmp_path):
     r = run_update_wrapper(tmp_path, FAKE_TAGS="")
-    assert r.returncode == 0 and "WARNING" not in r.stderr and "INSTALL-RAN" in r.stdout and merged(r)
+    assert (
+        r.returncode == 0
+        and "WARNING" not in r.stderr
+        and "INSTALL-RAN" in r.stdout
+        and merged(r)
+    )
+
+
 def test_update_wrapper_refuses_a_revision_without_tag_when_required(tmp_path):
     """With VC_REQUIRE_SIGNED_TAG=1, an UNTAGGED revision must be refused
     (before: a WARNING let it through), and the local tree stays on the old commit."""

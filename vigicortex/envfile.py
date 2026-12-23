@@ -6,6 +6,7 @@ interprets anything: KEY=VALUE per line, comments with # or ;, optional single o
 quotes around the value (backslash escapes inside double quotes), no expansion.
 Also usable from shell scripts:  python3 -m vigicortex.envfile FILE KEY [DEFAULT]
 """
+
 from __future__ import annotations
 
 import os
@@ -46,9 +47,13 @@ def load(path: str, override: bool = False) -> dict[str, str]:
     return values
 
 
-if __name__ == "__main__":      # python3 -m vigicortex.envfile FILE KEY [DEFAULT]
+if __name__ == "__main__":  # python3 -m vigicortex.envfile FILE KEY [DEFAULT]
     try:
         with open(sys.argv[1], encoding="utf-8") as fh:
-            print(parse(fh.read()).get(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else ""))
+            print(
+                parse(fh.read()).get(
+                    sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else ""
+                )
+            )
     except OSError:
         print(sys.argv[3] if len(sys.argv) > 3 else "")

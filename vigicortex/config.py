@@ -3,17 +3,33 @@
 Nothing site-specific lives in the repository: hostnames, URLs, mail and push
 settings, retention and network policy all come from the environment.
 """
+
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-
-_SEEN: set[str] = set()      # every VC_* name the hub reads (to spot typos and foreign settings)
+_SEEN: set[str] = (
+    set()
+)  # every VC_* name the hub reads (to spot typos and foreign settings)
 # read by other tools (agent, vc-deploy, vcctl, tests), never by the hub itself
-_OTHER_TOOLS = {"ENV_FILE", "CA", "URL", "TOKEN", "ADMIN_URL", "ADMIN_TOKEN", "DEPLOY_ENV", "ENROLL_CODE",
-                "CA_PEM", "AGENT_ETC", "AGENT_STATE", "TLS_TEST", "CLEANUP_ROOT", "TEST_ETC"}
+_OTHER_TOOLS = {
+    "ENV_FILE",
+    "CA",
+    "URL",
+    "TOKEN",
+    "ADMIN_URL",
+    "ADMIN_TOKEN",
+    "DEPLOY_ENV",
+    "ENROLL_CODE",
+    "CA_PEM",
+    "AGENT_ETC",
+    "AGENT_STATE",
+    "TLS_TEST",
+    "CLEANUP_ROOT",
+    "TEST_ETC",
+}
 
 
 def _env(name: str, default: str = "") -> str:
@@ -25,6 +41,7 @@ def unknown_vars() -> list[tuple[str, str]]:
     """VC_* variables in the environment that the hub does not use: (name, hint).
     Call after load(). A misspelt or foreign setting is otherwise silently ignored."""
     import difflib
+
     known = sorted(_SEEN)
     out = []
     for k in sorted(os.environ):
@@ -32,11 +49,17 @@ def unknown_vars() -> list[tuple[str, str]]:
             continue
         name = k[3:]
         if "SMTP" in name and ("TLS" in name or "SSL" in name):
-            hint = ("not needed: e-mail always uses TLS, STARTTLS by default (VC_SMTP_STARTTLS=1, port 587) "
-                    "or implicit TLS when VC_SMTP_PORT=465")
+            hint = (
+                "not needed: e-mail always uses TLS, STARTTLS by default (VC_SMTP_STARTTLS=1, port 587) "
+                "or implicit TLS when VC_SMTP_PORT=465"
+            )
         else:
             close = difflib.get_close_matches(name, known, n=1, cutoff=0.6)
-            hint = f"did you mean VC_{close[0]}?" if close else "not a VigiCortex hub setting"
+            hint = (
+                f"did you mean VC_{close[0]}?"
+                if close
+                else "not a VigiCortex hub setting"
+            )
         out.append((k, hint))
     return out
 
@@ -139,10 +162,13 @@ class Settings:
 def _eol_dates(raw: str) -> dict:
     """VC_EOL_DATES=bullseye=2029-06-30,jammy=2032-05-31 (e.g. with paid extended support)."""
     import re as _re
+
     out = {}
     for part in raw.split(","):
         k, _, v = part.strip().partition("=")
-        if _re.fullmatch(r"[a-z]{3,20}", k.strip()) and _re.fullmatch(r"\d{4}-\d{2}-\d{2}", v.strip()):
+        if _re.fullmatch(r"[a-z]{3,20}", k.strip()) and _re.fullmatch(
+            r"\d{4}-\d{2}-\d{2}", v.strip()
+        ):
             out[k.strip()] = v.strip()
     return out
 
@@ -169,9 +195,11 @@ def load() -> Settings:
         ubuntu_codenames=_csv("UBUNTU_CODENAMES", "focal,jammy,noble"),
         feeds_enabled=_env("DISABLE_FEEDS") != "1",
         feed_debian_url=_env(
-            "FEED_DEBIAN_URL", "https://security-tracker.debian.org/tracker/data/json"),
+            "FEED_DEBIAN_URL", "https://security-tracker.debian.org/tracker/data/json"
+        ),
         feed_oval_base=_env(
-            "FEED_OVAL_BASE", "https://security-metadata.canonical.com/oval"),
+            "FEED_OVAL_BASE", "https://security-metadata.canonical.com/oval"
+        ),
         ca_file=_env("CA_FILE"),
         stale_after_min=_int("STALE_AFTER_MIN", 45),
         retention_log_days=_int("RETENTION_LOG_DAYS", 14),
@@ -203,15 +231,20 @@ def load() -> Settings:
         matrix_room=_env("MATRIX_ROOM"),
         admin_allow_cidrs=_csv("ADMIN_ALLOW_CIDRS"),
         smtp_ca_file=_env("SMTP_CA_FILE"),
-        smtp_tls_verify=_env("SMTP_TLS_VERIFY", "1").lower() not in ("0", "false", "no", "off"),
+        smtp_tls_verify=_env("SMTP_TLS_VERIFY", "1").lower()
+        not in ("0", "false", "no", "off"),
         agent_alerts=_env("AGENT_ALERTS", "0").lower() in ("1", "true", "yes", "on"),
         agent_grace_min=max(1, min(240, _int("AGENT_GRACE_MIN", 15))),
         agent_grace_critical_min=max(1, min(240, _int("AGENT_GRACE_CRITICAL_MIN", 5))),
-        agent_max_messages_per_hour=max(1, min(1000, _int("AGENT_MAX_MESSAGES_PER_HOUR", 30))),
+        agent_max_messages_per_hour=max(
+            1, min(1000, _int("AGENT_MAX_MESSAGES_PER_HOUR", 30))
+        ),
         ingest_url=_env("INGEST_URL").rstrip("/"),
         require_2fa=_env("REQUIRE_2FA", "0").lower() in ("1", "true", "yes", "on"),
         admin_tls=_env("ADMIN_TLS", "1").lower() not in ("0", "false", "no", "off"),
-        log_rules_off=tuple(x.strip() for x in _env("LOG_RULES_OFF").split(",") if x.strip()),
+        log_rules_off=tuple(
+            x.strip() for x in _env("LOG_RULES_OFF").split(",") if x.strip()
+        ),
         eol_dates=_eol_dates(_env("EOL_DATES")),
         dist_dir=Path(_env("DIST_DIR", "/opt/vigicortex-hub/dist")),
     )

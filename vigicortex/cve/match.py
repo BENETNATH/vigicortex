@@ -8,18 +8,46 @@ feeds the dedicated buckets (wontfix / undetermined / removed / unfixed).
 Pure stdlib. Data access goes through a tiny `StView` interface so the same
 code runs on in-memory fixtures (tests) and on the SQLite feed tables (hub).
 """
+
 from __future__ import annotations
 
-from .versions import vercmp, _lineage_conflict
+from .versions import _lineage_conflict, vercmp
 
 # Tracker statuses meaning "Debian will not fix this on that release".
 _WONTFIX = ("wontfix", "ignored", "postponed")
 
 _UBUNTU_KERNEL_FLAVORS = {
-    "armadaxp", "mako", "manta", "flo", "goldfish", "joule", "raspi", "raspi2",
-    "snapdragon", "allwinner", "aws", "azure", "bluefield", "dell300x", "gcp",
-    "gke", "gkeop", "ibm", "iot", "laptop", "lowlatency", "kvm", "nvidia",
-    "oem", "oracle", "euclid", "hwe", "riscv", "starfive", "realtime", "mtk",
+    "armadaxp",
+    "mako",
+    "manta",
+    "flo",
+    "goldfish",
+    "joule",
+    "raspi",
+    "raspi2",
+    "snapdragon",
+    "allwinner",
+    "aws",
+    "azure",
+    "bluefield",
+    "dell300x",
+    "gcp",
+    "gke",
+    "gkeop",
+    "ibm",
+    "iot",
+    "laptop",
+    "lowlatency",
+    "kvm",
+    "nvidia",
+    "oem",
+    "oracle",
+    "euclid",
+    "hwe",
+    "riscv",
+    "starfive",
+    "realtime",
+    "mtk",
 }
 
 
@@ -28,8 +56,13 @@ def _rename_kernel_source(family: str, name: str) -> str:
     if not name.startswith("linux-"):
         return name
     if family in ("debian", "raspbian"):
-        return (name.replace("linux-signed", "linux").replace("linux-latest", "linux")
-                .replace("-amd64", "").replace("-arm64", "").replace("-i386", ""))
+        return (
+            name.replace("linux-signed", "linux")
+            .replace("linux-latest", "linux")
+            .replace("-amd64", "")
+            .replace("-arm64", "")
+            .replace("-i386", "")
+        )
     if family == "ubuntu":
         return name.replace("linux-signed", "linux").replace("linux-meta", "linux")
     return name
@@ -72,7 +105,6 @@ def _kernel_filter(family: str, kernel: str, packages: dict, src_pkgs: dict) -> 
             del src_pkgs[src_name]
 
 
-
 # --------------------------------------------------------------- scan model --
 def build_scan(family: str, kernel: str, pkgs: list[dict]) -> dict:
     """Inventory rows -> scan dict used by the matchers.
@@ -91,14 +123,21 @@ def build_scan(family: str, kernel: str, pkgs: list[dict]) -> dict:
         src = p.get("source") or ""
         if src:
             entry = src_pkgs.setdefault(
-                src, {"name": src,
-                      "version": p.get("srcversion") or p.get("version") or "",
-                      "binaryNames": []})
+                src,
+                {
+                    "name": src,
+                    "version": p.get("srcversion") or p.get("version") or "",
+                    "binaryNames": [],
+                },
+            )
             if name not in entry["binaryNames"]:
                 entry["binaryNames"].append(name)
     _kernel_filter(family, kernel or "", packages, src_pkgs)
-    scan = {"family": family, "packages": packages,
-            "runningKernel": {"release": kernel or ""}}
+    scan = {
+        "family": family,
+        "packages": packages,
+        "runningKernel": {"release": kernel or ""},
+    }
     if src_pkgs:
         scan["srcPackages"] = src_pkgs
     return scan
@@ -130,8 +169,9 @@ def _major_minor(ver: str) -> str:
     return ".".join(parts[:2]) if len(parts) >= 2 else (ver or "")
 
 
-def classify_release(status, sec, arc, inst, fver,
-                     nodsa_reason=None, kernel=False) -> str:
+def classify_release(
+    status, sec, arc, inst, fver, nodsa_reason=None, kernel=False
+) -> str:
     """Classify one CVE for one suite.
 
     Buckets: package-removed, debian-wont-fix, undetermined, unfixable-release,
@@ -152,15 +192,21 @@ def classify_release(status, sec, arc, inst, fver,
     if status == "open" or not fver:
         # no fix released for this suite
         if status != "open":
-            return "fixed"            # resolved without a version: nothing to compare, nothing to do
+            return (
+                "fixed"  # resolved without a version: nothing to compare, nothing to do
+            )
         if kernel:
             return "unfixable-release"
-        return "debian-wont-fix" if nodsa_reason in ("postponed", "ignored") else "unfixed"
+        return (
+            "debian-wont-fix" if nodsa_reason in ("postponed", "ignored") else "unfixed"
+        )
     if fver == "0" or vercmp(inst, fver) >= 0 or _lineage_conflict(inst, fver):
-        return "fixed"                # never affected, or the installed version already has the fix
+        return "fixed"  # never affected, or the installed version already has the fix
     if any(v and vercmp(v, fver) >= 0 for v in (sec, arc)):
-        return "update-available"     # apt upgrade brings the fix
-    return "unfixable-release"        # fixed upstream in Debian, not yet shipped for this suite
+        return "update-available"  # apt upgrade brings the fix
+    return (
+        "unfixable-release"  # fixed upstream in Debian, not yet shipped for this suite
+    )
 
 
 def _fix_version(r) -> str:
@@ -172,9 +218,13 @@ def _fix_version(r) -> str:
 
 
 def _vuln(cid, pkg, inst, r) -> dict:
-    return {"id": cid, "package": pkg, "installed": inst,
-            "fixed": _fix_version(r),
-            "severity": _sev_from_urgency(r.get("urgency"))}
+    return {
+        "id": cid,
+        "package": pkg,
+        "installed": inst,
+        "fixed": _fix_version(r),
+        "severity": _sev_from_urgency(r.get("urgency")),
+    }
 
 
 def _kernel_vulns(scan: dict, st, suite: str, seen: set) -> list[dict]:
@@ -198,8 +248,14 @@ def _kernel_vulns(scan: dict, st, suite: str, seen: set) -> list[dict]:
         cves = st.cves(s)
         if not cves:
             continue
-        sample = next((per.get(suite, {}).get("sec") for per in cves.values()
-                       if per.get(suite, {}).get("sec")), None)
+        sample = next(
+            (
+                per.get(suite, {}).get("sec")
+                for per in cves.values()
+                if per.get(suite, {}).get("sec")
+            ),
+            None,
+        )
         if sample and _major_minor(sample) == mm:
             src = s
             break
@@ -215,8 +271,14 @@ def _kernel_vulns(scan: dict, st, suite: str, seen: set) -> list[dict]:
         seen.add((cid, pkg))
         v = _vuln(cid, pkg, inst, r)
         v["classification"] = classify_release(
-            r.get("status"), r.get("sec"), r.get("arc"), inst, r.get("fver"),
-            nodsa_reason=r.get("nodsa_reason"), kernel=True)
+            r.get("status"),
+            r.get("sec"),
+            r.get("arc"),
+            inst,
+            r.get("fver"),
+            nodsa_reason=r.get("nodsa_reason"),
+            kernel=True,
+        )
         out.append(v)
     return out
 
@@ -240,9 +302,14 @@ def match_debian(scan: dict, st, suite: str) -> list[dict]:
             seen.add((cid, src))
             v = _vuln(cid, src, inst, r)
             v["classification"] = classify_release(
-                r.get("status"), r.get("sec"), r.get("arc"), inst,
-                r.get("fver"), nodsa_reason=r.get("nodsa_reason"),
-                kernel=src.startswith("linux"))
+                r.get("status"),
+                r.get("sec"),
+                r.get("arc"),
+                inst,
+                r.get("fver"),
+                nodsa_reason=r.get("nodsa_reason"),
+                kernel=src.startswith("linux"),
+            )
             vulns.append(v)
     vulns.extend(_kernel_vulns(scan, st, suite, seen))
     return vulns
@@ -266,11 +333,18 @@ def match_ubuntu(scan: dict, oval, codename: str) -> list[dict]:
                 continue
             seen.add((cve, name))
             sec = r["sec"]
-            vulns.append({
-                "id": cve, "package": name, "installed": inst, "fixed": sec,
-                "severity": r.get("sev"),
-                "classification": ("update-available"
-                                   if vercmp(inst, sec) < 0 else "fixed")})
+            vulns.append(
+                {
+                    "id": cve,
+                    "package": name,
+                    "installed": inst,
+                    "fixed": sec,
+                    "severity": r.get("sev"),
+                    "classification": (
+                        "update-available" if vercmp(inst, sec) < 0 else "fixed"
+                    ),
+                }
+            )
     return vulns
 
 

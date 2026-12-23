@@ -5,6 +5,7 @@ Output is JSON on stdout so any agent (Hermes or other) can parse it.
 Scopes: read < agent < admin. An agent token (scope `agent`) can read and post notes/digests but can
 never change a finding's severity or status.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -41,8 +42,16 @@ def call(method: str, path: str, body: dict | None = None, params: dict | None =
     q = {k: v for k, v in (params or {}).items() if v not in (None, "")}
     full = url + path + ("?" + urllib.parse.urlencode(q) if q else "")
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(full, data=data, method=method, headers={
-        "Authorization": "Bearer " + token, "Content-Type": "application/json", "X-VC-CSRF": "1"})
+    req = urllib.request.Request(
+        full,
+        data=data,
+        method=method,
+        headers={
+            "Authorization": "Bearer " + token,
+            "Content-Type": "application/json",
+            "X-VC-CSRF": "1",
+        },
+    )
     try:
         with urllib.request.urlopen(req, timeout=30, context=_ctx(url)) as r:
             return json.loads(r.read(16 << 20) or b"null")
@@ -71,7 +80,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--hours", type=int, default=24)
     p = sub.add_parser("cve", help="who is exposed to a CVE")
     p.add_argument("cve")
-    p = sub.add_parser("pkg", help="who runs a package: 'openssl', 'openssl<3.0.11', 'openssl=3.0.2'")
+    p = sub.add_parser(
+        "pkg", help="who runs a package: 'openssl', 'openssl<3.0.11', 'openssl=3.0.2'"
+    )
     p.add_argument("target")
     p = sub.add_parser("findings", help="list findings")
     p.add_argument("--status", default="open")
@@ -90,16 +101,21 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("note", help="add an agent note to a finding (scope agent)")
     p.add_argument("id", type=int)
     p.add_argument("text")
-    w = sub.add_parser("watch", help="standing queries re-evaluated every cycle").add_subparsers(
-        dest="action", required=True)
+    w = sub.add_parser(
+        "watch", help="standing queries re-evaluated every cycle"
+    ).add_subparsers(dest="action", required=True)
     w.add_parser("list")
     a = w.add_parser("add")
     a.add_argument("name")
     a.add_argument("kind", choices=["cve", "package"])
     a.add_argument("target")
-    a.add_argument("--severity", default="high", choices=["low", "medium", "high", "critical"])
+    a.add_argument(
+        "--severity", default="high", choices=["low", "medium", "high", "critical"]
+    )
     w.add_parser("del").add_argument("id", type=int)
-    d = sub.add_parser("digest", help="digests").add_subparsers(dest="action", required=True)
+    d = sub.add_parser("digest", help="digests").add_subparsers(
+        dest="action", required=True
+    )
     d.add_parser("list")
     g = d.add_parser("show")
     g.add_argument("id", type=int)
@@ -107,12 +123,21 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("title")
     g.add_argument("body", help="text, or - to read stdin")
     g.add_argument("--notify", action="store_true")
-    ag = sub.add_parser("agent", help="AI-agent-first alerts").add_subparsers(dest="action", required=True)
-    ag.add_parser("pending", help="findings waiting for your analysis, with the hub's raw-send deadline")
-    g = ag.add_parser("notify", help="send your analysis; the hub adds the facts and delivers it")
+    ag = sub.add_parser("agent", help="AI-agent-first alerts").add_subparsers(
+        dest="action", required=True
+    )
+    ag.add_parser(
+        "pending",
+        help="findings waiting for your analysis, with the hub's raw-send deadline",
+    )
+    g = ag.add_parser(
+        "notify", help="send your analysis; the hub adds the facts and delivers it"
+    )
     g.add_argument("title")
     g.add_argument("body", help="text, or - to read stdin")
-    g.add_argument("--findings", default="", help="comma-separated finding ids this message covers")
+    g.add_argument(
+        "--findings", default="", help="comma-separated finding ids this message covers"
+    )
     ag.add_parser("messages", help="recent agent messages and their delivery")
     p = sub.add_parser("enroll-code", help="one-time code to enrol a host (admin)")
     p.add_argument("label", nargs="?", default="")
@@ -131,16 +156,33 @@ def dispatch(a: argparse.Namespace):
     if c == "host":
         return call("GET", f"/api/v1/hosts/{urllib.parse.quote(a.name)}")
     if c == "packages":
-        return call("GET", f"/api/v1/hosts/{urllib.parse.quote(a.name)}/packages", params={"q": a.query})
+        return call(
+            "GET",
+            f"/api/v1/hosts/{urllib.parse.quote(a.name)}/packages",
+            params={"q": a.query},
+        )
     if c == "logs":
-        return call("GET", f"/api/v1/hosts/{urllib.parse.quote(a.name)}/logs", params={"hours": a.hours})
+        return call(
+            "GET",
+            f"/api/v1/hosts/{urllib.parse.quote(a.name)}/logs",
+            params={"hours": a.hours},
+        )
     if c == "cve":
         return call("GET", f"/api/v1/cve/{urllib.parse.quote(a.cve)}")
     if c == "pkg":
         return call("GET", "/api/v1/query/package", params={"target": a.target})
     if c == "findings":
-        return call("GET", "/api/v1/findings", params={"status": a.status, "min_severity": a.min_severity,
-                                                       "host": a.host, "kind": a.kind, "limit": a.limit})
+        return call(
+            "GET",
+            "/api/v1/findings",
+            params={
+                "status": a.status,
+                "min_severity": a.min_severity,
+                "host": a.host,
+                "kind": a.kind,
+                "limit": a.limit,
+            },
+        )
     if c == "finding":
         return call("GET", f"/api/v1/findings/{a.id}")
     if c in ("ack", "mute", "reopen", "resolve"):
@@ -154,8 +196,16 @@ def dispatch(a: argparse.Namespace):
         if a.action == "list":
             return call("GET", "/api/v1/watches")
         if a.action == "add":
-            return call("POST", "/api/v1/watches", {"name": a.name, "kind": a.kind, "target": a.target,
-                                                    "severity": a.severity})
+            return call(
+                "POST",
+                "/api/v1/watches",
+                {
+                    "name": a.name,
+                    "kind": a.kind,
+                    "target": a.target,
+                    "severity": a.severity,
+                },
+            )
         return call("DELETE", f"/api/v1/watches/{a.id}")
     if c == "digest":
         if a.action == "list":
@@ -163,8 +213,11 @@ def dispatch(a: argparse.Namespace):
         if a.action == "show":
             return call("GET", f"/api/v1/digests/{a.id}")
         body = sys.stdin.read() if a.body == "-" else a.body
-        return call("POST", "/api/v1/digests", {"title": a.title, "body": body, "kind": "agent",
-                                                "notify": a.notify})
+        return call(
+            "POST",
+            "/api/v1/digests",
+            {"title": a.title, "body": body, "kind": "agent", "notify": a.notify},
+        )
     if c == "agent":
         if a.action == "pending":
             return call("GET", "/api/v1/agent/pending")
@@ -172,9 +225,15 @@ def dispatch(a: argparse.Namespace):
             return call("GET", "/api/v1/agent/messages")
         ids = [int(x) for x in a.findings.split(",") if x.strip()]
         body = sys.stdin.read() if a.body == "-" else a.body
-        return call("POST", "/api/v1/agent/notify", {"title": a.title, "body": body, "findings": ids})
+        return call(
+            "POST",
+            "/api/v1/agent/notify",
+            {"title": a.title, "body": body, "findings": ids},
+        )
     if c == "enroll-code":
-        return call("POST", "/api/v1/enroll-codes", {"label": a.label, "ttl_minutes": a.ttl})
+        return call(
+            "POST", "/api/v1/enroll-codes", {"label": a.label, "ttl_minutes": a.ttl}
+        )
     if c == "revoke":
         return call("DELETE", f"/api/v1/hosts/{urllib.parse.quote(a.name)}")
     raise SystemExit(2)
@@ -190,7 +249,7 @@ def main(argv=None) -> int:
     try:
         json.dump(out, sys.stdout, indent=2, sort_keys=True)
         sys.stdout.write("\n")
-    except BrokenPipeError:        # e.g. `vcctl findings | head`
+    except BrokenPipeError:  # e.g. `vcctl findings | head`
         pass
     return 0
 

@@ -1,4 +1,5 @@
 """vigicortex-hub: administration of the hub itself (runs ON the hub VM)."""
+
 from __future__ import annotations
 
 import argparse
@@ -9,7 +10,8 @@ import sys
 import time
 import urllib.parse
 
-from . import config, db as dbm
+from . import config
+from . import db as dbm
 from .security import hash_secret, new_enroll_code, new_token, normalize_code
 
 
@@ -24,16 +26,23 @@ def cmd_init(a) -> int:
     dbm.init(s.db_path)
     print(f"initialised {s.data_dir}")
     if not _has_admin(s):
-        print("next: vigicortex-hub set-password && systemctl enable --now vigicortex-hub")
+        print(
+            "next: vigicortex-hub set-password && systemctl enable --now vigicortex-hub"
+        )
     return 0
 
 
 def _has_admin(s) -> bool:
     from . import accounts
+
     dbm.init(s.db_path)
     accounts.bootstrap(s.db_path, s)
     with dbm.reader(s.db_path) as c:
-        return bool(c.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND disabled=0").fetchone()[0])
+        return bool(
+            c.execute(
+                "SELECT COUNT(*) FROM users WHERE role='admin' AND disabled=0"
+            ).fetchone()[0]
+        )
 
 
 def cmd_hosts(a) -> int:
@@ -42,14 +51,22 @@ def cmd_hosts(a) -> int:
     s = _settings()
     dbm.init(s.db_path)
     with dbm.reader(s.db_path) as c:
-        rows = [dict(r) for r in c.execute(
-            "SELECT name, last_ip AS ip, last_seen FROM hosts WHERE status='active' ORDER BY name")]
+        rows = [
+            dict(r)
+            for r in c.execute(
+                "SELECT name, last_ip AS ip, last_seen FROM hosts WHERE status='active' ORDER BY name"
+            )
+        ]
     if a.json:
         print(json.dumps(rows))
         return 0
     for r in rows:
-        seen = time.strftime("%Y-%m-%d %H:%M", time.localtime(r["last_seen"])) if r["last_seen"] else "never"
-        print("%-32s %-40s last report %s" % (r["name"], r["ip"] or "-", seen))
+        seen = (
+            time.strftime("%Y-%m-%d %H:%M", time.localtime(r["last_seen"]))
+            if r["last_seen"]
+            else "never"
+        )
+        print(f"{r['name']:<32} {r['ip'] or '-':<40} last report {seen}")
     if not rows:
         print("no enrolled host")
     return 0
@@ -62,6 +79,7 @@ def cmd_has_admin(a) -> int:
 
 def _ask_password(given: str = "") -> str | None:
     from . import accounts
+
     pw = given or getpass.getpass("password: ")
     try:
         accounts.check_password(pw)
@@ -78,6 +96,7 @@ def cmd_set_password(a) -> int:
     """Password of a portal account (default: the first admin, VC_OPERATOR_USER). Creates it as
     an admin when it does not exist: this is also the recovery path when nobody can log in."""
     from . import accounts
+
     s = _settings()
     s.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     _has_admin(s)
@@ -103,15 +122,21 @@ def cmd_set_password(a) -> int:
 
 def cmd_user(a) -> int:
     from . import accounts
+
     s = _settings()
     _has_admin(s)
     if a.action == "list":
         with dbm.reader(s.db_path) as c:
             rows = accounts.list_users(c)
-        day = lambda t: time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t else "never"
+        day = lambda t: (
+            time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t else "never"
+        )
         for r in rows:
-            print("%-24s %-9s 2FA %-6s last sign-in %s%s" % (r["username"], r["role"], r["mfa"] or "off",
-                                                            day(r["last_login"]), "  DISABLED" if r["disabled"] else ""))
+            print(
+                f"{r['username']:<24} {r['role']:<9} 2FA {r['mfa'] or 'off':<6} "
+                f"last sign-in {day(r['last_login'])}"
+                f"{'  DISABLED' if r['disabled'] else ''}"
+            )
         if not rows:
             print("no account: vigicortex-hub set-password")
         return 0
@@ -156,8 +181,10 @@ def cmd_token(a) -> int:
     dbm.init(s.db_path)
     tok = new_token("vca")
     with dbm.session(s.db_path) as c:
-        c.execute("INSERT INTO api_tokens(token_hash, label, scope, created_at) VALUES(?,?,?,?)",
-                  (hash_secret(tok), a.label, a.scope, time.time()))
+        c.execute(
+            "INSERT INTO api_tokens(token_hash, label, scope, created_at) VALUES(?,?,?,?)",
+            (hash_secret(tok), a.label, a.scope, time.time()),
+        )
         dbm.audit(c, "cli", "api-token-created", f"{a.label}:{a.scope}")
     print(tok)
     print("(shown once; only its SHA-256 is stored)", file=sys.stderr)
@@ -168,12 +195,17 @@ def cmd_tokens(a) -> int:
     s = _settings()
     dbm.init(s.db_path)
     with dbm.session(s.db_path) as c:
-        rows = c.execute("SELECT label, scope, created_at, last_used, revoked FROM api_tokens "
-                         "ORDER BY created_at").fetchall()
+        rows = c.execute(
+            "SELECT label, scope, created_at, last_used, revoked FROM api_tokens "
+            "ORDER BY created_at"
+        ).fetchall()
     day = lambda t: time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t else "never"
     for r in rows:
-        print("%-20s %-6s created %s  last used %s%s" % (r["label"], r["scope"], day(r["created_at"]),
-                                                         day(r["last_used"]), "  REVOKED" if r["revoked"] else ""))
+        print(
+            f"{r['label']:<20} {r['scope']:<6} created {day(r['created_at'])}  "
+            f"last used {day(r['last_used'])}"
+            f"{'  REVOKED' if r['revoked'] else ''}"
+        )
     if not rows:
         print("no API token")
     return 0
@@ -183,7 +215,9 @@ def cmd_token_revoke(a) -> int:
     s = _settings()
     dbm.init(s.db_path)
     with dbm.session(s.db_path) as c:
-        n = c.execute("UPDATE api_tokens SET revoked=1 WHERE label=? AND revoked=0", (a.label,)).rowcount
+        n = c.execute(
+            "UPDATE api_tokens SET revoked=1 WHERE label=? AND revoked=0", (a.label,)
+        ).rowcount
         if n:
             dbm.audit(c, "cli", "api-token-revoked", a.label)
     print(f"revoked {n} token(s) labelled {a.label!r}")
@@ -195,8 +229,10 @@ def cmd_enroll_code(a) -> int:
     dbm.init(s.db_path)
     code, now = new_enroll_code(), time.time()
     with dbm.session(s.db_path) as c:
-        c.execute("INSERT INTO enroll_codes(code_hash, label, created_at, expires_at) VALUES(?,?,?,?)",
-                  (hash_secret(normalize_code(code)), a.label or "", now, now + a.ttl * 60))
+        c.execute(
+            "INSERT INTO enroll_codes(code_hash, label, created_at, expires_at) VALUES(?,?,?,?)",
+            (hash_secret(normalize_code(code)), a.label or "", now, now + a.ttl * 60),
+        )
         dbm.audit(c, "cli", "enroll-code-created", a.label or "")
     print(code)
     return 0
@@ -204,6 +240,7 @@ def cmd_enroll_code(a) -> int:
 
 def cmd_serve(a) -> int:
     from . import server
+
     s = _settings()
     for name, hint in config.unknown_vars():
         print(f"warning: {name} is ignored: {hint}", file=sys.stderr)
@@ -213,58 +250,103 @@ def cmd_serve(a) -> int:
 
 def cmd_feeds(a) -> int:
     from . import scheduler
+
     print(json.dumps(scheduler.sync_feeds(_settings()), indent=2))
     return 0
 
 
 def cmd_cycle(a) -> int:
     from . import scheduler
+
     print(json.dumps(scheduler.run_cycle(_settings()), indent=2, default=str))
     return 0
 
 
 def cmd_daily(a) -> int:
     from . import scheduler
-    print(json.dumps(scheduler.run_daily(_settings(), send=not a.no_send), indent=2, default=str))
+
+    print(
+        json.dumps(
+            scheduler.run_daily(_settings(), send=not a.no_send), indent=2, default=str
+        )
+    )
     return 0
 
 
 def cmd_check(a) -> int:
     s = _settings()
     from . import notify, server
+
     server.check_transport(s)
     print("data dir      :", s.data_dir)
-    print("listeners     : ingest %s://%s:%d, portal %s://%s:%d" % (
-        "https" if s.tls_cert else "http", s.ingest_bind, s.ingest_port,
-        "https" if server.admin_tls(s) else "http", s.admin_bind, s.admin_port))
-    print("public url    :", s.public_url or "(unset: alert links and enrollment hints disabled)")
-    if urllib.parse.urlsplit(s.public_url).hostname in ("127.0.0.1", "::1", "localhost"):
-        print("note          : alert links point to %s: they open only through the SSH tunnel. Set "
-              "VC_PUBLIC_URL to the portal address you use (e.g. your HAProxy name)" % s.public_url)
-    print("portal admin  :", "yes" if _has_admin(s) else "NONE: run vigicortex-hub set-password")
+    print(
+        f"listeners     : ingest {'https' if s.tls_cert else 'http'}"
+        f"://{s.ingest_bind}:{s.ingest_port:d}, "
+        f"portal {'https' if server.admin_tls(s) else 'http'}"
+        f"://{s.admin_bind}:{s.admin_port:d}"
+    )
+    print(
+        "public url    :",
+        s.public_url or "(unset: alert links and enrollment hints disabled)",
+    )
+    if urllib.parse.urlsplit(s.public_url).hostname in (
+        "127.0.0.1",
+        "::1",
+        "localhost",
+    ):
+        print(
+            f"note          : alert links point to {s.public_url}: they open only through the SSH tunnel. Set "
+            "VC_PUBLIC_URL to the portal address you use (e.g. your HAProxy name)"
+        )
+    print(
+        "portal admin  :",
+        "yes" if _has_admin(s) else "NONE: run vigicortex-hub set-password",
+    )
     for msg in server.portal_exposure(s):
         print("warning       :", msg)
     print("notifications :", ", ".join(notify.channels(s)) or "none")
     if "email" in notify.channels(s):
-        mode = "implicit TLS" if s.smtp_port == 465 else ("STARTTLS" if s.smtp_starttls else "NO TLS (VC_SMTP_STARTTLS=0)")
+        mode = (
+            "implicit TLS"
+            if s.smtp_port == 465
+            else ("STARTTLS" if s.smtp_starttls else "NO TLS (VC_SMTP_STARTTLS=0)")
+        )
         if s.smtp_ca_file:
             mode += ", certificate checked against " + s.smtp_ca_file
         elif not s.smtp_tls_verify:
             mode += ", certificate NOT verified (VC_SMTP_TLS_VERIFY=0: a network attacker could read alerts)"
-        print("e-mail        : %s:%d, %s, to %s%s" % (s.smtp_host, s.smtp_port, mode, ", ".join(s.smtp_to),
-                                                       " (+critical: %s)" % ", ".join(s.smtp_critical_to)
-                                                       if s.smtp_critical_to else ""))
+        print(
+            f"e-mail        : {s.smtp_host}:{s.smtp_port:d}, {mode}, "
+            f"to {', '.join(s.smtp_to)}"
+            + (
+                f" (+critical: {', '.join(s.smtp_critical_to)})"
+                if s.smtp_critical_to
+                else ""
+            )
+        )
     from . import logs
+
     bad = [r for r in s.log_rules_off if r not in logs.RULE_IDS]
     if bad:
-        print("warning       : VC_LOG_RULES_OFF: unknown rule(s) %s; known: %s" % (", ".join(bad), ", ".join(logs.RULE_IDS)))
+        print(
+            "warning       : VC_LOG_RULES_OFF: unknown rule(s) {}; known: {}".format(
+                ", ".join(bad), ", ".join(logs.RULE_IDS)
+            )
+        )
     elif s.log_rules_off:
         print("log rules off :", ", ".join(s.log_rules_off))
     problems = notify.config_problems(s)
     for msg in problems:
         print("warning       :", msg)
-    print("agent alerts  :", ("on (grace %d min critical, %d min other)" % (
-        s.agent_grace_critical_min, s.agent_grace_min)) if s.agent_alerts else "off")
+    print(
+        "agent alerts  :",
+        (
+            f"on (grace {s.agent_grace_critical_min:d} min critical, "
+            f"{s.agent_grace_min:d} min other)"
+        )
+        if s.agent_alerts
+        else "off",
+    )
     print("suites        :", s.debian_suites, s.ubuntu_codenames)
     unknown = config.unknown_vars()
     for name, hint in unknown:
@@ -274,19 +356,30 @@ def cmd_check(a) -> int:
 
 def cmd_notify_test(args) -> int:
     from . import notify
+
     s = config.load()
     chans = notify.channels(s)
     for msg in notify.config_problems(s):
         print("warning:", msg)
     if not chans:
-        print("no notification channel configured (see VC_SMTP_*, VC_NTFY_*, VC_MATRIX_*, VC_WEBHOOK_*)")
+        print(
+            "no notification channel configured (see VC_SMTP_*, VC_NTFY_*, VC_MATRIX_*, VC_WEBHOOK_*)"
+        )
         return 1
     errors: dict = {}
-    ok = notify.deliver(s, "VigiCortex test notification",
-                        "If you read this, this channel works.", "critical",
-                        {"title": "VigiCortex test notification", "severity": "critical", "test": True}, errors)
+    ok = notify.deliver(
+        s,
+        "VigiCortex test notification",
+        "If you read this, this channel works.",
+        "critical",
+        {"title": "VigiCortex test notification", "severity": "critical", "test": True},
+        errors,
+    )
     for ch in chans:
-        print("%-8s %s" % (ch, "OK" if ch in ok else "FAILED: " + errors.get(ch, "unknown error")))
+        print(
+            f"{ch:<8} "
+            f"{'OK' if ch in ok else 'FAILED: ' + errors.get(ch, 'unknown error')}"
+        )
     return 0 if len(ok) == len(chans) else 1
 
 
@@ -295,6 +388,7 @@ def _load_env_file() -> None:
     if not path:
         return
     from . import envfile
+
     try:
         envfile.load(path)
     except PermissionError:
@@ -310,10 +404,27 @@ def main(argv=None) -> int:
     sub.add_parser("init").set_defaults(fn=cmd_init)
     sp = sub.add_parser("set-password")
     sp.add_argument("--user")
-    sp.add_argument("--password", help="avoid: visible in the process list; prefer the prompt")
+    sp.add_argument(
+        "--password", help="avoid: visible in the process list; prefer the prompt"
+    )
     sp.set_defaults(fn=cmd_set_password)
-    su = sub.add_parser("user", help="portal accounts: list | add | passwd | role | disable | enable | delete | reset-2fa")
-    su.add_argument("action", choices=("list", "add", "passwd", "role", "disable", "enable", "delete", "reset-2fa"))
+    su = sub.add_parser(
+        "user",
+        help="portal accounts: list | add | passwd | role | disable | enable | delete | reset-2fa",
+    )
+    su.add_argument(
+        "action",
+        choices=(
+            "list",
+            "add",
+            "passwd",
+            "role",
+            "disable",
+            "enable",
+            "delete",
+            "reset-2fa",
+        ),
+    )
     su.add_argument("name", nargs="?")
     su.add_argument("--role", choices=("viewer", "operator", "admin"))
     su.set_defaults(fn=cmd_user)
@@ -321,7 +432,9 @@ def main(argv=None) -> int:
     st.add_argument("--label", required=True)
     st.add_argument("--scope", choices=("read", "agent", "admin"), required=True)
     st.set_defaults(fn=cmd_token)
-    sub.add_parser("tokens", help="list API tokens (never their value)").set_defaults(fn=cmd_tokens)
+    sub.add_parser("tokens", help="list API tokens (never their value)").set_defaults(
+        fn=cmd_tokens
+    )
     sr = sub.add_parser("token-revoke", help="revoke the API token(s) with this label")
     sr.add_argument("label")
     sr.set_defaults(fn=cmd_token_revoke)
@@ -329,7 +442,9 @@ def main(argv=None) -> int:
     se.add_argument("--label", default="")
     se.add_argument("--ttl", type=int, default=15, help="minutes")
     se.set_defaults(fn=cmd_enroll_code)
-    sub.add_parser("has-admin", help="exit 0 if an enabled admin account exists").set_defaults(fn=cmd_has_admin)
+    sub.add_parser(
+        "has-admin", help="exit 0 if an enabled admin account exists"
+    ).set_defaults(fn=cmd_has_admin)
     sh = sub.add_parser("hosts", help="enrolled hosts with the address the hub sees")
     sh.add_argument("--json", action="store_true")
     sh.set_defaults(fn=cmd_hosts)
@@ -340,8 +455,9 @@ def main(argv=None) -> int:
     sd.add_argument("--no-send", action="store_true")
     sd.set_defaults(fn=cmd_daily)
     sub.add_parser("check").set_defaults(fn=cmd_check)
-    sub.add_parser("notify-test", help="send a test message on every configured channel").set_defaults(
-        fn=cmd_notify_test)
+    sub.add_parser(
+        "notify-test", help="send a test message on every configured channel"
+    ).set_defaults(fn=cmd_notify_test)
     a = p.parse_args(argv)
     return a.fn(a)
 
