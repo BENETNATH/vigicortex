@@ -173,7 +173,7 @@ def test_vibe_default_attribution_fails():
     m = import_module()
     assert (
         m.check_messages(
-            log_of("fix: ok\n\nCo-Authored-By: Mistral Vibe <vibe@example.org>")
+            log_of("fix: ok\n\nCo-Authored-By: Mistral Vibe <vibe@example.com>")
         )
         != []
     )

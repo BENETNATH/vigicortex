@@ -234,3 +234,68 @@ def test_lint_prefers_main_checkout_venv_ruff(repo, tmp_path):
     calls = log.read_text()
     assert str(repo / ".venv" / "bin" / "ruff") in calls
     assert str(tmp_path / "bin" / "ruff") not in calls
+
+
+def test_ty_recoit_le_venv_du_checkout_principal(repo, tmp_path):
+    """verify_clean passe le .venv du checkout principal à ty (--python) pour que
+    les imports tiers (pytest, etc.) soient résolus dans le worktree propre —
+    sans quoi faux négatif ty=fail (cas vigicortex 2026-12-23)."""
+    (repo / "pyproject.toml").write_text("[project]\nname = 'x'\n")
+    git(repo, "add", "-A", check=True)
+    git(repo, "commit", "-q", "--no-verify", "-m", "chore: pyproject", check=True)
+    # .venv du checkout principal (sur disque, non commité) : python + ruff déterministe
+    venv_bin = repo / ".venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    (venv_bin / "python").write_text("#!/bin/sh\nexit 0\n")
+    (venv_bin / "python").chmod(0o755)
+    (venv_bin / "ruff").write_text("#!/bin/sh\nexit 0\n")
+    (venv_bin / "ruff").chmod(0o755)
+    # fake ty sur le PATH : journalise les arguments reçus
+    log = tmp_path / "ty.log"
+    shim = tmp_path / "bin"
+    shim.mkdir()
+    (shim / "ty").write_text(f'#!/bin/sh\necho "$@" >> "{log}"\nexit 0\n')
+    (shim / "ty").chmod(0o755)
+    env = {**os.environ, "PATH": f"{shim}:{os.environ['PATH']}"}
+    res = subprocess.run(
+        ["sh", "scripts/verify_clean.sh"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert res.returncode == 0, res.stderr
+    calls = log.read_text()
+    assert "--python" in calls, f"ty n'a pas reçu --python : {calls!r}"
+    assert str(repo / ".venv") in calls, (
+        f"--python ne vise pas le .venv principal : {calls!r}"
+    )
+
+
+def test_ty_sans_venv_principal_appele_sans_python(repo, tmp_path):
+    """Aucun .venv/.testenv dans le checkout principal : ty est appelé comme
+    avant (`ty check .`), sans --python — garde du cas 3 de la §1."""
+    (repo / "pyproject.toml").write_text("[project]\nname = 'x'\n")
+    git(repo, "add", "-A", check=True)
+    git(repo, "commit", "-q", "--no-verify", "-m", "chore: pyproject", check=True)
+    # ruff déterministe sur le PATH (pas de .venv dans le repo) : lint=pass
+    shim = tmp_path / "bin"
+    shim.mkdir()
+    (shim / "ruff").write_text("#!/bin/sh\nexit 0\n")
+    (shim / "ruff").chmod(0o755)
+    log = tmp_path / "ty.log"
+    (shim / "ty").write_text(f'#!/bin/sh\necho "$@" >> "{log}"\nexit 0\n')
+    (shim / "ty").chmod(0o755)
+    env = {**os.environ, "PATH": f"{shim}:{os.environ['PATH']}"}
+    res = subprocess.run(
+        ["sh", "scripts/verify_clean.sh"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert res.returncode == 0, res.stderr
+    calls = log.read_text()
+    assert "--python" not in calls, f"ty a reçu --python sans venv : {calls!r}"

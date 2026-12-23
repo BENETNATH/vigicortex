@@ -117,7 +117,19 @@ fi
 # ---- ty (si pyproject) : phase rapport — jamais bloquant
 ty=absent
 if [ -f "$wt/pyproject.toml" ] && command -v ty >/dev/null 2>&1; then
-  if (cd "$wt" && ty check . >/dev/null 2>&1); then
+  main_py=""
+  if [ -x "$main_dir/.testenv/bin/python" ]; then
+    main_py="$main_dir/.testenv"
+  elif [ -x "$main_dir/.venv/bin/python" ]; then
+    main_py="$main_dir/.venv"
+  fi
+  ty_rc=1
+  if [ -n "$main_py" ]; then
+    (cd "$wt" && ty check --python "$main_py" . >/dev/null 2>&1) && ty_rc=0
+  else
+    (cd "$wt" && ty check . >/dev/null 2>&1) && ty_rc=0
+  fi
+  if [ "$ty_rc" = 0 ]; then
     ty=pass
   else
     ty=fail
