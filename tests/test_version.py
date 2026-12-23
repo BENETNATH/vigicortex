@@ -24,8 +24,9 @@ def test_the_three_version_literals_are_synced():
     """[1] __version__ stays canonical (the package is imported, as the hub and vigicortex-update
     read it); pyproject.toml and the agent are read as raw text (tomllib is 3.11+, the repo is 3.10+).
     """
-    from vigicortex import __version__ as canonical
+    from vigicortex import __version__
 
+    canonical = str(__version__)
     assert canonical, "the package carries no version"
     for rel, pat in LITERALS[1:]:
         found = literal(ROOT / rel, pat)

@@ -107,11 +107,13 @@ def fake_env(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(d) + os.pathsep + os.environ["PATH"])
     monkeypatch.setenv("FAKE_SSH_LOG", str(tmp_path / "ssh.log"))
     monkeypatch.setenv("FAKE_SSH_FILES", str(files))
-    version = re.search(
+    m = re.search(
         r'^VERSION = "([^"]+)"',
         (ROOT / "client" / "vc-agent").read_text(),
         re.MULTILINE,
-    ).group(1)
+    )
+    assert m is not None
+    version = m.group(1)
     monkeypatch.setenv("FAKE_AGENT_VERSION", version)
     srv = http.server.HTTPServer(("127.0.0.1", 0), AdminStub)
     threading.Thread(target=srv.serve_forever, daemon=True).start()

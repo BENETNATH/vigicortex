@@ -27,7 +27,7 @@ import json
 import os
 import shutil
 import subprocess
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -331,7 +331,7 @@ def write_verify_json(
 ):
     """Écrit .git/harness-verify-latest.json au format de verify_clean.sh (§11)."""
     data = {
-        "ts": ts or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "ts": ts or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "head_sha": git(repo, "rev-parse", "HEAD").stdout.strip(),
         "tree_sha": tree
         if tree is not None
@@ -400,7 +400,9 @@ def test_prepare_commit_msg_stale_json_drops_trailer(pushed_repo):
 
 def test_prepare_commit_msg_aged_json_drops_trailer(pushed_repo):
     """§12 : JSON de plus de 24 h → trailer supprimé."""
-    old = (datetime.now(UTC) - timedelta(hours=48)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    old = (datetime.now(timezone.utc) - timedelta(hours=48)).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
     (pushed_repo / "x.txt").write_text("x\n")
     git(pushed_repo, "add", "-A", check=True)
     write_verify_json(pushed_repo, passed=7, ts=old)

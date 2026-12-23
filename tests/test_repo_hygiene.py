@@ -162,9 +162,9 @@ def test_dependency_lock_pins_every_hub_dependency():
     """deploy/requirements.lock (scripts/lock-deps.sh) must cover pyproject.toml: install-hub.sh
     installs ONLY the lock, with --require-hashes."""
     text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    block = re.search(
-        r"^dependencies = \[(.*?)^\]", text, re.DOTALL | re.MULTILINE
-    ).group(1)
+    m = re.search(r"^dependencies = \[(.*?)^\]", text, re.DOTALL | re.MULTILINE)
+    assert m is not None
+    block = m.group(1)
     wanted = {
         re.split(r"[<>=!~\[; ]", d, maxsplit=1)[0].lower()
         for d in re.findall(r'"([^"]+)"', block)
