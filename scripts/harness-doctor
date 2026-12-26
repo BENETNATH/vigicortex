@@ -8,7 +8,8 @@
 #
 # Par repo : dépôt git ? core.hooksPath=scripts ? fichiers gérés présents,
 # exécutables et IDENTIQUES au template (hash — un gate modifié sans commit
-# est signalé, cas tapitask) ? scripts/tests/ présent ?
+# est signalé, cas tapitask) ? scripts/tests/ présent ? Qualité ruff des .py
+# gérés (ruff check + format --check, WARN — absent du PATH : skip gracieux) ?
 # Lot H : gates natifs (.pre-commit-config.yaml, .agents/checks/run-all.sh)
 # chaînés par scripts/pre-push (FAIL sinon : hooksPath=scripts les désactive) ;
 # lanceur pre-commit trouvable ; adaptateur Claude Code (CLAUDE.md).
@@ -58,6 +59,28 @@ check_repo() {
       warn "$repo : scripts/$f différent du template (gate modifié sans commit ?)"
     fi
   done
+  # ---- lot 2 : qualité ruff des .py gérés (WARN — MD-1 : le doctor reste un
+  # diagnostic ; MD-2 : ruff seul, ty et l'hygiène email sont couverts ailleurs ;
+  # MD-3 : périmètre scripts/ uniquement, pas le code applicatif de l'aval).
+  if ! command -v ruff >/dev/null 2>&1; then
+    warn "$repo : ruff absent — qualité non vérifiée"
+  else
+    managed_py=''
+    for f in "$repo"/scripts/*.py "$repo"/scripts/tests/*.py; do
+      [ -f "$f" ] && managed_py="$managed_py $f"
+    done
+    if [ -n "$managed_py" ]; then
+      # comptage minimal : violations de check (format concise stable) + 1 si
+      # format en écart — le signal prime sur le compte exact.
+      n=$(ruff check --output-format=concise $managed_py 2>/dev/null | grep -c ':[0-9]\+:[0-9]\+:')
+      ruff format --check $managed_py >/dev/null 2>&1 || n=$((n + 1))
+      if [ "$n" -eq 0 ]; then
+        ok "$repo : ruff check+format clean"
+      else
+        warn "$repo : ruff — $n écart(s)"
+      fi
+    fi
+  fi
   if [ -d "$repo/scripts/tests" ]; then
     ok "$repo : scripts/tests/ présent"
   else
